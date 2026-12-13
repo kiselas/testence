@@ -1,0 +1,23 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "Testence",
+  "description": "Python browser testing with pytest and Playwright. Coding agents can plan tests, check UI results against API state, and investigate failures through the CLI or MCP. CI replay requires no LLM.",
+  "folders": ["docs/en"],
+  "excludeFolders": ["docs/en/adr", "docs/en/benchmark"],
+  "excludeFiles": [
+    "CHANGELOG.md",
+    "competitive-landscape.md",
+    "demo-video-script.md",
+    "launch-thesis.md",
+    "open-source-readiness.md",
+    "pilot-protocol.md",
+    "product-positioning.md",
+    "project-audit.md",
+    "roadmap.md"
+  ],
+  "rules": [
+    "Use testence doctor to check the local setup. Run browser tests only against an approved target.",
+    "For persistence claims, compare a fresh independent read with the expected value from the test or plan.",
+    "For plan-bound runs, check assurance and integrity with testence inspect before reporting verified coverage."
+  ]
+}

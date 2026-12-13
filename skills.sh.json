@@ -1,0 +1,16 @@
+{
+  "$schema": "https://skills.sh/schemas/skills.sh.schema.json",
+  "paths": ["./src/testence/agent/skills"],
+  "groupings": [
+    {
+      "title": "Plan and write browser tests",
+      "description": "Define what a feature must do, then write pytest and Playwright tests that check the UI and saved state.",
+      "skills": ["testence-plan", "testence-author"]
+    },
+    {
+      "title": "Investigate failures and review fixes",
+      "description": "Classify a failure from the recorded evidence and propose a test change when the verdict warrants one.",
+      "skills": ["testence-triage", "testence-repair"]
+    }
+  ]
+}
