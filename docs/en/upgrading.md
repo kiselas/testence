@@ -3,6 +3,13 @@
 What changes for a suite written against the published `0.1.0a1`, and how to keep the
 old behaviour where that is possible. The full list is in the [changelog](CHANGELOG.md).
 
+## After 0.1.0a3
+
+Refresh the [installed skills](agent-skills.md) for pack `0.1.29`. MCP still
+waits for network idle by default. When opting into `settle=false`, wait for
+the expected effect before reading the result. See the [MCP examples](mcp.md).
+In recorded runs, `testence timing --json` now includes profiling data.
+
 ## Behaviour you may notice
 
 | Change | What to do |

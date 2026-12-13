@@ -1,10 +1,37 @@
 # Changelog
 
-Testence is in alpha: `0.1.0a3` is the latest release on PyPI. Changes since the last
-published release are grouped under `Unreleased`; compatibility between alphas is not
-guaranteed, and a breaking change comes with migration notes ([upgrading](upgrading.md)).
+Testence is in alpha. See [PyPI](https://pypi.org/project/testence/) for published
+versions and [upgrading](upgrading.md) for migration notes.
 
 ## Unreleased
+
+## 0.1.0a4 — 2026-12-13
+
+### Waiting for reactive pages
+
+- `ex.wait_for_view` checks the counter, rows and loading indicators in one DOM
+  sample. `ex.wait_for` waits for a single condition. [Examples](reference.md).
+- `ex.expect_ws` matches incoming text frames after a mark, including JSON fields
+  and Socket.IO events by namespace. `gate.wait_for_dropped` observes blocked
+  requests while offline. Verify the resulting UI or backend state separately.
+- [MCP](mcp.md) adds `testence_wait`, `testence_wait_view`, `testence_ws_mark`
+  and `testence_wait_ws`. On polling pages, opt into `settle=false` for snapshots
+  and clicks and wait for a specific effect. The default stays `true`.
+- In 12 paired [React searches](../audits/2026-12-13/reactive/README.md)
+  with 300 ms of added latency, median time fell from 835.8 to 584.1 ms.
+  On a [synthetic polling page](../audits/2026-12-13/realtime/README.md),
+  median MCP snapshot-to-result time fell from 3123.2 to 214.9 ms with an
+  explicit text condition. Both modes passed 36/36 runs each.
+
+### Finding slow steps and writing tests
+
+- Recorded pytest runs highlight expensive steps, operations and possible fixed
+  waits. Inspect [profiles](../audits/2026-12-13/profiler/README.md) with
+  `testence timing RUN_DIR --top 5`, `--json` or `testence_inspect` in MCP.
+- New [kits](kits.md) cover MUI Autocomplete, Ant Design Table, Vue Teleport
+  dialogs and Angular Material MatSelect. MCP snapshots accept `components_only`
+  for quick discovery. Verify locator uniqueness before using the result.
+- Skill pack 0.1.29 includes the new waits and profiling guidance.
 
 ### Added
 
@@ -22,7 +49,7 @@ guaranteed, and a breaking change comes with migration notes ([upgrading](upgrad
   `ex.new_page` (a second tab of the same login)
   ([engine capabilities](engine-capabilities.md#actions-beyond-click-and-fill)). A resized
   window or a tab from `ex.new_page` keeps the page from being handed on;
-  `ex.switch_page` brings its tab to the front. Skill pack 0.1.28: the author skill
+  `ex.switch_page` brings its tab to the front. The author skill
   reaches for readers and these actions before `ex.native`.
 - A deadline per test: `--testence-test-timeout S`, `TESTENCE_TEST_TIMEOUT`,
   `test_timeout_s` or `@pytest.mark.testence(timeout_s=)`
