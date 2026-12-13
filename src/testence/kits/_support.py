@@ -111,4 +111,27 @@ def css_string(text: str) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-__all__ = ["call", "css_string", "read", "stays_false", "wait_until", "xpath_literal"]
+def choose_controlled_option(ex: Any, trigger: Target, label: str, option: str) -> None:
+    """Open once. Resolve the controlled list globally because it may live in a portal."""
+    ex.click(trigger, intent=f"open the options of {label!r}")
+    ids = (ex.attribute(trigger, "aria-controls") or "").split()
+    if len(ids) != 1:
+        raise AssertionError(f"field {label!r} must control exactly one listbox")
+    selector = f"[id={css_string(ids[0])}]"
+    ex.expect_count(Target("css", selector), 1, intent=f"one controlled popup for {label!r}")
+    popup = Target("css", f'[role="listbox"]{selector}')
+    ex.click(
+        Target("role", "option", name=option, exact=True, within=popup),
+        intent=f"choose {option!r} in {label!r}",
+    )
+
+
+__all__ = [
+    "call",
+    "choose_controlled_option",
+    "css_string",
+    "read",
+    "stays_false",
+    "wait_until",
+    "xpath_literal",
+]

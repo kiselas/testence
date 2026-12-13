@@ -1,0 +1,1147 @@
+{
+  "date_local": "2026-12-13",
+  "old": "d2f9895d2dd0487877e6a569374679759589c29e",
+  "new": "0dee9532f153dbbd8a7eb211596d903f8a895c5c",
+  "root": "outputs/audit-20261213",
+  "environment": {
+    "os": "Windows-11-10.0.26300-SP0",
+    "python": "3.13.11",
+    "playwright": "1.62.0",
+    "browser_channel": "chromium",
+    "stand": {
+      "@koobiq/react-components": "0.37.0",
+      "react-select": "5.10.2",
+      "@xyflow/react": "12.12.1",
+      "react": "19.3.1",
+      "react-dom": "19.3.1",
+      "@codemirror/view": "6.43.15"
+    },
+    "chromium": "151.0.7922.34",
+    "node": "22.22.0",
+    "npm": "10.9.4",
+    "uv": "0.9.26"
+  },
+  "sha256": {
+    "bench/sut/app/package-lock.json": "dee2270416720bfedcf65e4b2a89a4b515624aef72454efe1c4995538a40b152",
+    "bench/sut/static/assets/index-DvkH60N9.js": "7e43ec800e78870a1964264c3a418ce93cbfdbcd15857740a2b48fc94ec65ac3",
+    "matrix/package-lock.json": "1565aca3ff9e7d8b61ee60a2244ef3f3b655d29849a63cf293b3761725ba7223",
+    "matrix/node_modules/vue/LICENSE": "1bb85cc9b13b81ef41c81c51866172fc345e0503c86726a6755b796590b70175",
+    "matrix/node_modules/@angular/core/LICENSE": "657b51011163a8ddfd24b7e20404b16202db7b9f56ad8d68f7ea3996e9cf2299",
+    "bench/sut/koobiq/dist/.vite/license.md": "44886c279b2ea18066d1149035682f0ccfc9a1a463f29aefa550022c5eab2a98",
+    "bench/sut/koobiq/dist/stand.json": "6b18f41b7fce83943ed2edaf0a0ceb627e6d6cbfdfa9ae416b2d7f783d75d825",
+    "bench/corpus/spec_latency.py": "0570f518c34dc36dbe736da36bb801ba2c27c1ba5c226a9d4cd771182f3fd511",
+    "bench/corpus/spec_collection.py": "213df92ead959d4e02b01f4b530641dbf81447c60b4a43f695a2b858e20ec892",
+    "bench/corpus/items.py": "e266e22893231e12c51b7dea5c06edf0d14d08faef1e9e33154424b6b35b7404",
+    "bench/oss/plan.md": "20b41813612fff39c509ebae3fb0a475b51b6b5a4022b55e691018dc03daf281",
+    "bench/oss/test_panels.py": "b18bef56150b5b44a01f363da7f2fc4b97abf6e8057eacfb419afa00b0f274a5",
+    "matrix/plan.json": "ecc565dfd2671bf147014b9053a6100cb1631c10e56cfc8ed317bd2b91fca097",
+    "matrix/spec_matrix.py": "32ce118afbb1b7771222fe6acc925539eda78696f5a8c185648daaea04edab85"
+  },
+  "matrix_deps": {
+    "@angular/common": "19.2.14",
+    "@angular/compiler": "19.2.14",
+    "@angular/core": "19.2.14",
+    "@angular/platform-browser": "19.2.14",
+    "rxjs": "7.8.2",
+    "tslib": "2.8.1",
+    "vue": "3.5.13",
+    "zone.js": "0.15.0"
+  },
+  "metrics_note": "Timing pairs are [p50, nearest rank p95] in ms. Corpus, kits, lifecycle, OSS, matrix and discovery ran on shared host under load.",
+  "kits": {
+    "n": 10,
+    "methods_ms": {
+      "recognize_components": [
+        10.21,
+        16.2
+      ],
+      "koobiq_select_choose": [
+        529.33,
+        659.47
+      ],
+      "koobiq_checkbox_check": [
+        132.97,
+        322.86
+      ],
+      "koobiq_tabs_select": [
+        174.56,
+        427.44
+      ],
+      "react_aria_tooltip_open": [
+        285.04,
+        359.87
+      ],
+      "koobiq_table_select_row": [
+        143.46,
+        279.38
+      ],
+      "koobiq_table_row_menu_choose": [
+        418.06,
+        558.25
+      ],
+      "react_select_multi_state": [
+        19.71,
+        34.1
+      ],
+      "react_select_multi_pick": [
+        397.31,
+        807.61
+      ],
+      "react_select_multi_remove": [
+        167.77,
+        285.65
+      ],
+      "koobiq_toast_new_and_dismiss": [
+        885.37,
+        961.96
+      ],
+      "koobiq_side_panel_open_and_wait": [
+        435.12,
+        561.07
+      ],
+      "koobiq_number_field_set": [
+        222.37,
+        381.38
+      ],
+      "koobiq_side_panel_close": [
+        485.95,
+        533.65
+      ],
+      "xyflow_node_open": [
+        101.93,
+        254.64
+      ],
+      "xyflow_node_action": [
+        424.36,
+        573.77
+      ]
+    },
+    "violations": []
+  },
+  "browser_reuse": {
+    "fresh": {
+      "run_id": "r-20261212-230337-4f1671",
+      "elapsed_ms": 23892.9,
+      "collection_ms": 2020.8,
+      "exit_code": 0,
+      "execution": {
+        "passed": 8
+      },
+      "browser_launches": 8,
+      "browser_closes": 8,
+      "expected_browsers": 8
+    },
+    "reuse": {
+      "run_id": "r-20261212-230401-80be4f",
+      "elapsed_ms": 12146.5,
+      "collection_ms": 1740.1,
+      "exit_code": 0,
+      "execution": {
+        "passed": 8
+      },
+      "browser_launches": 1,
+      "browser_closes": 1,
+      "expected_browsers": 1
+    }
+  },
+  "limits": {
+    "same_aria_components_first_element": 20,
+    "faster_limited": 13,
+    "n": 20,
+    "first_then_second_ms": {
+      "full": [
+        [
+          965.44,
+          1515.64
+        ],
+        [
+          493.19,
+          649.76
+        ]
+      ],
+      "limited": [
+        [
+          537.36,
+          1052.38
+        ],
+        [
+          94.33,
+          121.97
+        ]
+      ]
+    },
+    "median_bytes": {
+      "full": 14594.5,
+      "limited": 5966.5
+    },
+    "count_ms": {
+      "full": [
+        398.97,
+        482.91
+      ],
+      "limited": [
+        7.93,
+        11.98
+      ]
+    }
+  },
+  "hints": {
+    "stand": {
+      "n": 6,
+      "bytes_p50": 14598.5,
+      "projected_p50": 902.0
+    },
+    "form": {
+      "n": 6,
+      "bytes_p50": 427.0,
+      "projected_p50": 276.0
+    }
+  },
+  "skeleton": {
+    "ms": [
+      606.34,
+      445.55
+    ],
+    "todos": [
+      3,
+      4,
+      5,
+      4
+    ],
+    "assertions": [
+      1,
+      2,
+      2,
+      2
+    ],
+    "questions": 1
+  },
+  "synthetic_false_hits": [
+    "skipped",
+    "broken",
+    "aborted",
+    "not_run"
+  ],
+  "oss": {
+    "targets": [
+      {
+        "name": "adminlte",
+        "repository": "https://github.com/ColorlibHQ/AdminLTE.git",
+        "revision": "12b4b06ffe8fb1e5337a1022d7d4967c4d942a30",
+        "checkout": ".tmp/oss-adminlte",
+        "web_root": "dist",
+        "license": "LICENSE",
+        "license_id": "MIT",
+        "license_sha256": "9e8b0d4e7ce8c13e67a2373d5094910c263fd95b1e49bdf45dc2a9813be5996b",
+        "built_tree_sha256": "226117bc13ec4d74a145b2b31fad34b93e0866a3bf5b0010fca09b6ac48e2f60"
+      },
+      {
+        "name": "tabler",
+        "repository": "https://github.com/tabler/tabler.git",
+        "revision": "68c844c7d16697a2dbab903de156b6d8f137b7e3",
+        "checkout": ".tmp/oss-tabler",
+        "web_root": "preview/dist",
+        "license": "LICENSE",
+        "license_id": "MIT",
+        "license_sha256": "8ae01434d2466e421a196f97308a0876c4b9089c0dc5352bb4cc7ba68b12dbcd",
+        "built_tree_sha256": "e58cb75aa7c9a2691caa01aa760791d96c4f81a0feb4ddd9a85b6db2638b2933"
+      }
+    ],
+    "passed": true,
+    "timings": {
+      "healthy": {
+        "n": 3,
+        "p50_ms": 19757.4,
+        "max_ms": 20856.0
+      },
+      "defect": {
+        "n": 3,
+        "p50_ms": 26894.6,
+        "max_ms": 27974.4
+      },
+      "restored": {
+        "n": 3,
+        "p50_ms": 24864.2,
+        "max_ms": 28190.2
+      },
+      "restyle": {
+        "n": 3,
+        "p50_ms": 29592.1,
+        "max_ms": 36676.1
+      }
+    },
+    "records": [
+      [
+        "oss-healthy-1",
+        20856.0,
+        0,
+        4,
+        0,
+        0,
+        true
+      ],
+      [
+        "oss-healthy-2",
+        19757.4,
+        0,
+        4,
+        0,
+        0,
+        true
+      ],
+      [
+        "oss-healthy-3",
+        18810.2,
+        0,
+        4,
+        0,
+        0,
+        true
+      ],
+      [
+        "oss-defect-1",
+        26894.6,
+        1,
+        2,
+        2,
+        0,
+        true
+      ],
+      [
+        "oss-defect-2",
+        20293.6,
+        1,
+        2,
+        2,
+        0,
+        true
+      ],
+      [
+        "oss-defect-3",
+        27974.4,
+        1,
+        2,
+        2,
+        0,
+        true
+      ],
+      [
+        "oss-restored-1",
+        28190.2,
+        0,
+        4,
+        0,
+        0,
+        true
+      ],
+      [
+        "oss-restored-2",
+        24864.2,
+        0,
+        4,
+        0,
+        0,
+        true
+      ],
+      [
+        "oss-restored-3",
+        21459.1,
+        0,
+        4,
+        0,
+        0,
+        true
+      ],
+      [
+        "oss-restyle-1",
+        26132.7,
+        0,
+        4,
+        0,
+        0,
+        true
+      ],
+      [
+        "oss-restyle-2",
+        29592.1,
+        0,
+        4,
+        0,
+        0,
+        true
+      ],
+      [
+        "oss-restyle-3",
+        36676.1,
+        0,
+        4,
+        0,
+        0,
+        true
+      ]
+    ],
+    "columns": "run_id, wall_ms, exit, verified, violated, integrity_errors, as_expected"
+  },
+  "matrix": {
+    "records": [
+      [
+        "matrix-healthy-1",
+        12657.0,
+        0,
+        4,
+        0,
+        0,
+        true
+      ],
+      [
+        "matrix-defect-1",
+        53073.9,
+        1,
+        0,
+        4,
+        0,
+        true
+      ],
+      [
+        "matrix-restored-1",
+        8590.5,
+        0,
+        4,
+        0,
+        0,
+        true
+      ],
+      [
+        "matrix-healthy-2",
+        10105.1,
+        0,
+        4,
+        0,
+        0,
+        true
+      ],
+      [
+        "matrix-defect-2",
+        48685.5,
+        1,
+        0,
+        4,
+        0,
+        true
+      ],
+      [
+        "matrix-restored-2",
+        7107.1,
+        0,
+        4,
+        0,
+        0,
+        true
+      ],
+      [
+        "matrix-healthy-3",
+        7403.9,
+        0,
+        4,
+        0,
+        0,
+        true
+      ],
+      [
+        "matrix-defect-3",
+        49251.6,
+        1,
+        0,
+        4,
+        0,
+        true
+      ],
+      [
+        "matrix-restored-3",
+        8676.7,
+        0,
+        4,
+        0,
+        0,
+        true
+      ]
+    ],
+    "columns": "run_id, wall_ms, exit, verified, violated, integrity_errors, as_expected"
+  },
+  "invalid_injection": {
+    "records": [
+      [
+        "matrix-healthy-1",
+        14147.4,
+        0,
+        4,
+        0,
+        0,
+        true
+      ],
+      [
+        "matrix-defect-1",
+        40098.8,
+        1,
+        2,
+        2,
+        0,
+        false
+      ]
+    ],
+    "columns": "run_id, wall_ms, exit, verified, violated, integrity_errors, as_expected"
+  },
+  "corpus": {
+    "old": {
+      "statuses": {
+        "passed": 434,
+        "failed": 76
+      },
+      "unbound_tests": 510,
+      "bad_phases": [],
+      "mismatches": [
+        "C-08-restyle-3"
+      ],
+      "score": {
+        "control_runs": 21,
+        "control_red": 1,
+        "defect_runs": 27,
+        "defect_red": 27,
+        "drift_runs": 3,
+        "drift_red": 3
+      },
+      "collateral": {
+        "filter": 6,
+        "search": 6,
+        "substring": 13,
+        "create": 3,
+        "full-page": 3,
+        "paging": 3,
+        "counter": 6,
+        "deep-link": 3,
+        "content": 3
+      },
+      "unstable": [
+        "C-08-restyle"
+      ],
+      "signatures": {
+        "healthy": [
+          []
+        ],
+        "D-40-first-interaction-swallowed": [
+          [
+            "filter",
+            "paging",
+            "search",
+            "substring"
+          ]
+        ],
+        "D-13-view-does-not-catch-up": [
+          [
+            "create"
+          ]
+        ],
+        "D-15-placeholders-persist": [
+          [
+            "content",
+            "counter",
+            "create",
+            "filter",
+            "full-page",
+            "paging",
+            "substring"
+          ]
+        ],
+        "D-17-deleted-rows-listed": [
+          [
+            "deleted"
+          ]
+        ],
+        "D-34-deep-link-ignored": [
+          [
+            "deep-link"
+          ]
+        ],
+        "D-43-counter-disagrees": [
+          [
+            "counter",
+            "deep-link",
+            "search",
+            "substring"
+          ]
+        ],
+        "D-43-short-page": [
+          [
+            "content",
+            "counter",
+            "full-page",
+            "substring"
+          ]
+        ],
+        "D-44-prefix-not-substring": [
+          [
+            "substring"
+          ]
+        ],
+        "D-45-filter-dropped": [
+          [
+            "filter"
+          ]
+        ],
+        "U-01-renamed-control": [
+          [
+            "create"
+          ]
+        ],
+        "C-08-restyle": [
+          [],
+          [
+            "substring"
+          ]
+        ],
+        "C-08-reorder": [
+          []
+        ],
+        "C-08-wrap": [
+          []
+        ],
+        "C-10-slow-responses": [
+          []
+        ],
+        "C-12-console-noise": [
+          []
+        ],
+        "C-13-commit-on-enter-only": [
+          []
+        ]
+      },
+      "session_ms": {
+        "healthy": [
+          32987.5,
+          31778.6,
+          30153.9
+        ],
+        "D-40-first-interaction-swallowed": [
+          76545.4,
+          81232.0,
+          92631.1
+        ],
+        "D-13-view-does-not-catch-up": [
+          65303.6,
+          73224.3,
+          46391.1
+        ],
+        "D-15-placeholders-persist": [
+          48518.9,
+          46453.8,
+          45348.8
+        ],
+        "D-17-deleted-rows-listed": [
+          28429.3,
+          29874.2,
+          33261.5
+        ],
+        "D-34-deep-link-ignored": [
+          60926.1,
+          48657.4,
+          50059.0
+        ],
+        "D-43-counter-disagrees": [
+          65001.9,
+          60009.9,
+          65011.2
+        ],
+        "D-43-short-page": [
+          52057.2,
+          33775.7,
+          29567.9
+        ],
+        "D-44-prefix-not-substring": [
+          41585.9,
+          39184.5,
+          41999.6
+        ],
+        "D-45-filter-dropped": [
+          31805.1,
+          31505.4,
+          28311.9
+        ],
+        "U-01-renamed-control": [
+          40709.1,
+          39921.4,
+          41906.9
+        ],
+        "C-08-restyle": [
+          28127.9,
+          30474.9,
+          30204.1
+        ],
+        "C-08-reorder": [
+          26830.5,
+          26257.6,
+          27145.4
+        ],
+        "C-08-wrap": [
+          27361.5,
+          25289.7,
+          26399.8
+        ],
+        "C-10-slow-responses": [
+          35781.2,
+          34116.6,
+          34894.6
+        ],
+        "C-12-console-noise": [
+          25786.5,
+          25114.8,
+          26859.4
+        ],
+        "C-13-commit-on-enter-only": [
+          28084.8,
+          24649.9,
+          25353.6
+        ]
+      },
+      "healthy_start_pct": 63.8,
+      "healthy_start_p50_ms": 1943.8
+    },
+    "new": {
+      "statuses": {
+        "passed": 435,
+        "failed": 75
+      },
+      "unbound_tests": 510,
+      "bad_phases": [],
+      "mismatches": [],
+      "score": {
+        "control_runs": 21,
+        "control_red": 0,
+        "defect_runs": 27,
+        "defect_red": 27,
+        "drift_runs": 3,
+        "drift_red": 3
+      },
+      "collateral": {
+        "filter": 6,
+        "search": 6,
+        "substring": 12,
+        "create": 3,
+        "full-page": 3,
+        "paging": 3,
+        "counter": 6,
+        "deep-link": 3,
+        "content": 3
+      },
+      "unstable": [],
+      "signatures": {
+        "healthy": [
+          []
+        ],
+        "D-40-first-interaction-swallowed": [
+          [
+            "filter",
+            "paging",
+            "search",
+            "substring"
+          ]
+        ],
+        "D-13-view-does-not-catch-up": [
+          [
+            "create"
+          ]
+        ],
+        "D-15-placeholders-persist": [
+          [
+            "content",
+            "counter",
+            "create",
+            "filter",
+            "full-page",
+            "paging",
+            "substring"
+          ]
+        ],
+        "D-17-deleted-rows-listed": [
+          [
+            "deleted"
+          ]
+        ],
+        "D-34-deep-link-ignored": [
+          [
+            "deep-link"
+          ]
+        ],
+        "D-43-counter-disagrees": [
+          [
+            "counter",
+            "deep-link",
+            "search",
+            "substring"
+          ]
+        ],
+        "D-43-short-page": [
+          [
+            "content",
+            "counter",
+            "full-page",
+            "substring"
+          ]
+        ],
+        "D-44-prefix-not-substring": [
+          [
+            "substring"
+          ]
+        ],
+        "D-45-filter-dropped": [
+          [
+            "filter"
+          ]
+        ],
+        "U-01-renamed-control": [
+          [
+            "create"
+          ]
+        ],
+        "C-08-restyle": [
+          []
+        ],
+        "C-08-reorder": [
+          []
+        ],
+        "C-08-wrap": [
+          []
+        ],
+        "C-10-slow-responses": [
+          []
+        ],
+        "C-12-console-noise": [
+          []
+        ],
+        "C-13-commit-on-enter-only": [
+          []
+        ]
+      },
+      "session_ms": {
+        "healthy": [
+          31989.4,
+          29387.3,
+          28696.8
+        ],
+        "D-40-first-interaction-swallowed": [
+          75375.9,
+          77140.2,
+          88389.5
+        ],
+        "D-13-view-does-not-catch-up": [
+          60955.6,
+          78817.5,
+          48372.7
+        ],
+        "D-15-placeholders-persist": [
+          48699.5,
+          46872.4,
+          45335.1
+        ],
+        "D-17-deleted-rows-listed": [
+          25551.2,
+          27460.9,
+          28835.9
+        ],
+        "D-34-deep-link-ignored": [
+          55350.6,
+          46876.2,
+          46455.6
+        ],
+        "D-43-counter-disagrees": [
+          64376.1,
+          62384.0,
+          60122.1
+        ],
+        "D-43-short-page": [
+          57758.9,
+          37479.9,
+          33130.7
+        ],
+        "D-44-prefix-not-substring": [
+          39080.8,
+          38419.6,
+          38556.6
+        ],
+        "D-45-filter-dropped": [
+          30715.4,
+          31530.4,
+          31202.1
+        ],
+        "U-01-renamed-control": [
+          36381.4,
+          40766.5,
+          38905.8
+        ],
+        "C-08-restyle": [
+          29476.9,
+          27283.3,
+          27246.6
+        ],
+        "C-08-reorder": [
+          29220.6,
+          26324.3,
+          23703.0
+        ],
+        "C-08-wrap": [
+          25365.9,
+          25840.0,
+          25305.7
+        ],
+        "C-10-slow-responses": [
+          33698.0,
+          35051.9,
+          33719.0
+        ],
+        "C-12-console-noise": [
+          22206.4,
+          24890.7,
+          23561.9
+        ],
+        "C-13-commit-on-enter-only": [
+          23955.3,
+          25627.7,
+          27223.7
+        ]
+      },
+      "healthy_start_pct": 65.9,
+      "healthy_start_p50_ms": 1989.15
+    }
+  },
+  "react": {
+    "old": {
+      "times": {
+        "fresh_process_ms": [
+          3264.24,
+          3742.74
+        ],
+        "bootstrap_ms": [
+          860.25,
+          917.24
+        ],
+        "session_ms": [
+          2400.85,
+          2954.8
+        ],
+        "test_ms": [
+          2265.75,
+          2805.9
+        ],
+        "goto_ms": [
+          114.2,
+          226.1
+        ],
+        "wait_until_rendered_ms": [
+          82.4,
+          87.2
+        ],
+        "fill_ms": [
+          10.95,
+          23.0
+        ],
+        "fill_fast_ms": [
+          9.95,
+          19.5
+        ],
+        "click_fast_ms": [
+          27.1,
+          32.3
+        ],
+        "wait_for_response_ms": [
+          14.65,
+          60.5
+        ],
+        "expect_text_ms": [
+          10.95,
+          35.3
+        ],
+        "wait_while_visible_ms": [
+          30.35,
+          39.3
+        ],
+        "controlled_fill_safe_ms": [
+          16.55,
+          33.2
+        ],
+        "controlled_fill_fast_ms": [
+          15.5,
+          29.1
+        ],
+        "mutation_round_trip_ms": [
+          93.35,
+          139.0
+        ]
+      },
+      "wall_ms": [
+        3742.74,
+        3390.39,
+        3049.67,
+        3287.23,
+        3343.74,
+        3108.34,
+        3054.22,
+        3245.71,
+        3186.28,
+        3282.77
+      ],
+      "violations": [
+        {
+          "metric": "test_ms.p95",
+          "actual": 2805.9,
+          "maximum": 2500.0
+        }
+      ]
+    },
+    "new": {
+      "times": {
+        "fresh_process_ms": [
+          3127.0,
+          3350.58
+        ],
+        "bootstrap_ms": [
+          834.72,
+          899.4
+        ],
+        "session_ms": [
+          2311.1,
+          2517.4
+        ],
+        "test_ms": [
+          2163.45,
+          2374.8
+        ],
+        "goto_ms": [
+          126.4,
+          143.3
+        ],
+        "wait_until_rendered_ms": [
+          81.5,
+          104.2
+        ],
+        "fill_ms": [
+          10.0,
+          26.8
+        ],
+        "fill_fast_ms": [
+          9.6,
+          15.9
+        ],
+        "click_fast_ms": [
+          27.5,
+          35.1
+        ],
+        "wait_for_response_ms": [
+          14.05,
+          57.0
+        ],
+        "expect_text_ms": [
+          10.55,
+          14.2
+        ],
+        "wait_while_visible_ms": [
+          116.0,
+          131.4
+        ],
+        "controlled_fill_safe_ms": [
+          15.2,
+          37.6
+        ],
+        "controlled_fill_fast_ms": [
+          14.85,
+          23.8
+        ],
+        "mutation_round_trip_ms": [
+          91.25,
+          121.9
+        ]
+      },
+      "wall_ms": [
+        3119.56,
+        3350.58,
+        3024.79,
+        3092.89,
+        3269.1,
+        3268.34,
+        3134.44,
+        3104.38,
+        3171.19,
+        2949.1
+      ],
+      "violations": []
+    }
+  },
+  "warm": {
+    "schema": "testence/warm-runner-latency/2",
+    "scenario": "fresh process versus warm pytest sessions with retained CDP client",
+    "environment": {
+      "os": "nt",
+      "python": "3.13.11"
+    },
+    "repeats": 7,
+    "shared_browser_start_ms": 1221.75,
+    "fresh_attached_run_ms": {
+      "p50": 2192.16,
+      "p95": 2698.23,
+      "min": 2135.76,
+      "max": 2698.23,
+      "n": 7
+    },
+    "fresh_attached_bootstrap_ms": {
+      "p50": 884.14,
+      "p95": 976.43,
+      "min": 777.13,
+      "max": 976.43,
+      "n": 7
+    },
+    "warm_cold_run_ms": {
+      "p50": 1758.16,
+      "p95": 1758.16,
+      "min": 1758.16,
+      "max": 1758.16,
+      "n": 1
+    },
+    "warm_steady_run_ms": {
+      "p50": 918.55,
+      "p95": 1000.56,
+      "min": 861.22,
+      "max": 1000.56,
+      "n": 6
+    },
+    "warm_steady_bootstrap_ms": {
+      "p50": 306.54,
+      "p95": 326.04,
+      "min": 301.35,
+      "max": 326.04,
+      "n": 6
+    },
+    "warm_steady_session_ms": {
+      "p50": 612.85,
+      "p95": 692.1,
+      "min": 556.6,
+      "max": 692.1,
+      "n": 6
+    },
+    "warm_steady_test_ms": {
+      "p50": 595.4,
+      "p95": 675.2,
+      "min": 539.3,
+      "max": 675.2,
+      "n": 6
+    },
+    "comparison": {
+      "run_reduction_percent": 58.1,
+      "bootstrap_reduction_percent": 65.33
+    },
+    "note": "The cold warm call is excluded. Project modules, pytest sessions, fixtures, run ids and writers are renewed; only the Playwright/CDP engine is retained.",
+    "budget": {
+      "checked": true,
+      "source": "bench/budgets/warm_runner_latency.json",
+      "passed": true,
+      "violations": []
+    }
+  }
+}

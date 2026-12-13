@@ -31,6 +31,8 @@ original: it swallowed the first search, page change *or* sort alike.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from testence.engine import Target
@@ -104,9 +106,10 @@ def test_the_counter_matches_what_the_api_will_hand_over(ex, sut, oracle):
     shown = ex.engine.read_text(TOTAL)
     with ex.step("count what the API will actually hand over"):
         actual = len(sut.all_rows(oracle))
-    assert shown == str(actual), (
-        f"the heading says {shown} rows; paging the API to exhaustion yields {actual}"
-    )
+    with ex.step("compare the heading with the API count", check=True):
+        assert shown == str(actual), (
+            f"the heading says {shown} rows; paging the API to exhaustion yields {actual}"
+        )
 
 
 def test_a_page_is_full_until_the_last_one(ex, sut, oracle):
@@ -116,9 +119,10 @@ def test_a_page_is_full_until_the_last_one(ex, sut, oracle):
         page = sut.rows_page(oracle, page=1)
     rendered = ex.engine.count(ROWS)
     assert page["total"] > PAGE_SIZE, "fixture: the collection must span several pages"
-    assert len(page["rows"]) == PAGE_SIZE, (
-        f"page 1 of {page['total']} returned {len(page['rows'])} rows, not {PAGE_SIZE}"
-    )
+    with ex.step("the first API page is full", check=True):
+        assert len(page["rows"]) == PAGE_SIZE, (
+            f"page 1 of {page['total']} returned {len(page['rows'])} rows, not {PAGE_SIZE}"
+        )
     assert rendered == PAGE_SIZE, f"the page renders {rendered} rows, not {PAGE_SIZE}"
 
 
@@ -128,7 +132,8 @@ def test_rows_show_data_not_placeholders(ex):
     A collection that paints placeholders satisfies "the elements exist" and "there
     are ten of them" while showing nothing. The claim has to be about text.
     """
-    ex.engine.wait_for_content(NAMES, minimum=1, timeout_ms=SETTLE_MS)
+    with ex.step("the first data cell replaces the placeholder", check=True):
+        ex.engine.wait_for_content(NAMES, minimum=1, timeout_ms=SETTLE_MS)
     names = ex.engine.read_all_texts(NAMES)
     assert len(names) == PAGE_SIZE, f"{len(names)} rows carry text, expected {PAGE_SIZE}"
     assert all(name.strip() for name in names), f"blank cells among {names}"
@@ -171,10 +176,26 @@ def test_search_matches_a_substring(ex):
     # class of defect is the quiet kind.
     commit_search(ex, "mber")
     settled_on(ex, "4", intent="the collection narrows to the mid-word matches")
-    names = ex.engine.read_all_texts(NAMES)
-    assert sorted(names) == ["ember-04", "ember-30", "umber-20", "umber-46"], (
-        f"a fragment from the middle of a name returned {names}"
-    )
+    expect_midword_rows(ex)
+
+
+def expect_midword_rows(ex):
+    # Enter and debounce can commit separately. The counter survives a second
+    # render of placeholders. Observe the counter and cells in the same frame.
+    expected = ["ember-04", "ember-30", "umber-20", "umber-46"]
+    with ex.step("the four mid-word names and total are visible together", check=True):
+        assert ex.engine.wait_for_predicate_js(
+            f"""() => {{
+                const total = document.querySelector({json.dumps(TOTAL.value)});
+                if (total?.innerText.trim() !== '4' ||
+                    document.querySelector({json.dumps(SKELETONS.value)})) return false;
+                const cells = [...document.querySelectorAll({json.dumps(NAMES.value)})];
+                if (!cells.every(cell => cell.getClientRects().length > 0)) return false;
+                const names = cells.map(cell => cell.innerText.trim()).sort();
+                return JSON.stringify(names) === JSON.stringify({json.dumps(expected)});
+            }}""",
+            timeout_ms=SETTLE_MS,
+        ), f"expected four rendered mid-word matches: {expected}"
 
 
 def test_the_status_filter_shapes_the_result(ex, sut, oracle):
@@ -188,7 +209,8 @@ def test_the_status_filter_shapes_the_result(ex, sut, oracle):
     ex.select(STATUS_FILTER, "draft", intent="filter to one status")
     settled_on(ex, str(expected_total), intent="the collection settles on that result")
     shown = ex.engine.read_all_texts(STATUSES)
-    assert shown and set(shown) == {"draft"}, f"filtered to draft, got {sorted(set(shown))}"
+    with ex.step("only draft rows are rendered", check=True):
+        assert shown and set(shown) == {"draft"}, f"filtered to draft, got {sorted(set(shown))}"
     with ex.step("the API agrees it filtered"):
         returned = sut.all_rows(oracle, status="draft")
     offenders = sorted({row["status"] for row in returned} - {"draft"})
@@ -200,7 +222,8 @@ def test_deleted_rows_are_not_listed(ex, sut, oracle):
     with ex.step("read the whole collection through the API"):
         returned = sut.all_rows(oracle)
     dead = [row["id"] for row in returned if row.get("deleted")]
-    assert not dead, f"deleted rows are still listed: {dead}"
+    with ex.step("deleted rows are absent from every page", check=True):
+        assert not dead, f"deleted rows are still listed: {dead}"
 
 
 def test_a_deep_link_applies_its_filter(ex, sut):

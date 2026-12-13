@@ -313,6 +313,34 @@ def test_a_snapshot_lists_targets_with_their_uniqueness(explorer):
     assert by_python["Target('role', 'button', name='Delete')"]["matches"] == 2
 
 
+def test_components_only_does_not_enumerate_targets(explorer, monkeypatch):
+    server, _ = explorer
+
+    def unexpected(*args):
+        pytest.fail("component-only discovery cannot enumerate or count Targets")
+
+    monkeypatch.setattr(_FakeEngine, "candidate_elements", unexpected)
+    monkeypatch.setattr(_FakeEngine, "count", unexpected)
+    monkeypatch.setattr(
+        _FakeEngine,
+        "eval_js",
+        lambda *_: [
+            {"kind": "koobiq.select", "name": "Mode"},
+            {"kind": "koobiq.select", "name": "Mode"},
+            {"kind": "react_select.single", "name": "", "input_id": "react-select-4-input"},
+        ],
+        raising=False,
+    )
+    result = _payload(_call(server, "testence_snapshot", {"components_only": True}))
+    assert result["components_only"] and not result["elements"]
+    assert "Widgets" in result["aria"]
+    assert len(result["components"]) == 3
+    assert all("duplicate" in c["review"][0] for c in result["components"][:2])
+    assert [c["hint_occurrences"] for c in result["components"][:2]] == [2, 2]
+    assert "ID only" in result["components"][2]["review"][0]
+    assert _call(server, "testence_snapshot", {"components_only": "true"})["isError"]
+
+
 def test_page_text_is_redacted_before_the_agent_sees_it(explorer):
     server, _ = explorer
     result = _payload(_call(server, "testence_snapshot"))

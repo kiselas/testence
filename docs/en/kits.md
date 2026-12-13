@@ -32,6 +32,35 @@ Kits ship with Testence; they add no dependency.
 | `testence.kits.react_select` | `react-select` 5, single and `isMulti` |
 | `testence.kits.xyflow` | `@xyflow/react` (React Flow 12) nodes |
 | `testence.kits.codemirror` | CodeMirror 6 editors |
+| `testence.kits.mui` | Material UI Autocomplete with an ARIA-controlled listbox |
+| `testence.kits.antd` | Ant Design Table with stable row keys |
+| `testence.kits.vue` | Portal dialogs outside the Vue mount point |
+| `testence.kits.angular_material` | MatSelect and its CDK overlay |
+
+## Named controls and portals
+
+```python
+from testence.kits import angular_material, antd, mui, vue
+
+mui.autocomplete(ex, "City").choose("Rome")
+antd.table(ex, "Orders").click("ORD-1", "Open")
+vue.teleport(ex, "Invoice").click("Accept")
+angular_material.select(ex, "Origin").choose("Riga")
+```
+
+These are separate examples. Run `testence explore /path --components-only --json`
+to find candidate addresses. Add an independent, bound result check after the
+action. Each select opens once, reads one `aria-controls` ID, then chooses by
+exact option name inside the referenced listbox. The list may live outside
+the field's `within=` scope. The option must already be available when opened.
+
+Resolve `antd.table` after rendering. Use an accessible table name or a named
+region with one table. `.row(key)` returns a scoped `Target` for a `tr` with
+that exact `data-row-key`. Virtualized offscreen rows require the author's
+own scrolling step. `vue.teleport` addresses a named dialog by role.
+`.click` checks that the dialog is outside the existing `#app` root. Discovery
+looks for `#app[data-v-app]`. This DOM hint alone cannot establish which
+framework created an overlay. See the [paired trials](../../bench/kit_trials/README.md).
 
 ## Koobiq and react-aria
 

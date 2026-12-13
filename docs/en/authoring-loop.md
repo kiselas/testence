@@ -20,6 +20,38 @@ remain open across observations, use the persistent MCP `testence_snapshot`,
 `testence_click` and `testence_fill` session. A uniqueness count applies to the observed
 page; it is not a guarantee about a later state.
 
+## Start with kit hints or draft actions from a full map
+
+```bash
+testence explore /routers --components-only --json
+```
+
+For Koobiq, MUI Autocomplete, Ant Design Table, Vue dialogs, Angular Material
+Select, react-select, React Flow and other [kits](kits.md), this keeps the
+ARIA tree and component hints and skips ordinary locator counts and row reads.
+The response has `components_only: true`, an empty `elements` array and no `rows`.
+Review positional hints, ID-only inputs and duplicates. For duplicates,
+`hint_occurrences` counts identical hints in the response. Check the actual
+match count on the page separately. Recognition is bounded.
+An empty list does not prove that the page has no controls. Use the full map
+when choosing a scope or working with native fields, including Vue and Angular forms.
+
+```bash
+testence explore /widgets --json > widgets.json
+testence plan skeleton cases/widgets.md --snapshot widgets.json --plan specs/widgets.json --tests tests_e2e --json
+```
+
+Use one full, redacted map for the relevant screen and review each
+`cases[].suggested_actions` entry. A single exact role/name pair with one match
+can fill in a button for `Click "Save".` or a textbox for `Type "W-1" into the Name field.`
+The input value comes from the case. The generator ignores Python snippets in the map.
+It preserves edited files. A suggested action may belong to a kept file.
+`cases[].assertions_to_review` lists each original expectation with its claim and assertion IDs.
+Unsupported or ambiguous addresses and **all** assertion targets remain TODOs.
+For a disabled button, check the disabled state. Visibility alone is insufficient.
+Prove persistence with a fresh independent read. Validate and prepare the plan,
+then exercise the reviewed test against healthy, defective and restored states.
+
 ## Scope controls, then run exactly one case
 
 ```python

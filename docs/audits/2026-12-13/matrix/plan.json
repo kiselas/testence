@@ -1,0 +1,104 @@
+{
+  "schema": "testence/planspec/2",
+  "project_id": "ui-audit",
+  "id": "ui.audit",
+  "title": "Component events and form state",
+  "claims": [
+    {
+      "id": "mode.result",
+      "statement": "Choose Safe in the Koobiq Mode select and see mode: safe",
+      "oracles": [
+        "ui"
+      ],
+      "required": true
+    },
+    {
+      "id": "owner.result",
+      "statement": "Pick Development next to Owner and see owner: dev",
+      "oracles": [
+        "ui"
+      ],
+      "required": true
+    },
+    {
+      "id": "vue.result",
+      "statement": "Fill Name with edge-42 and save in Vue and see Saved edge-42",
+      "oracles": [
+        "ui"
+      ],
+      "required": true
+    },
+    {
+      "id": "angular.result",
+      "statement": "Fill Name with edge-42 and save in Angular and see Saved edge-42",
+      "oracles": [
+        "ui"
+      ],
+      "required": true
+    }
+  ],
+  "assertions": [
+    {
+      "id": "a.mode",
+      "claim_id": "mode.result",
+      "oracle": "ui",
+      "required": true,
+      "expected": "mode: safe"
+    },
+    {
+      "id": "a.owner",
+      "claim_id": "owner.result",
+      "oracle": "ui",
+      "required": true,
+      "expected": "owner: dev"
+    },
+    {
+      "id": "a.vue",
+      "claim_id": "vue.result",
+      "oracle": "ui",
+      "required": true,
+      "expected": "Saved edge-42"
+    },
+    {
+      "id": "a.angular",
+      "claim_id": "angular.result",
+      "oracle": "ui",
+      "required": true,
+      "expected": "Saved edge-42"
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "mode",
+      "title": "Choose Safe in the Koobiq Mode select",
+      "claims": [
+        "mode.result"
+      ],
+      "risk": "Visible result missing or stale"
+    },
+    {
+      "id": "owner",
+      "title": "Pick Development next to Owner",
+      "claims": [
+        "owner.result"
+      ],
+      "risk": "Visible result missing or stale"
+    },
+    {
+      "id": "vue",
+      "title": "Fill Name with edge-42 and save in Vue",
+      "claims": [
+        "vue.result"
+      ],
+      "risk": "Visible result missing or stale"
+    },
+    {
+      "id": "angular",
+      "title": "Fill Name with edge-42 and save in Angular",
+      "claims": [
+        "angular.result"
+      ],
+      "risk": "Visible result missing or stale"
+    }
+  ]
+}

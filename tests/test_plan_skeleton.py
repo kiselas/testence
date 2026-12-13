@@ -328,3 +328,132 @@ def test_a_case_file_that_is_not_utf8_is_an_input_error(tmp_path: Path) -> None:
         + ["--tests", str(tmp_path / "t")]
     )
     assert code == 2
+
+
+def _element(role, name):
+    return {
+        "target": {"kind": "role", "value": role, "name": name},
+        "matches": 1,
+        "unique": True,
+        "python": "untrusted()",
+        "text": "not the expected value",
+    }
+
+
+@pytest.mark.parametrize("kind", ["sections", "table"])
+def test_snapshot_fills_only_named_actions_and_preserves_every_expected_result(
+    project, capsys, kind
+):
+    page = project / "snapshot.json"
+    elements = [_element("button", name) for name in ("Save", "New widget", "Sign in")]
+    elements.extend(_element("textbox", name) for name in ("name", "email"))
+    page.write_text(json.dumps({"elements": elements}), encoding="utf-8")
+    args = [
+        str(project / f"cases_{kind}.md"),
+        "--plan",
+        str(project / "plan.json"),
+        "--tests",
+        str(project / "out"),
+    ]
+    baseline = _run(project, *args, capsys=capsys)
+    original = (project / "plan.json").read_bytes()
+    result = _run(project, *args, "--snapshot", str(page), capsys=capsys)
+    assert (project / "plan.json").read_bytes() == original
+    assert result["open_questions"] == baseline["open_questions"]
+    assert sum(len(c["suggested_actions"]) for c in result["cases"]) == 4
+    assert [a for c in result["cases"] for a in c["assertions_to_review"]] == [
+        {"claim_id": a["claim_id"], "assertion_id": a["id"], "expected": a["expected"]}
+        for a in json.loads(original)["assertions"]
+    ]
+    sources = [p.read_text(encoding="utf-8") for p in (project / "out").glob("test_*.py")]
+    code = "\n".join(sources)
+    assert "untrusted()" not in code and "not the expected value" not in code
+    assert code.count("exact=True") == 4
+    assert (
+        'Target("role", "textbox", name="name", exact=True)' in code
+        if kind == "sections"
+        else 'Target("role", "textbox", name="email", exact=True)' in code
+    )
+    calls = [
+        node
+        for source in sources
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call)
+    ]
+    checks = [call for call in calls if ast.unparse(call.func) == "ex.expect_visible"]
+    assert len(checks) == (4 if kind == "sections" else 3)
+    assert all(ast.unparse(call.args[0]).startswith("TODO(") for call in checks)
+    assert all({"claim_id", "assertion_id"} <= {kw.arg for kw in call.keywords} for call in checks)
+    assert sum(ast.unparse(c.func) == "TODO" for c in calls) == (5 if kind == "sections" else 3)
+
+
+@pytest.mark.parametrize(
+    "variant",
+    ["duplicate", "ambiguous", "partial", "nth", "scoped", "boolean", "wrong_case", "redacted"],
+)
+def test_unsafe_targets_stay_todos(project, capsys, variant):
+    entry = _element("button", "Sign in")
+    elements = [entry]
+    if variant == "duplicate":
+        elements.append(entry)
+    elif variant == "ambiguous":
+        entry["matches"] = 2
+    elif variant == "partial":
+        entry["target"]["exact"] = False
+    elif variant == "nth":
+        entry["target"]["nth"] = 0
+    elif variant == "scoped":
+        entry["target"]["within"] = {"kind": "role", "value": "dialog"}
+    elif variant == "boolean":
+        entry["matches"] = True
+    elif variant == "redacted":
+        source = project / "cases_table.md"
+        source.write_text(
+            source.read_text(encoding="utf-8").replace("Sign in", "<redacted>"), encoding="utf-8"
+        )
+        entry["target"]["name"] = "<redacted>"
+    else:
+        entry["target"]["name"] = "Sign In"
+    page = project / "snapshot.json"
+    page.write_text(json.dumps({"elements": elements}), encoding="utf-8")
+    result = _run(
+        project,
+        str(project / "cases_table.md"),
+        "--plan",
+        str(project / "plan.json"),
+        "--tests",
+        str(project / "out"),
+        "--snapshot",
+        str(page),
+        capsys=capsys,
+    )
+    assert all(not case["suggested_actions"] for case in result["cases"])
+    name = "<redacted>" if variant == "redacted" else "Sign in"
+    assert f'TODO("Нажать «{name}»")' in (project / "out/test_01_uspeshnyy_vhod.py").read_text(
+        encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize(
+    "raw", ["[]", "{", '{"elements": [null]}', '{"components_only":true,"elements":[]}']
+)
+def test_bad_snapshot_is_rejected_before_writing(project, raw):
+    page = project / "bad.json"
+    page.write_text(raw, encoding="utf-8")
+    assert (
+        main(
+            [
+                "plan",
+                "skeleton",
+                str(project / "cases_table.md"),
+                "--plan",
+                str(project / "plan.json"),
+                "--tests",
+                str(project / "out"),
+                "--snapshot",
+                str(page),
+            ]
+        )
+        == 2
+    )
+    assert not (project / "plan.json").exists() and not (project / "out").exists()

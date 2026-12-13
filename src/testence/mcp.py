@@ -88,13 +88,15 @@ TOOLS: list[dict[str, Any]] = [
         "that addresses it, the Python that spells it, and how many elements it matches "
         "(unique=true means it can be used as is). components lists the kit components it "
         "recognizes (react-select, Koobiq, react-aria, React Flow), each with the kit line "
-        'that addresses it, such as koobiq.select(ex, "Mode").',
+        'that addresses it, such as koobiq.select(ex, "Mode"). Use components_only for '
+        "ARIA and kit hints without ordinary Target enumeration or uniqueness checks.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
             "properties": {
                 "url": {"type": "string"},
                 "limit": {"type": "integer", "default": 60, "minimum": 1, "maximum": _MAX_ELEMENTS},
+                "components_only": {"type": "boolean", "default": False},
             },
         },
     },
@@ -500,7 +502,12 @@ class McpServer:
         url = arguments.get("url")
         if url:
             engine.goto(str(url))
-        return snapshot(engine, self._load_settings(), limit=arguments.get("limit", 60))
+        return snapshot(
+            engine,
+            self._load_settings(),
+            limit=arguments.get("limit", 60),
+            components_only=arguments.get("components_only", False),
+        )
 
     def _click(self, arguments: dict[str, Any]) -> dict[str, Any]:
         target = self._target(arguments.get("target"))
