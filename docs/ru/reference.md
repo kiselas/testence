@@ -23,12 +23,35 @@
 | Проверки | `ex.expect_text(target, text, exact=True)`, `ex.expect_visible`, `ex.expect_hidden`, `ex.expect_value`, `ex.expect_count`, `ex.expect_enabled`, `ex.expect_disabled`, `ex.expect_checked(checked=True)`, `ex.expect_attribute`, `ex.expect_url(contains=, equals=)`, `ex.expect_settled`, `ex.expect_screenshot`, `with ex.soft(intent):` |
 | Читалки | `ex.text`, `ex.texts(minimum=1)`, `ex.count`, `ex.is_visible`, `ex.attribute`, `ex.input_value`, `ex.box(settled=False)`, `ex.boxes`, `ex.storage_item`, `ex.viewport()`, `ex.read_js(intent, function, arg=None, target=None)` |
 | Сеть | `with ex.expect_request(path, method=) as sent:`, `with ex.expect_outcome(outcomes):`, `ex.route(pattern, status=, json=)`, `ex.rewrite_response`, `ex.ws_gate(pattern)`, `ex.settle()` |
+| Синхронизация | `ex.wait_for(target, state="text", text="Saved")`, `with ex.expect_ws(path="/events", fields={"id": 4}):` |
 | Страницы и окна | `ex.popup(target)`, `ex.switch_page(index, url_contains=)`, `ex.new_page(url)`, `ex.close_page()`, `with ex.frame(target):`, `ex.dialog(target, accept=True)`, `ex.set_viewport(width, height)` |
 | Состояние | `ex.set_storage({...}, session=False)`, `ex.reset_storage(keys)`, `ex.clock` (`install`, `fast_forward`, `run_for`, `pause_at`, `resume`, `set_fixed_time`) |
 | Оракулы | `ex.verify(name, expected, actual)`, `ex.verify_state(name, read, expected)`; `save_and_verify_state(...)` из `testence.oracle` |
 | Улики | `ex.attach(name, data)`, `ex.note(text)` |
 | Прямой доступ | `with ex.native(intent) as page:` (страница после него не передаётся дальше) |
 | Служебное | `with ex.step(intent, target):` для кита или адаптера, `ex.finish()` (его вызывает плагин) |
+
+## Синхронизация
+
+`ex.wait_for` принимает `visible` по умолчанию, `hidden`, `enabled`, `disabled`,
+`text` с точным текстом или `count` с числом совпадений. Для динамического списка
+дождитесь нужных данных, прежде чем проверять отсутствие элемента.
+
+```python
+ex.wait_for(save, state="enabled")
+with ex.expect_ws(path="/socket.io/", event="saved", namespace="/orders", fields={"id": seed_id}):
+    ex.click(save)
+ex.wait_for(status, state="text", text="Saved")
+```
+
+Метка ставится до действия. Для обычного JSON передайте `fields` без `event`.
+Словари сравниваются по заданным ключам, массивы целиком, типы значений строго.
+Укажите ID или ревизию из сценария. `payload_contains` проверяет лишь фрагмент.
+Бинарные и обрезанные кадры игнорируются. При имитации потери связи после
+`gate.go_offline()` вызовите `gate.wait_for_dropped(minimum=1)` перед `gate.go_online()`.
+Счётчик учитывает кадры текущего периода отключения. Все три ожидания принимают
+`timeout_ms` от 1 до 30000, по умолчанию 3000. Сохраните проверки утверждений и
+независимое чтение состояния сервера. [Примеры для MCP](mcp.md).
 
 ## Киты
 

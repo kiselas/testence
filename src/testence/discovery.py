@@ -30,10 +30,14 @@ def snapshot(
     limit: int = 60,
     rows: bool = False,
     components_only: bool = False,
+    settle: bool = True,
 ) -> dict[str, Any]:
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError("limit must be an integer from 1 to 200")
-    engine.settle(1_500)
+    if type(settle) is not bool:
+        raise ValueError("settle must be a boolean")
+    if settle:
+        engine.settle(1_500)
     elements: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
     # The kit recognizer is a separate, bounded DOM read. Do not spend one

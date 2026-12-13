@@ -47,6 +47,7 @@ from .native_routes import NativeRoutes
 from .protocol import Engine, NetRecord, Target
 from .response_rewrites import ResponseRewrites
 from .ws_gates import DropRule, WsGate
+from .ws_match import WsMatch
 
 _DEFAULT_TIMEOUT_MS = 10_000
 _RENDER_TIMEOUT_MS = 2_000
@@ -2021,19 +2022,17 @@ class PlaywrightCdpEngine(Engine):
             )
         page = self._require_page()
         wanted = method.upper() if method else None
-        remaining = timeout_ms or self.timeout_ms
+        deadline = time.monotonic() + (timeout_ms or self.timeout_ms) / 1000
         with self._timed("wait_for_request", f"{method or 'ANY'} {url_contains}"):
             while True:
                 for record in self._net[since:]:
                     if url_contains in record.url and (wanted is None or record.method == wanted):
                         return True
+                since = len(self._net)
+                remaining = (deadline - time.monotonic()) * 1000
                 if remaining <= 0:
                     return False
-                # Matching wait_for_response: the poll interval is a floor on how
-                # late an answer can arrive, and it is paid on every wait.
-                step = min(_POLL_MS, remaining)
-                page.wait_for_timeout(step)
-                remaining -= step
+                page.wait_for_timeout(min(_POLL_MS, remaining))
 
     def net_mark(self) -> int:
         return len(self._net)
@@ -2061,7 +2060,7 @@ class PlaywrightCdpEngine(Engine):
         """
         wanted = method.upper() if method else None
         page = self._require_page()
-        remaining = timeout_ms or self.timeout_ms
+        deadline = time.monotonic() + (timeout_ms or self.timeout_ms) / 1000
         aborted: str | None = None
         with self._timed("wait_for_response", f"{method or 'ANY'} {url_contains}"):
             while True:
@@ -2076,11 +2075,12 @@ class PlaywrightCdpEngine(Engine):
                         return record
                     if record.failure:
                         aborted = record.failure
+                # Responses update existing requests in place. Revisit pending
+                # records but count driver and predicate time against the budget.
+                remaining = (deadline - time.monotonic()) * 1000
                 if aborted or remaining <= 0:
                     break
-                step = min(_POLL_MS, remaining)
-                page.wait_for_timeout(step)
-                remaining -= step
+                page.wait_for_timeout(min(_POLL_MS, remaining))
         if aborted:
             self._waits.append(
                 {
@@ -2093,29 +2093,45 @@ class PlaywrightCdpEngine(Engine):
         return None
 
     def ws_mark(self) -> int:
+        # Drain driver events already queued before the action. The sync driver
+        # dispatches these callbacks only while a browser operation is in flight.
+        if self._page is not None:
+            self._require_page().evaluate("() => 0")
         return len(self._ws)
 
     def wait_for_ws(
-        self, payload_contains: str, *, since: int = 0, timeout_ms: int | None = None
+        self, payload_contains: str | WsMatch, *, since: int = 0, timeout_ms: int | None = None
     ) -> dict[str, Any] | None:
-        """Wait for a WebSocket frame whose payload contains the fragment.
+        """Wait for a delivered WebSocket frame matching a fragment or structured filter.
 
         Live-update apps announce mutations over WS (``...Updated`` events); for a
         change made by *another* session that event is the only push signal there
         is, so a case that checks live updates synchronizes here — never on sleeps.
         """
+        if type(since) is not int or not 0 <= since <= len(self._ws):
+            raise ValueError("invalid WebSocket capture position")
         page = self._require_page()
-        remaining = timeout_ms or self.timeout_ms
-        with self._timed("wait_for_ws", payload_contains):
+        deadline = time.monotonic() + (timeout_ms or self.timeout_ms) / 1000
+        with self._timed("wait_for_ws", "incoming frame"):
             while True:
-                for frame in self._ws[since:]:
-                    if payload_contains in frame["payload"]:
+                while since < len(self._ws):
+                    frame = self._ws[since]
+                    since += 1
+                    if (
+                        payload_contains.matches(frame)
+                        if isinstance(payload_contains, WsMatch)
+                        else payload_contains in frame["payload"]
+                    ):
                         return frame
+                if isinstance(payload_contains, WsMatch) and any(
+                    self._capture_omissions.get(key, 0)
+                    for key in ("websocket_record_cap", "websocket_byte_cap")
+                ):
+                    raise RuntimeError("WebSocket capture limit reached")
+                remaining = (deadline - time.monotonic()) * 1000
                 if remaining <= 0:
                     return None
-                step = min(_POLL_MS, remaining)
-                page.wait_for_timeout(step)
-                remaining -= step
+                page.wait_for_timeout(min(_POLL_MS, remaining))
 
     def wait_for_value(self, target: Target, timeout_ms: int | None = None) -> str:
         """Wait until an input carries a non-empty value — the form-control
@@ -2328,6 +2344,7 @@ class PlaywrightCdpEngine(Engine):
             record_frame=self._record_ws_frame,
             claim_url=self._ws_owned.add,
             settle=self._ws_settle,
+            poll=lambda ms: self._require_page().wait_for_timeout(ms),
         )
         if any(existing.label == gate.label for existing in self._ws_gates):
             raise ValueError(f"a WebSocket gate already owns {gate.label}")
@@ -2374,7 +2391,12 @@ class PlaywrightCdpEngine(Engine):
             reason = "websocket_byte_cap"
         else:
             self._capture_bytes += size
-            self._ws.append({"url": url, "at_ms": time.monotonic() * 1000, "payload": text})
+            frame: dict[str, Any] = {"url": url, "at_ms": time.monotonic() * 1000, "payload": text}
+            if not isinstance(payload, str):
+                frame["binary"] = True
+            if len(raw) > _WS_FRAME_CAP_BYTES:
+                frame["truncated"] = True
+            self._ws.append(frame)
             return
         self._capture_omissions[reason] = self._capture_omissions.get(reason, 0) + 1
 

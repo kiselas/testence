@@ -136,12 +136,12 @@ def test_notifications_are_never_answered_and_bad_requests_are_errors(tmp_path):
     assert invalid is not None and invalid["error"]["code"] == -32600
 
 
-def test_the_nine_tools_have_schemas(tmp_path):
+def test_the_tools_have_schemas(tmp_path):
     reply = McpServer(tmp_path).handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     assert reply is not None
     names = [tool["name"] for tool in reply["result"]["tools"]]
     assert names == [tool["name"] for tool in TOOLS]
-    assert len(names) == 9 and all(name.startswith("testence_") for name in names)
+    assert len(names) == 12 and all(name.startswith("testence_") for name in names)
     for tool in TOOLS:
         assert tool["description"] and tool["inputSchema"]["type"] == "object"
 
@@ -422,7 +422,7 @@ def test_a_failed_fill_never_echoes_the_value(explorer):
         (
             "testence_click",
             {"targett": {"kind": "text", "value": "Save"}},
-            "unknown argument 'targett'; expected: target",
+            "unknown argument 'targett'; expected: target, settle",
         ),
         (
             "testence_click",
@@ -506,6 +506,41 @@ def test_a_failed_doctor_is_an_error_result(tmp_path, monkeypatch):
     assert _payload(_call(McpServer(tmp_path), "testence_doctor"))["ok"] is True
 
 
+def test_ws_wait_live_ignores_stale_and_unrelated_frames(tmp_path):
+    from tests.ws_app import WsApp
+
+    with WsApp() as app:
+        (tmp_path / "testence.json").write_text(
+            json.dumps({"base_url": app.base_url, "auth": "none"}), encoding="utf-8"
+        )
+        server = McpServer(tmp_path)
+        try:
+            _payload(_call(server, "testence_snapshot", {"url": "/", "settle": False}))
+            app.wait_for_clients(1)
+            message = '42/tasks,["updated",{"id":9,"note":"synthetic-private"}]'
+            app.push(message)
+            assert server._session().wait_for_ws("synthetic-private", timeout_ms=2000)
+            mark = _payload(_call(server, "testence_ws_mark"))["mark"]
+            args = {
+                "mark": mark,
+                "path": "/socket.io/",
+                "event": "updated",
+                "namespace": "/tasks",
+                "fields": {"id": 9},
+            }
+            app.push('42/tasks,["updated",{"id":90}]')
+            app.push('42["updated",{"id":9}]')
+            miss = _call(server, "testence_wait_ws", {**args, "timeout_ms": 120})
+            assert miss["isError"] and json.loads(miss["content"][0]["text"])["error"] == "timeout"
+            app.push(message)
+            hit = _call(server, "testence_wait_ws", args)
+            assert _payload(hit)["received"] is True
+            assert "synthetic-private" not in str([miss, hit])
+            assert mark not in str([miss, hit])
+        finally:
+            server.close()
+
+
 def test_closing_stops_the_browser(explorer):
     server, engines = explorer
     _call(server, "testence_snapshot")
@@ -562,7 +597,7 @@ def test_the_cli_speaks_only_protocol_on_stdout(tmp_path):
     assert completed.returncode == 0, completed.stderr
     replies = [json.loads(line) for line in completed.stdout.splitlines()]
     assert [reply["id"] for reply in replies] == [1, 2, 3]
-    assert len(replies[1]["result"]["tools"]) == 9
+    assert len(replies[1]["result"]["tools"]) == 12
     assert replies[2]["result"]["isError"] is True
 
 
@@ -617,3 +652,149 @@ def test_the_documented_tool_table_lists_every_tool_the_server_offers(language):
     page = (root / "docs" / language / "mcp.md").read_text(encoding="utf-8")
     documented = re.findall(r"^\| `(testence_[a-z_]+)` \|", page, re.MULTILINE)
     assert sorted(documented) == sorted(tool["name"] for tool in TOOLS)
+
+
+def test_wait_delegates_validated_conditions_and_reports_elapsed(explorer, monkeypatch):
+    import testence.engine.conditions as conditions
+
+    server, _ = explorer
+    seen = []
+    monkeypatch.setattr(conditions, "validate_wait", lambda **kw: seen.append(("validate", kw)))
+    monkeypatch.setattr(
+        conditions, "wait_for", lambda engine, target, **kw: seen.append((target, kw))
+    )
+    result = _payload(
+        _call(
+            server,
+            "testence_wait",
+            {
+                "target": {"kind": "role", "value": "button", "name": "Save"},
+                "state": "text",
+                "text": "Ready",
+                "timeout_ms": 123,
+            },
+        )
+    )
+    assert result["satisfied"] and result["elapsed_ms"] >= 0
+    assert seen[0] == ("validate", {"state": "text", "text": "Ready", "timeout_ms": 123})
+    assert seen[1][0].name == "Save" and seen[1][1] == seen[0][1]
+
+
+def test_wait_rejects_bad_condition_before_opening_browser(explorer):
+    server, engines = explorer
+    result = _call(
+        server,
+        "testence_wait",
+        {"target": {"kind": "text", "value": "Save"}, "state": "count", "text": "wrong"},
+    )
+    assert result["isError"] and not engines
+    assert json.loads(result["content"][0]["text"])["elapsed_ms"] >= 0
+
+
+def test_wait_distinguishes_timeout_from_engine_failure(explorer, monkeypatch):
+    import testence.engine.conditions as conditions
+
+    server, _ = explorer
+    target = {"kind": "text", "value": "Save"}
+
+    def fail(_engine, _target, **_kwargs):
+        raise AssertionError("condition never held")
+
+    monkeypatch.setattr(conditions, "wait_for", fail)
+    timeout = _call(server, "testence_wait", {"target": target})
+    assert timeout["isError"]
+    assert json.loads(timeout["content"][0]["text"])["error"] == "timeout"
+
+    def broken(_engine, _target, **_kwargs):
+        raise RuntimeError("browser disconnected")
+
+    monkeypatch.setattr(conditions, "wait_for", broken)
+    failure = _call(server, "testence_wait", {"target": target})
+    assert failure["isError"]
+    assert json.loads(failure["content"][0]["text"])["error"] == "wait failed"
+
+
+def test_websocket_marks_are_bounded_private_and_expire(explorer):
+    server, _ = explorer
+    assert _call(server, "testence_ws_mark")["isError"]
+    _call(server, "testence_snapshot")
+    server._engine.ws_mark = lambda: 47
+    calls = []
+
+    def wait(matcher, **kw):
+        calls.append((matcher, kw))
+        return {"url": "secret-url", "payload": "secret-payload"}
+
+    server._engine.wait_for_ws = wait
+    first = _payload(_call(server, "testence_ws_mark"))["mark"]
+    result = _call(
+        server,
+        "testence_wait_ws",
+        {
+            "mark": first,
+            "path": "/secret-url",
+            "event": "changed",
+            "namespace": "/orders",
+            "fields": {"id": "secret-payload"},
+        },
+    )
+    assert _payload(result)["received"] is True
+    assert "secret" not in result["content"][0]["text"]
+    assert calls[0][1] == {"since": 47, "timeout_ms": 3000}
+    assert calls[0][0].namespace == "/orders"
+    server._engine.wait_for_ws = lambda *a, **k: None
+    timeout_result = _call(
+        server,
+        "testence_wait_ws",
+        {"mark": first, "event": "secret-event", "payload_contains": "secret-payload"},
+    )
+    assert "secret" not in timeout_result["content"][0]["text"]
+    assert timeout_result["isError"]
+    timeout = json.loads(timeout_result["content"][0]["text"])
+    assert timeout["received"] is False and timeout["elapsed_ms"] >= 0
+    assert timeout["error"] == "timeout"
+    assert _call(server, "testence_wait_ws", {"mark": first, "path": "/ws"})["isError"]
+    for _ in range(64):
+        _payload(_call(server, "testence_ws_mark"))
+    stale = _call(server, "testence_wait_ws", {"mark": first, "payload_contains": "secret-payload"})
+    assert stale["isError"] and "secret" not in stale["content"][0]["text"]
+    assert "elapsed_ms" in json.loads(stale["content"][0]["text"])
+    last = _payload(_call(server, "testence_ws_mark"))["mark"]
+    server.close()
+    assert _call(server, "testence_wait_ws", {"mark": last})["isError"]
+
+
+def test_websocket_wait_failure_and_invalid_arguments_never_echo_content(explorer):
+    server, _ = explorer
+    _call(server, "testence_snapshot")
+    server._engine.ws_mark = lambda: 0
+    mark = _payload(_call(server, "testence_ws_mark"))["mark"]
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("secret-payload secret-url")
+
+    server._engine.wait_for_ws = fail
+    for args in ({"mark": mark, "event": "secret-payload"}, {"mark": mark, "secret-payload": 1}):
+        result = _call(server, "testence_wait_ws", args)
+        assert result["isError"] and "secret" not in result["content"][0]["text"]
+        assert "elapsed_ms" in json.loads(result["content"][0]["text"])
+
+
+def test_settle_can_be_disabled_for_click_and_snapshot(explorer, monkeypatch):
+    server, _ = explorer
+    import testence.discovery as discovery
+
+    calls = []
+    monkeypatch.setattr(
+        discovery, "snapshot", lambda engine, settings, **kw: calls.append(kw) or {}
+    )
+    _payload(_call(server, "testence_snapshot", {"settle": False}))
+    assert calls[-1]["settle"] is False
+    _payload(_call(server, "testence_snapshot"))
+    assert calls[-1]["settle"] is True
+    server._engine.settle = lambda timeout: calls.append(timeout)
+    target = {"kind": "role", "value": "button", "name": "Save"}
+    _payload(_call(server, "testence_click", {"target": target, "settle": False}))
+    assert 1500 not in calls
+    _payload(_call(server, "testence_click", {"target": target}))
+    assert calls[-1] == 1500

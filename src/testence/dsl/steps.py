@@ -1226,6 +1226,68 @@ class Actions:
         content = data.read_bytes() if isinstance(data, Path) else data
         self.writer.attach(self.test_id, name, content, media_type)
 
+    def wait_for(
+        self,
+        target: Target,
+        *,
+        state: str = "visible",
+        text: str | None = None,
+        count: int | None = None,
+        timeout_ms: int = 3_000,
+        intent: str | None = None,
+    ) -> None:
+        """Synchronize with a DOM condition; this does not bind an assertion."""
+        from testence.engine.conditions import validate_wait, wait_for
+
+        validate_wait(state=state, text=text, count=count, timeout_ms=timeout_ms)
+        with self.step(
+            intent or f"wait for {state}",
+            target,
+            _absence=state == "hidden" or (state == "count" and count == 0),
+        ):
+            require_capabilities(self.engine, "wait_for", Capability.DOM)
+            wait_for(
+                self.engine, target, state=state, text=text, count=count, timeout_ms=timeout_ms
+            )
+
+    @contextmanager
+    def expect_ws(
+        self,
+        payload_contains: str | None = None,
+        *,
+        path: str | None = None,
+        fields: dict[str, Any] | None = None,
+        event: str | None = None,
+        namespace: str | None = None,
+        timeout_ms: int = 3_000,
+        intent: str | None = None,
+    ) -> Iterator[None]:
+        """Mark before the action and wait for a matching WebSocket message after the mark."""
+        from testence.engine.conditions import validate_wait
+        from testence.engine.ws_match import WsMatch
+
+        validate_wait(timeout_ms=timeout_ms)
+        matcher = WsMatch(
+            path=path,
+            payload_contains=payload_contains,
+            fields=fields,
+            event=event,
+            namespace=namespace,
+        )
+        require_capabilities(self.engine, "expect_ws", Capability.WEBSOCKET)
+        with self.step(intent or "wait for a WebSocket message"):
+            try:
+                mark = self.engine.ws_mark()
+            except Exception:
+                raise RuntimeError("could not mark WebSocket messages") from None
+            yield
+            try:
+                message = self.engine.wait_for_ws(matcher, since=mark, timeout_ms=timeout_ms)
+            except Exception:
+                raise RuntimeError("could not wait for WebSocket message") from None
+            if message is None:
+                raise AssertionError("no matching WebSocket message arrived before timeout")
+
     @contextmanager
     def expect_request(
         self,
@@ -1456,8 +1518,8 @@ class WebSocketGate:
     makes one round trip to the browser, so frames already waiting are decided under
     the state they arrived in: the sync driver runs the gate only while the test is
     inside a browser call, and a frame the server pushed while the test was busy
-    with its own HTTP client is still queued. ``drain_ms`` waits longer for frames
-    still on the network; choose it from the product's push latency.
+    with its own HTTP client is still queued. If the expected frame count is known,
+    call ``wait_for_dropped`` before going online. ``drain_ms`` adds a fixed delay.
     """
 
     def __init__(self, actions: Actions, engine_gate: Any) -> None:
@@ -1481,6 +1543,11 @@ class WebSocketGate:
     def delivered(self) -> int:
         """Server frames that reached the page so far."""
         return int(self.engine_gate.delivered)
+
+    def wait_for_dropped(self, minimum: int = 1, *, timeout_ms: int = 3000) -> int:
+        """Wait for held frames in this offline window before going online."""
+        with self._actions.step(f"wait for at least {minimum} dropped WebSocket frames"):
+            return int(self.engine_gate.wait_for_dropped(minimum, timeout_ms=timeout_ms))
 
     def go_offline(self, intent: str | None = None, *, drain_ms: int = 0) -> None:
         """Start holding back server frames; the socket stays open."""

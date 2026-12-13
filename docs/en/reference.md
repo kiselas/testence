@@ -23,12 +23,35 @@ Every step takes an `intent` (what the user does or sees) and records it.
 | Checks | `ex.expect_text(target, text, exact=True)`, `ex.expect_visible`, `ex.expect_hidden`, `ex.expect_value`, `ex.expect_count`, `ex.expect_enabled`, `ex.expect_disabled`, `ex.expect_checked(checked=True)`, `ex.expect_attribute`, `ex.expect_url(contains=, equals=)`, `ex.expect_settled`, `ex.expect_screenshot`, `with ex.soft(intent):` |
 | Readers | `ex.text`, `ex.texts(minimum=1)`, `ex.count`, `ex.is_visible`, `ex.attribute`, `ex.input_value`, `ex.box(settled=False)`, `ex.boxes`, `ex.storage_item`, `ex.viewport()`, `ex.read_js(intent, function, arg=None, target=None)` |
 | Network | `with ex.expect_request(path, method=) as sent:`, `with ex.expect_outcome(outcomes):`, `ex.route(pattern, status=, json=)`, `ex.rewrite_response`, `ex.ws_gate(pattern)`, `ex.settle()` |
+| Synchronization | `ex.wait_for(target, state="text", text="Saved")`, `with ex.expect_ws(path="/events", fields={"id": 4}):` |
 | Pages and windows | `ex.popup(target)`, `ex.switch_page(index, url_contains=)`, `ex.new_page(url)`, `ex.close_page()`, `with ex.frame(target):`, `ex.dialog(target, accept=True)`, `ex.set_viewport(width, height)` |
 | State | `ex.set_storage({...}, session=False)`, `ex.reset_storage(keys)`, `ex.clock` (`install`, `fast_forward`, `run_for`, `pause_at`, `resume`, `set_fixed_time`) |
 | Oracles | `ex.verify(name, expected, actual)`, `ex.verify_state(name, read, expected)`; `save_and_verify_state(...)` from `testence.oracle` |
 | Evidence | `ex.attach(name, data)`, `ex.note(text)` |
 | Raw access | `with ex.native(intent) as page:` (keeps the page from being handed on) |
 | Plumbing | `with ex.step(intent, target):` for a kit or an adapter, `ex.finish()` (the plugin calls it) |
+
+## Synchronization
+
+`ex.wait_for` takes `visible` by default, `hidden`, `enabled`, `disabled`,
+`text` with exact text or `count` with a match count. For a dynamic list wait for
+the data to arrive before checking absence.
+
+```python
+ex.wait_for(save, state="enabled")
+with ex.expect_ws(path="/socket.io/", event="saved", namespace="/orders", fields={"id": seed_id}):
+    ex.click(save)
+ex.wait_for(status, state="text", text="Saved")
+```
+
+The mark precedes the action. For raw JSON supply `fields` without `event`.
+Objects match by supplied keys, lists by exact order and length, values by type.
+Use a seeded ID or revision. `payload_contains` checks only a fragment.
+Binary and truncated frames are ignored. To simulate missed updates, after
+`gate.go_offline()` use `gate.wait_for_dropped(minimum=1)` before `gate.go_online()`.
+The count covers frames in this offline window only. All three waits take
+`timeout_ms` from 1 to 30000, default 3000. Keep bound assertions and independent
+server reads. [MCP examples](mcp.md).
 
 ## Kits
 
