@@ -51,6 +51,11 @@ Before running cases in parallel against one shared target, or marking one
   that action in `with ex.expect_ws(path="/events", fields={"id": seed_id}):`.
   Correlate by a unique seed or revision. Keep bound checks and independent
   oracles. A timeout is a failure, never a reason to repeat the action.
+  When counters, placeholders and rows can change independently, check one
+  DOM sample with `ex.wait_for_view([{"testid":"total","text":"2"},
+  {"css":"tbody tr.skeleton","count":0},{"css":"tbody td:first-child","texts":["A","B"]}])`
+  or pass the same `checks` to `testence_wait_view`. Use a seeded result and
+  an explicit app readiness marker if handler attachment is delayed.
 - Do not modify product code merely to make the generated test pass.
 - `ex` is logged in with the project's configured `auth`. A test of the login page
   itself or of public pages opts out with `@pytest.mark.testence(anonymous=True)`.

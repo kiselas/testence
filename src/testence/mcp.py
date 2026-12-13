@@ -138,6 +138,39 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "testence_wait_view",
+        "description": "Wait for all 1–16 DOM conditions in the same frame sample after one "
+        "action. Each check needs css or testid and one of text, value, attributes, texts "
+        "(ordered), texts_any_order (duplicates count), or count (includes hidden elements). "
+        "Except for count, matches must be visible. Include a positive readiness signal. "
+        "Use seeded expectations and an explicit hydration marker when available.",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "checks": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "css": {"type": "string"},
+                            "testid": {"type": "string"},
+                            "text": {"type": "string"},
+                            "value": {"type": "string"},
+                            "count": {"type": "integer", "minimum": 0},
+                            "texts": {"type": "array", "items": {"type": "string"}},
+                            "texts_any_order": {"type": "array", "items": {"type": "string"}},
+                            "attributes": {"type": "object"},
+                        },
+                    },
+                },
+                "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 30000},
+            },
+            "required": ["checks"],
+        },
+    },
+    {
         "name": "testence_ws_mark",
         "description": "Call before one action in the open browser. Pass the returned mark to "
         "testence_wait_ws. The session keeps the last 64 marks.",
@@ -406,6 +439,7 @@ class McpServer:
             "testence_click": self._click,
             "testence_fill": self._fill,
             "testence_wait": self._wait,
+            "testence_wait_view": self._wait_view,
             "testence_ws_mark": self._ws_mark,
             "testence_wait_ws": self._wait_ws,
             "testence_run": self._run,
@@ -629,6 +663,27 @@ class McpServer:
                 "element wait failed",
                 payload={"satisfied": False, "elapsed_ms": elapsed, "error": "wait failed"},
             ) from exc
+        return {"satisfied": True, "elapsed_ms": round((time.monotonic() - started) * 1000, 2)}
+
+    def _wait_view(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        from testence.engine.view import validate_view
+
+        checks = arguments["checks"]
+        timeout = arguments.get("timeout_ms", 3000)
+        validate_view(checks, timeout)
+        started = time.monotonic()
+        try:
+            self._session().wait_for_view(checks, timeout_ms=timeout)
+        except Exception as exc:
+            reason = "timeout" if isinstance(exc, AssertionError) else "view wait failed"
+            raise ToolError(
+                reason,
+                payload={
+                    "satisfied": False,
+                    "error": reason,
+                    "elapsed_ms": round((time.monotonic() - started) * 1000, 2),
+                },
+            ) from None
         return {"satisfied": True, "elapsed_ms": round((time.monotonic() - started) * 1000, 2)}
 
     def _ws_mark(self, arguments: dict[str, Any]) -> dict[str, Any]:

@@ -141,7 +141,7 @@ def test_the_tools_have_schemas(tmp_path):
     assert reply is not None
     names = [tool["name"] for tool in reply["result"]["tools"]]
     assert names == [tool["name"] for tool in TOOLS]
-    assert len(names) == 12 and all(name.startswith("testence_") for name in names)
+    assert len(names) == 13 and all(name.startswith("testence_") for name in names)
     for tool in TOOLS:
         assert tool["description"] and tool["inputSchema"]["type"] == "object"
 
@@ -597,7 +597,7 @@ def test_the_cli_speaks_only_protocol_on_stdout(tmp_path):
     assert completed.returncode == 0, completed.stderr
     replies = [json.loads(line) for line in completed.stdout.splitlines()]
     assert [reply["id"] for reply in replies] == [1, 2, 3]
-    assert len(replies[1]["result"]["tools"]) == 12
+    assert len(replies[1]["result"]["tools"]) == 13
     assert replies[2]["result"]["isError"] is True
 
 
@@ -678,6 +678,39 @@ def test_wait_delegates_validated_conditions_and_reports_elapsed(explorer, monke
     assert result["satisfied"] and result["elapsed_ms"] >= 0
     assert seen[0] == ("validate", {"state": "text", "text": "Ready", "timeout_ms": 123})
     assert seen[1][0].name == "Save" and seen[1][1] == seen[0][1]
+
+
+def test_view_wait_checks_schema_before_launch_and_does_not_echo_values(explorer):
+    server, engines = explorer
+    for checks in [[], [{"css": "#missing", "count": 0}], [{"css": "a", "texts": [False]}]]:
+        assert _call(server, "testence_wait_view", {"checks": checks})["isError"]
+    assert not engines
+
+
+def test_view_wait_live_reports_exact_result_and_redacts_timeout(tmp_path):
+    from tests.ws_app import WsApp
+
+    with WsApp() as app:
+        (tmp_path / "testence.json").write_text(
+            json.dumps({"base_url": app.base_url, "auth": "none"}), encoding="utf-8"
+        )
+        server = McpServer(tmp_path)
+        try:
+            _payload(_call(server, "testence_snapshot", {"url": "/raw", "settle": False}))
+            app.wait_for_clients(1)
+            assert app.push("ready") == 1
+            checks = [{"css": "#log li", "texts": ["ready"]}, {"css": "#log", "count": 1}]
+            ok = _payload(_call(server, "testence_wait_view", {"checks": checks}))
+            assert ok["satisfied"] and ok["elapsed_ms"] >= 0
+            miss = _call(
+                server,
+                "testence_wait_view",
+                {"checks": [{"css": "li", "text": "synthetic-private"}], "timeout_ms": 100},
+            )
+            assert miss["isError"] and "synthetic-private" not in str(miss)
+            assert json.loads(miss["content"][0]["text"])["error"] == "timeout"
+        finally:
+            server.close()
 
 
 def test_wait_rejects_bad_condition_before_opening_browser(explorer):

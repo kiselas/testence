@@ -53,6 +53,34 @@ The count covers frames in this offline window only. All three waits take
 `timeout_ms` from 1 to 30000, default 3000. Keep bound assertions and independent
 server reads. [MCP examples](mcp.md).
 
+### Conditions in the same render
+
+The counter can change before the rows and the list can return to placeholders.
+`ex.wait_for_view` tests all conditions in one synchronous DOM sample in the active
+frame. It resolves every selector again on each animation frame.
+
+```python
+ex.wait_for_view([
+    {"testid": "total", "text": "2"},
+    {"css": "tbody tr.skeleton", "count": 0},
+    {"css": "tbody td:first-child", "texts": ["Alpha", "Beta"]},
+])
+```
+
+Supply 1–16 checks, each with a standard `css` selector or `testid`
+(`extra.test_id_attribute`, default `data-testid`)
+and one condition. `text` compares trimmed text, `value` reads the current form value,
+and `attributes` matches the supplied attributes. Each needs one visible element.
+`texts` requires visible matches in DOM order. `texts_any_order` ignores order and
+preserves duplicates. `count` includes hidden nodes. Include a positive condition
+alongside zero counts. One shared timeout defaults to 3000 ms, range 1–30000 ms.
+
+If the app exposes handler readiness, wait for a marker such as
+`{"testid":"editor","attributes":{"data-ready":"true"}}` before typing.
+One successful sample cannot rule out later updates. Use a unique result signal,
+keep bound checks and retain independent oracles. Selectors stay in the current
+document's light DOM.
+
 ## Kits
 
 `from testence.kits import koobiq, react_aria, react_select, xyflow, codemirror`.

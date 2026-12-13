@@ -521,6 +521,10 @@ class Engine(Protocol):
         """
         ...
 
+    def wait_for_view(self, checks: list[dict[str, Any]], *, timeout_ms: int = 3000) -> None:
+        """Observe all declared DOM conditions in one sample of the active frame."""
+        ...
+
     def wait_for_predicate_js(self, expression: str, timeout_ms: int | None = None) -> bool:
         """Wait until a JS predicate holds (rAF-driven); returns whether it did.
 

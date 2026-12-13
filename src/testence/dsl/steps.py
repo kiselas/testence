@@ -1226,6 +1226,17 @@ class Actions:
         content = data.read_bytes() if isinstance(data, Path) else data
         self.writer.attach(self.test_id, name, content, media_type)
 
+    def wait_for_view(
+        self, checks: list[dict[str, Any]], *, timeout_ms: int = 3000, intent: str | None = None
+    ) -> None:
+        """Synchronize on one coherent DOM sample, including after component replacement."""
+        from testence.engine.view import validate_view
+
+        validate_view(checks, timeout_ms)
+        with self.step(intent or f"wait for {len(checks)} view conditions together"):
+            require_capabilities(self.engine, "wait_for_view", Capability.DOM)
+            self.engine.wait_for_view(checks, timeout_ms=timeout_ms)
+
     def wait_for(
         self,
         target: Target,

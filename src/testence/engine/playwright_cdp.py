@@ -2142,6 +2142,26 @@ class PlaywrightCdpEngine(Engine):
             )
             return self._locate(target).first.input_value()
 
+    def wait_for_view(self, checks: list[dict[str, Any]], *, timeout_ms: int = 3000) -> None:
+        from .view import VIEW_JS, validate_view
+
+        validate_view(checks, timeout_ms)
+        with self._timed("wait_for_view", f"{len(checks)} conditions"):
+            scope = self._require_js_scope()
+            try:
+                scope.wait_for_function(
+                    VIEW_JS,
+                    arg={
+                        "checks": checks,
+                        "testIdAttribute": self.test_id_attribute or "data-testid",
+                    },
+                    timeout=timeout_ms,
+                ).dispose()
+            except PlaywrightTimeoutError:
+                raise AssertionError(
+                    f"{len(checks)} view conditions did not hold together within {timeout_ms} ms"
+                ) from None
+
     def wait_for_predicate_js(self, expression: str, timeout_ms: int | None = None) -> bool:
         """Wait until a JS predicate holds; returns whether it did.
 

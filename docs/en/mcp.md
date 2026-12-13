@@ -42,6 +42,7 @@ documentation if it differs from your version. `--headed` shows the exploration 
 | `testence_snapshot` | Opens `url` (absolute or relative to `base_url`) or keeps the page. Returns ARIA, Targets, Python, match counts and [kit hints](kits.md). Pass `{"components_only":true}` for ARIA and kit hints without Target enumeration. This mode does not verify uniqueness. |
 | `testence_click` | clicks a `Target` in the exploration browser, to see what happens before writing the step |
 | `testence_wait` | waits for the requested state of `target` and reports `elapsed_ms` |
+| `testence_wait_view` | waits for every entry in `checks` to hold in the same DOM sample |
 | `testence_ws_mark` | creates a mark in the open browser session before the action |
 | `testence_wait_ws` | waits for an incoming text frame after `mark` by `path` and `fields`, `event` or `payload_contains` |
 | `testence_fill` | fills a field; the value is not echoed back |
@@ -74,6 +75,14 @@ remain valid until the session closes. The tool returns `received` and `elapsed_
 without frame contents. A timeout sets `isError=true`. Both waits default to 3000 ms
 and accept integer `timeout_ms` from 1 to 30000. Inspect the outcome on failure
 and never replay the mutation automatically.
+
+After one action on a reactive page, call `testence_wait_view` with these arguments.
+
+```json
+{"checks":[{"testid":"total","text":"2"},{"css":"tbody tr.skeleton","count":0},{"css":"tbody td:first-child","texts":["Alpha","Beta"]}],"timeout_ms":3000}
+```
+
+[Conditions and limitations](reference.md) apply to both MCP and pytest.
 
 ## Run and diagnose
 
