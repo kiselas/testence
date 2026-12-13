@@ -1,0 +1,653 @@
+{
+  "schema": "testence/release-manifest/2",
+  "release_profile": "alpha",
+  "target_version": "0.1.0a4",
+  "candidate": {
+    "base_sha": "0dee9532f153dbbd8a7eb211596d903f8a895c5c",
+    "version": "0.1.0a4",
+    "rc_sha": "b500e9e24de474cf96755aae372ce96f97a09848",
+    "tag": "v0.1.0a4",
+    "dirty_worktree": false
+  },
+  "environment": {
+    "python": [
+      "3.10",
+      "3.12"
+    ],
+    "platforms": [
+      "ubuntu-latest",
+      "windows-latest",
+      "macos-latest"
+    ],
+    "tools": {
+      "pytest": "9.1.1 locked matrix, 8.0.0 minimum",
+      "playwright": "1.62.0 locked matrix, 1.49.0 minimum",
+      "pip-audit": "2.10.1 local runtime lock, Windows Python 3.13"
+    }
+  },
+  "inputs": {
+    "dependency_inventory": {
+      "path": "release-artifacts/dependency-inventory.json",
+      "bytes": 2976,
+      "sha256": "6cd48ce23cc37b57e45e9b7ec927c01e3ba63091d23068fa6d2b4a7220626685"
+    },
+    "corpus_registry": {
+      "path": "corpus/r1-correctness-v2.json",
+      "bytes": 15091,
+      "sha256": "dbf091eb94301fed6fa7926b81d8a1aa071611a4b90e48a16bafa9dd7238f9a0"
+    },
+    "corpus_digest": "sha256:8b25b39d09d26c639a77e2b3aa568df18c9ab09daac64f180940ba6f46dac4de"
+  },
+  "artifacts": [
+    {
+      "path": "dist/reproducible-build.json",
+      "bytes": 849,
+      "sha256": "749345b6918579259d817483b88c40a3231f5b91b7a7a580c618fbfcd30410e8"
+    },
+    {
+      "path": "dist/testence-0.1.0a4-py3-none-any.whl",
+      "bytes": 510689,
+      "sha256": "238d5474f57df8f7ccb20f717e7fe82fa102b02cac70beea783814cc9a12d31c"
+    },
+    {
+      "path": "dist/testence-0.1.0a4.tar.gz",
+      "bytes": 707087,
+      "sha256": "2cd4e193bf41ae9f5b7f7849dd8ce0050d537ffab966b427477e87af279d2807"
+    },
+    {
+      "path": "release-artifacts/checksums.sha256",
+      "bytes": 190,
+      "sha256": "f5f32f3fe762c8f125a89515766d9bb9cf9fd3505358856edbc3d3af05dfd8cb"
+    },
+    {
+      "path": "release-artifacts/dependency-inventory.json",
+      "bytes": 2976,
+      "sha256": "6cd48ce23cc37b57e45e9b7ec927c01e3ba63091d23068fa6d2b4a7220626685"
+    },
+    {
+      "path": "release-artifacts/installed-wheel-smoke.json",
+      "bytes": 1525,
+      "sha256": "61ce604da3d3faf2f514a75bdda6d4d2ceed0a606a377b774d07dbe6813726b8"
+    },
+    {
+      "path": "release-artifacts/provenance.json",
+      "bytes": 2319,
+      "sha256": "fd00695dc650ce17cfaba5e818ee8e55ec21978c4af5e9769567511e5d544d3d"
+    },
+    {
+      "path": "release-artifacts/sbom.json",
+      "bytes": 10211,
+      "sha256": "37db97d2469f40023e4043fc67ba42326bee617ba1c1ffe7133776b8ce442efc"
+    },
+    {
+      "path": "release-artifacts/sdist-rebuild.json",
+      "bytes": 737,
+      "sha256": "f39ffc1334a52f2364cc74c9e38517fcfb9d09114f4247396795cd3526f91611"
+    }
+  ],
+  "requirements": [
+    {
+      "id": "R01",
+      "name": "lifecycle",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R02",
+      "name": "identity",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R03",
+      "name": "completeness",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R04",
+      "name": "claims",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R05",
+      "name": "oracle",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R06",
+      "name": "auth",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R07",
+      "name": "redaction and paths",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R08",
+      "name": "evidence budgets",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R09",
+      "name": "verdict and repair",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R10",
+      "name": "isolation",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R11",
+      "name": "browser primitives",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R12",
+      "name": "web surface",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R13",
+      "name": "Allure",
+      "status": "incomplete",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [],
+      "missing": [
+        "Allure requires broader R1 acceptance outside this alpha."
+      ]
+    },
+    {
+      "id": "R14",
+      "name": "TestOps",
+      "status": "incomplete",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [],
+      "missing": [
+        "TestOps requires broader R1 acceptance outside this alpha."
+      ]
+    },
+    {
+      "id": "R15",
+      "name": "CI and export",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R16",
+      "name": "agents",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R17",
+      "name": "multi-project quality",
+      "status": "incomplete",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [],
+      "missing": [
+        "multi-project quality requires broader R1 acceptance outside this alpha."
+      ]
+    },
+    {
+      "id": "R18",
+      "name": "correctness corpus",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R19",
+      "name": "performance",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R20",
+      "name": "supply chain",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R21",
+      "name": "quality pack integrity",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R22",
+      "name": "documentation",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R23",
+      "name": "adoption",
+      "status": "incomplete",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [],
+      "missing": [
+        "adoption requires broader R1 acceptance outside this alpha."
+      ]
+    },
+    {
+      "id": "R24",
+      "name": "OSS release",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    }
+  ],
+  "gates": [
+    {
+      "id": "G1",
+      "name": "Truth",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "G2",
+      "name": "Safety",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "G3",
+      "name": "Web reliability",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "G4",
+      "name": "Integrations",
+      "status": "incomplete",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [],
+      "missing": [
+        "Integrations requires broader R1 acceptance outside this alpha."
+      ]
+    },
+    {
+      "id": "G5",
+      "name": "Agent workflow",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "G6",
+      "name": "Measured quality",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "G7",
+      "name": "Adoption",
+      "status": "incomplete",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [],
+      "missing": [
+        "Adoption requires broader R1 acceptance outside this alpha."
+      ]
+    },
+    {
+      "id": "G8",
+      "name": "Distribution",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0a4/alpha-ci.json",
+          "bytes": 3783,
+          "sha256": "5512f9553fb08bafdcd32aa2ec40c3a1de1910522725791da9f2c1b518503819",
+          "profile": "rc",
+          "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+        }
+      ],
+      "missing": []
+    }
+  ],
+  "exemptions": [],
+  "limitations": [
+    "Public alpha. External pilot adoption, comparative multi-project acceptance and integration sign-off remain R1 work.",
+    "Timing measurements describe the documented scenarios and environments only. The hosted matrix exercises synthetic targets.",
+    "Publication requires the protected pypi environment and a clean-environment installation check after upload."
+  ],
+  "machine_readiness": true,
+  "owner_decision": {
+    "status": "go",
+    "owner": "kiselas",
+    "reason": "Owner authorized the public alpha including the profiler after checks. All hosted jobs succeeded and the distribution bytes match both candidate builds.",
+    "payload_digest": "sha256:8cd9a75f8ad79b9a233cfbe40c1873ef795f64ccbd81ecd45f5519687eadb744",
+    "receipt": {
+      "path": "release/evidence/v0.1.0a4/owner-go.json",
+      "bytes": 1980,
+      "sha256": "f49af336860aeff78f170f9a3b0e95bbf3b0101d4f51284e1b7a9e3fa21a1a9c",
+      "profile": "external",
+      "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848"
+    }
+  },
+  "rollback": "Retain the immutable tag and provenance. If an unusable package reached PyPI, yank 0.1.0a4 and publish a corrected alpha under a new version."
+}
