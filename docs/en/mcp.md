@@ -47,7 +47,7 @@ documentation if it differs from your version. `--headed` shows the exploration 
 | `testence_wait_ws` | waits for an incoming text frame after `mark` by `path` and `fields`, `event` or `payload_contains` |
 | `testence_fill` | fills a field; the value is not echoed back |
 | `testence_run` | runs pytest through `testence run` and returns the exit code, the run directory and its summary |
-| `testence_inspect` | the outcome of a run: execution and assurance counts, integrity errors, evidence packs, flaky tests |
+| `testence_inspect` | run outcome, execution, assurance, integrity errors, evidence packs, flaky tests and a latency profile |
 | `testence_oracle_suggest` | the API checks a finished run implies ([testing a feature](testing-a-feature.md)) |
 
 ## Wait for an effect without a fixed delay
@@ -85,6 +85,10 @@ After one action on a reactive page, call `testence_wait_view` with these argume
 [Conditions and limitations](reference.md) apply to both MCP and pytest.
 
 ## Run and diagnose
+
+After `testence_run` read `summary.profile`. After `testence_inspect` read `profile`.
+Start with `slow_steps` and `operations`. Check `wait_sites` against the test source
+before replacing a pause. See the [reference](reference.md) for field semantics.
 
 A session that fits in a few calls: snapshot the page, click and fill to learn what the
 flow does, write an ordinary pytest file with `ex`, run it, inspect it, then ask for the

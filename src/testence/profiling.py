@@ -1,0 +1,266 @@
+"""Bounded performance diagnostics from sanitized events. Never decide a verdict."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Any
+
+SCHEMA = "testence/profile/1"
+SITE_HINTS = {
+    "sleep": "Check for ex.wait_for or ex.wait_for_view. Keep deliberate observation windows.",
+    "wait_for_timeout": "Wait for a seeded UI state with ex.wait_for_view or a correlated signal.",
+    "networkidle": "On polling pages wait for an explicit readiness marker with ex.wait_for.",
+    "settle": "Measure network idle and wait for the exact result where possible.",
+    "drain_ms": "For a known number of missed frames use gate.wait_for_dropped before go_online.",
+}
+OP_HINTS = {
+    "settle": "Check background polling. Use ex.wait_for_view for the expected UI result.",
+    "ws_gate.drain": "If the offline frame count is known use gate.wait_for_dropped.",
+    "wait_for_ws": "Check the subscription, mark, event and seeded ID. Do not replay the action.",
+    "wait_for_request": "Check whether the action emits this method and path, including any debounce.",
+    "wait_for_response": "Compare server latency and the expected request identity.",
+    "wait_until_rendered": "Inspect first render and application bootstrap before reducing the budget.",
+    "wait_for_view": "Check the seeded state and whether all view conditions can hold at once.",
+    "expect_text": "For a multi-part update try ex.wait_for_view and keep the bound assertion.",
+    "click": "Check disabled controls and overlays. Keep actionability checks enabled.",
+    "fill": "Check hydration and controlled-input readiness. Keep the real input event.",
+    "goto": "Inspect document navigation, redirects and startup.",
+    "expect_visible": "Check the target, active frame and loading state.",
+    "expect_settled": "Check layout shifts and transitions before measuring geometry.",
+    "expect_count": "Check placeholders and duplicate elements in the active list.",
+    "expect_enabled": "Check readiness and validation before the action.",
+    "expect_disabled": "Check validation and the expected disabled state.",
+    "expect_checked": "Check that the intended control accepted the change.",
+    "expect_unchecked": "Check that the intended control accepted the change.",
+    "expect_attribute": "Check when the application publishes this state marker.",
+    "expect_value": "Check hydration and whether a controlled input resets the value.",
+    "wait_for_value": "Check hydration and the state of the intended control.",
+    "wait_for_outcome": "Check which outcomes the action can produce. Keep negative controls.",
+    "wait_while_visible": "Check whether the loading state can end.",
+    "wait_for_url": "Inspect redirects and route changes.",
+    "expect_url": "Check the final route and unexpected redirects.",
+    "expect_hidden": "Verify that the loading state can end and the intended node disappears.",
+    "wait_for_predicate": "Check if the expected view can occur. Prefer a scoped ex.wait_for_view.",
+}
+REUSE_HINT = (
+    "For isolated tests compare --testence-browser-reuse with fresh contexts. Check isolation."
+)
+
+
+def _ms(value: Any) -> float | None:
+    if type(value) not in (int, float) or not 0 <= value < 1e15:
+        return None
+    return float(value)
+
+
+def _label(value: Any) -> str:
+    return " ".join(str(value or "").split())[:240]
+
+
+@dataclass
+class _Step:
+    step: str
+    line: int | None
+    nested_ms: float = 0.0
+    children: int = 0
+    incomplete: bool = False
+
+
+class Profiler:
+    """Consume sanitized events in order. Retain only the top N steps."""
+
+    def __init__(self, limit: int = 15) -> None:
+        self.limit = max(1, limit)
+        self.step_count = 0
+        self.stacks: dict[tuple[str, str, str], list[_Step]] = defaultdict(list)
+        self.steps: list[dict[str, Any]] = []
+        self.sites: dict[tuple[str, int, str], dict[str, Any]] = {}
+        self.operations: dict[tuple[str, str], dict[str, Any]] = {}
+        self.launches = 0
+        self.launch_workers: set[str] = set()
+        self.launch_ms = 0.0
+        self.incomplete = 0
+        self.ended = False
+
+    def feed(self, event: dict[str, Any]) -> None:
+        kind = event.get("kind")
+        if kind == "run.end":
+            self.ended = True
+        elif kind == "note" and event.get("lifecycle_phase") == "browser.launch":
+            duration = _ms(event.get("duration_ms"))
+            if duration is not None:
+                self.launches += 1
+                self.launch_workers.add(str(event.get("worker") or "controller"))
+                self.launch_ms += duration
+        if kind not in ("step.start", "step.end", "test.waits", "test.start"):
+            return
+        test = str(event.get("test") or event.get("nodeid") or "")
+        if not test:
+            return
+        if kind == "test.start":
+            candidates = event.get("wait_sites")
+            if isinstance(candidates, list):
+                for site in candidates:
+                    if not isinstance(site, dict):
+                        continue
+                    line = site.get("line")
+                    name = str(site.get("kind"))
+                    if type(line) is not int or line < 1 or name not in SITE_HINTS:
+                        continue
+                    file = test.split("::", 1)[0]
+                    self.sites[file, line, name] = {
+                        "file": _label(file),
+                        "line": line,
+                        "kind": name,
+                        "literal_ms": _ms(site.get("literal_ms")),
+                        "duration": "budget" if name in ("networkidle", "settle") else "fixed",
+                        "hint": SITE_HINTS[name],
+                    }
+            return
+        if kind == "test.waits":
+            stats = event.get("by_op")
+            if isinstance(stats, dict):
+                for op, values in stats.items():
+                    if op not in OP_HINTS or not isinstance(values, dict):
+                        continue
+                    ms = _ms(values.get("ms"))
+                    n = values.get("n")
+                    if ms is None or type(n) is not int or n < 1:
+                        continue
+                    row = self.operations.setdefault(
+                        (test, op),
+                        {"test": _label(test), "op": op, "ms": 0.0, "n": 0, "hint": OP_HINTS[op]},
+                    )
+                    row["ms"] = round(row["ms"] + ms, 1)
+                    row["n"] += n
+            return
+        worker = str(event.get("worker") or "controller")
+        attempt = str(event.get("attempt_id") or "")
+        stack = self.stacks[worker, test, attempt]
+        step = _label(event.get("step"))
+        depth = event.get("depth", 0)
+        if kind == "step.start":
+            line = event.get("source_line")
+            if type(depth) is not int or depth < 0:
+                self.incomplete += 1
+                return
+            if depth < len(stack):
+                self.incomplete += len(stack) - depth
+                del stack[depth:]
+                if stack:
+                    stack[-1].incomplete = True
+            stack.append(
+                _Step(
+                    step,
+                    line if type(line) is int and line > 0 else None,
+                    incomplete=depth != len(stack),
+                )
+            )
+            return
+        if not stack or stack[-1].step != step:
+            self.incomplete += 1
+            if stack:
+                stack[-1].incomplete = True
+            return
+        frame = stack.pop()
+        if not stack:
+            del self.stacks[worker, test, attempt]
+        elapsed = _ms(event.get("duration_ms"))
+        if stack:
+            stack[-1].children += 1
+            if elapsed is None:
+                stack[-1].incomplete = True
+            else:
+                stack[-1].nested_ms += elapsed
+        if (
+            elapsed is None
+            or not step
+            or frame.incomplete
+            or len(stack) != depth
+            or event.get("children", frame.children) != frame.children
+            or frame.nested_ms > elapsed + 0.1
+        ):
+            self.incomplete += 1
+            return
+        self.step_count += 1
+        self_ms = max(0.0, round(elapsed - frame.nested_ms, 1))
+        if len(self.steps) == self.limit and self.steps[-1]["self_ms"] >= self_ms:
+            return
+        self.steps.append(
+            {
+                "test": _label(test),
+                "worker": _label(worker),
+                "attempt": _label(attempt),
+                "step": step,
+                "line": frame.line,
+                "status": _label(event.get("status")),
+                "total_ms": elapsed,
+                "self_ms": self_ms,
+            }
+        )
+
+        self.steps.sort(key=lambda s: -s["self_ms"])
+        del self.steps[self.limit :]
+
+    def result(self) -> dict[str, Any]:
+        ops = sorted(self.operations.values(), key=lambda op: -op["ms"])
+        candidates_sorted = sorted(
+            self.sites.values(),
+            key=lambda site: (site["duration"] != "fixed", -(site["literal_ms"] or 0)),
+        )
+        return {
+            "schema": SCHEMA,
+            "run_end_seen": self.ended,
+            "steps": self.step_count,
+            "unpaired_or_invalid": self.incomplete + sum(map(len, self.stacks.values())),
+            "slow_steps": list(self.steps),
+            "operation_groups": len(ops),
+            "operations": ops[: self.limit],
+            "source_candidates": len(self.sites),
+            "wait_sites": candidates_sorted[: self.limit],
+            "browser_launches": {
+                "n": self.launches,
+                "ms": round(self.launch_ms, 1),
+                "workers": len(self.launch_workers),
+                "hint": REUSE_HINT if self.launches > len(self.launch_workers) else None,
+            },
+        }
+
+
+def summarize(events: Iterable[dict[str, Any]], *, limit: int = 15) -> dict[str, Any]:
+    """Rank exclusive step costs separately from engine operations and source candidates."""
+    profile = Profiler(limit)
+    for event in events:
+        profile.feed(event)
+    return profile.result()
+
+
+def render(profile: dict[str, Any], *, top: int = 3) -> list[str]:
+    lines = []
+    for step in profile["slow_steps"][:top]:
+        where = f" line {step['line']}" if step["line"] else ""
+        lines.append(
+            f"  {step['self_ms']:.1f} ms self / {step['total_ms']:.1f} ms total  "
+            f"{step['test']} {step['step']}{where} ({step['status']})"
+        )
+    launches = profile["browser_launches"]
+    if launches["hint"]:
+        lines.append(
+            f"  browser.launch x{launches['n']}  {launches['ms']:.1f} ms  {launches['hint']}"
+        )
+    for op in profile["operations"][:top]:
+        lines.append(f"  {op['op']} x{op['n']}  {op['ms']:.1f} ms  {op['test']}  {op['hint']}")
+    for site in profile["wait_sites"][:top]:
+        ms = site["literal_ms"]
+        value = f"{ms:g} ms" if ms is not None else "dynamic/default"
+        lines.append(
+            f"  possible {site['kind']} ({site['duration']} {value}, unmeasured)  "
+            f"{site['file']}:{site['line']}  {site['hint']}"
+        )
+    if profile["unpaired_or_invalid"] or not profile["run_end_seen"]:
+        lines.append(
+            f"  Partial timing data. Unpaired or invalid steps: {profile['unpaired_or_invalid']}"
+        )
+    return ["testence profile (overlapping measurements, do not add)", *lines] if lines else []

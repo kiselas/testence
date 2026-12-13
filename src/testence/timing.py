@@ -32,9 +32,10 @@ class TestTiming:
         return sum(self.phases.values())
 
 
-def load(run_dir: Path | str) -> dict[str, Any]:
+def load(run_dir: Path | str, *, profile_limit: int = 15) -> dict[str, Any]:
     """The timing of one run, as a ``testence/timing/1`` document."""
     from testence.metrics import load_run
+    from testence.profiling import summarize
 
     events = load_run(Path(run_dir))
     tests: dict[str, TestTiming] = {}
@@ -87,6 +88,7 @@ def load(run_dir: Path | str) -> dict[str, Any]:
             "ms": round(sum(t.api_ms for t in rows), 1),
         },
         "waited_ms": round(sum(t.waited_ms for t in rows), 1),
+        "profile": summarize(events, limit=profile_limit),
         "by_test": [
             {
                 "test": t.test,
@@ -126,6 +128,7 @@ def compare(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
         "after": {
             key: second[key] for key in ("run_id", "wall_ms", "phases_ms", "api", "waited_ms")
         },
+        "profiles": {"before": first.get("profile"), "after": second.get("profile")},
         "by_test": rows,
     }
 
@@ -136,6 +139,8 @@ def _s(ms: float | None) -> str:
 
 def render(document: dict[str, Any], *, top: int = 15) -> str:
     """A terminal view of :func:`load` or :func:`compare`."""
+    from testence.profiling import render as render_profile
+
     lines: list[str] = []
     if "before" in document:
         before, after = document["before"], document["after"]
@@ -163,6 +168,8 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
             lines.append(
                 f"  {shown:>9}  {_s(row['before_ms'])} -> {_s(row['after_ms'])}  {row['test']}"
             )
+        if current := document.get("profiles", {}).get("after"):
+            lines.extend(render_profile(current, top=top))
         return "\n".join(lines)
     phases = document["phases_ms"]
     lines.append(f"{document['run_id']}: {document['tests']} tests, wall {_s(document['wall_ms'])}")
@@ -182,4 +189,6 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
             f", {row['api_calls']} api {_s(row['api_ms'])}, waits {_s(row['waited_ms'])}"
             f"  {row['test']}"
         )
+    if "profile" in document:
+        lines.extend(render_profile(document["profile"], top=top))
     return "\n".join(lines)

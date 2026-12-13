@@ -747,9 +747,12 @@ def platform_python() -> str:
 
 
 def inspect_run(run_dir: Path | str) -> dict[str, Any]:
+    from testence.profiling import summarize
+
     root = Path(run_dir)
     try:
-        run = LoadedRun.from_events(load_run(root), root)
+        events = load_run(root)
+        run = LoadedRun.from_events(events, root)
     except (OSError, ValueError) as exc:
         raise ApplicationError(f"cannot inspect run {root}: {exc}") from exc
     assurance: dict[str, int] = {}
@@ -779,6 +782,7 @@ def inspect_run(run_dir: Path | str) -> dict[str, Any]:
         "execution": execution,
         "assurance": assurance,
         "integrity_errors": run.integrity_errors,
+        "profile": summarize(events, limit=3),
         "packs": [
             attempt.pack_dir
             for test in run.tests

@@ -154,6 +154,7 @@ class EvidenceWriter:
         self._redact_values = tuple(value for value in redact_values if value)
         self._policy = redaction_policy
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
+        self._timing_sink: Callable[[dict[str, Any]], None] | None = None
         self._test_context: dict[str, dict[str, Any]] = {}
         self._failed_oracle_diffs: dict[str, list[dict[str, Any]]] = {}
         self._manifest: dict[str, Any] | None = None
@@ -250,6 +251,10 @@ class EvidenceWriter:
             self._test_context.pop(test_id, None)
             self._failed_oracle_diffs.pop(test_id, None)
 
+    def observe_timings(self, sink: Callable[[dict[str, Any]], None]) -> None:
+        """Stream timing fields without a second JSON encoding or ledger read."""
+        self._timing_sink = sink
+
     def add_listener(self, listener: Callable[[dict[str, Any]], None]) -> None:
         """Receive every event document after it is written (redacted, as persisted)."""
         self._listeners.append(listener)
@@ -313,6 +318,43 @@ class EvidenceWriter:
                     self._write_run_manifest(kind, event, merged)
             elif not self._closed:
                 self._pending.append((kind, line, event, merged))
+            if self._timing_sink is not None and kind in {
+                "step.start",
+                "step.end",
+                "test.start",
+                "test.waits",
+                "note",
+                "run.end",
+            }:
+                # Preserve ledger order across threads. The observer only consumes
+                # redacted fields and must never call back into the writer.
+                try:
+                    self._timing_sink(
+                        {
+                            "kind": kind,
+                            "test": safe_test,
+                            "worker": event.worker,
+                            **{
+                                k: merged[k]
+                                for k in (
+                                    "attempt_id",
+                                    "step",
+                                    "depth",
+                                    "children",
+                                    "source_line",
+                                    "duration_ms",
+                                    "status",
+                                    "lifecycle_phase",
+                                    "by_op",
+                                    "wait_sites",
+                                )
+                                if k in merged
+                            },
+                        }
+                    )
+                except Exception:
+                    # A missing run.end alerts the terminal to use the ledger instead.
+                    self._timing_sink = None
             if (
                 kind in {"oracle", "assertion"}
                 and test is not None

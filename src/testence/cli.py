@@ -251,7 +251,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_timing.add_argument("run_dir", type=Path, help="run directory, for example runs/r-123")
     p_timing.add_argument("other", nargs="?", type=Path, help="a second run to compare with")
-    p_timing.add_argument("--top", type=int, default=15, help="tests to list (default 15)")
+    p_timing.add_argument(
+        "--top", type=int, default=15, help="tests and profile entries per section (default 15)"
+    )
     p_timing.add_argument("--json", dest="json_output", action="store_true")
 
     p_report = sub.add_parser("report", help="render a self-contained HTML report")
@@ -746,9 +748,11 @@ def main(argv: list[str] | None = None) -> int:
         from . import timing
 
         try:
-            document = timing.load(args.run_dir)
+            document = timing.load(args.run_dir, profile_limit=max(1, args.top))
             if args.other is not None:
-                document = timing.compare(document, timing.load(args.other))
+                document = timing.compare(
+                    document, timing.load(args.other, profile_limit=max(1, args.top))
+                )
         except (OSError, ValueError) as exc:
             print(f"timing failed: {exc}", file=sys.stderr)
             return 2

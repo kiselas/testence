@@ -47,7 +47,7 @@ OpenCode, `opencode.json`:
 | `testence_wait_ws` | ждёт входящий текстовый кадр после `mark` по `path` и фильтрам `fields`, `event` или `payload_contains` |
 | `testence_fill` | заполняет поле; значение в ответ не возвращается |
 | `testence_run` | запускает pytest через `testence run` и возвращает код выхода, каталог запуска и его сводку |
-| `testence_inspect` | итог запуска: счётчики выполнения и assurance, ошибки целостности, evidence packs, нестабильные тесты |
+| `testence_inspect` | итог запуска, выполнение и assurance, целостность, материалы сбоев, нестабильные тесты и профиль задержек |
 | `testence_oracle_suggest` | API-проверки, которые подсказал завершённый запуск ([тестирование фичи](testing-a-feature.md)) |
 
 ## Ожидание результата без фиксированной паузы
@@ -87,6 +87,10 @@ JSON-объекта. Для Socket.IO `fields` относится к перво�
 [Условия и ограничения](reference.md) одинаковы для MCP и pytest.
 
 ## Запуск и диагностика
+
+После `testence_run` прочитайте `summary.profile`, после `testence_inspect` — `profile`.
+Начните с `slow_steps` и `operations`. Сверьте `wait_sites` со строкой теста перед
+заменой паузы. Детали полей описаны в [справочнике](reference.md).
 
 Сеанс из нескольких вызовов: снимок страницы, click и fill, чтобы понять поток, обычный
 pytest-файл с `ex`, запуск, разбор, затем подсказки oracle и API-проверка.

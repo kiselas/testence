@@ -8,9 +8,9 @@ mean they must not be added together as an estimate of runtime.
 from __future__ import annotations
 
 import argparse
-import ast
 import json
 import os
+import runpy
 import tokenize
 from collections import Counter
 from pathlib import Path
@@ -25,87 +25,10 @@ HINTS = {
 }
 
 
-def literal_ms(node, scale):
-    if isinstance(node, ast.Constant) and type(node.value) in (float, int):
-        value = node.value * scale
-        if 0 <= value <= 2**53:
-            return value
-    return None
-
-
-def inspect_source(source: str):
-    tree = ast.parse(source)
-    aliases = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for name in node.names:
-                if name.name in ("time", "asyncio"):
-                    aliases[name.asname or name.name] = name.name
-        if isinstance(node, ast.ImportFrom) and node.module in ("time", "asyncio"):
-            for name in node.names:
-                if name.name == "sleep":
-                    aliases[name.asname or name.name] = node.module + ".sleep"
-    rows = []
-    for call in ast.walk(tree):
-        if not isinstance(call, ast.Call):
-            continue
-        func = call.func
-        method = func.attr if isinstance(func, ast.Attribute) else ""
-        name = ""
-        if isinstance(func, ast.Name):
-            name = aliases.get(func.id, "")
-        elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-            name = aliases.get(func.value.id, func.value.id) + "." + method
-        args = {kw.arg: kw.value for kw in call.keywords}
-        first = call.args[0] if call.args else None
-        scale = 1
-        if name in ("time.sleep", "asyncio.sleep"):
-            kind = "sleep"
-            value = first or args.get("delay")
-            scale = 1000
-        elif method == "wait_for_timeout":
-            kind = method
-            value = first or args.get("timeout")
-        elif method == "settle":
-            kind = method
-            value = first or args.get("timeout_ms")
-        elif method in ("go_online", "go_offline") and "drain_ms" in args:
-            kind = "drain_ms"
-            value = args[kind]
-        elif method in (
-            "wait_for_load_state",
-            "goto",
-            "reload",
-            "go_back",
-            "go_forward",
-            "wait_for_url",
-            "wait_for_navigation",
-        ):
-            state = (
-                (first or args.get("state"))
-                if method == "wait_for_load_state"
-                else args.get("wait_until")
-            )
-            if not isinstance(state, ast.Constant) or state.value != "networkidle":
-                continue
-            kind = "networkidle"
-            value = args.get("timeout")
-        else:
-            continue
-        ms = literal_ms(value, scale)
-        if ms == 0 and kind in ("sleep", "wait_for_timeout", "drain_ms"):
-            continue
-        rows.append(
-            {
-                "line": call.lineno,
-                "kind": kind,
-                "literal_ms": ms,
-                "duration": "fixed"
-                if kind in ("sleep", "wait_for_timeout", "drain_ms")
-                else "budget",
-            }
-        )
-    return sorted(rows, key=lambda row: row["line"])
+# Run the same stdlib-only scanner without requiring an installed Testence package.
+inspect_source = runpy.run_path(
+    str(Path(__file__).resolve().parents[1] / "src" / "testence" / "wait_sites.py")
+)["inspect_source"]
 
 
 def scan(paths):

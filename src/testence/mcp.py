@@ -228,7 +228,8 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "testence_inspect",
         "description": "The outcome of a run directory: execution and assurance counts, "
-        "integrity errors, evidence packs of failures, flaky tests.",
+        "integrity errors, evidence packs of failures, flaky tests, measured slow steps and "
+        "possible fixed waits with source lines and suggestions.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,

@@ -1,0 +1,389 @@
+{
+  "schema": "testence/profiler-audit/1",
+  "base": "62a90f830a169beb55588772962e8a1ec6c2f08c",
+  "target": "0dee9532f153dbbd8a7eb211596d903f8a895c5c",
+  "environment": {
+    "os": "Windows-11-10.0.26300-SP0",
+    "python": "3.13.11",
+    "playwright": "1.62.0",
+    "pytest": "9.1.1"
+  },
+  "process": {
+    "pairs": {
+      "schema": "testence/profiler-cost/1",
+      "samples": [
+        {
+          "before": 1798.1,
+          "after": 1532.79,
+          "delta_ms": -265.31
+        },
+        {
+          "after": 1518.34,
+          "before": 1943.2,
+          "delta_ms": -424.86
+        },
+        {
+          "before": 1582.68,
+          "after": 1401.21,
+          "delta_ms": -181.47
+        },
+        {
+          "after": 1360.48,
+          "before": 1435.76,
+          "delta_ms": -75.28
+        },
+        {
+          "before": 1541.95,
+          "after": 1601.84,
+          "delta_ms": 59.89
+        },
+        {
+          "after": 1544.93,
+          "before": 1496.4,
+          "delta_ms": 48.53
+        },
+        {
+          "before": 1570.47,
+          "after": 1665.38,
+          "delta_ms": 94.91
+        },
+        {
+          "after": 1741.76,
+          "before": 1621.66,
+          "delta_ms": 120.1
+        },
+        {
+          "before": 1433.25,
+          "after": 1531.24,
+          "delta_ms": 97.99
+        },
+        {
+          "after": 1514.82,
+          "before": 1411.7,
+          "delta_ms": 103.12
+        }
+      ],
+      "median": {
+        "before": 1556.21,
+        "after": 1532.01,
+        "delta_ms": 54.21
+      },
+      "paired_delta_pct": 3.56,
+      "paired_positive": 6
+    },
+    "stream": {
+      "schema": "testence/profiler-cost/1",
+      "samples": [
+        {
+          "before": 2147.28,
+          "after": 2112.33,
+          "delta_ms": -34.95
+        },
+        {
+          "after": 1913.33,
+          "before": 2412.19,
+          "delta_ms": -498.86
+        },
+        {
+          "before": 2342.37,
+          "after": 2035.69,
+          "delta_ms": -306.68
+        },
+        {
+          "after": 1969.02,
+          "before": 2345.06,
+          "delta_ms": -376.04
+        },
+        {
+          "before": 1742.19,
+          "after": 1468.35,
+          "delta_ms": -273.84
+        },
+        {
+          "after": 1914.18,
+          "before": 1460.82,
+          "delta_ms": 453.36
+        },
+        {
+          "before": 1508.58,
+          "after": 1674.85,
+          "delta_ms": 166.27
+        },
+        {
+          "after": 1668.06,
+          "before": 1550.79,
+          "delta_ms": 117.27
+        },
+        {
+          "before": 1531.73,
+          "after": 1423.31,
+          "delta_ms": -108.42
+        },
+        {
+          "after": 1666.62,
+          "before": 1427.81,
+          "delta_ms": 238.81
+        }
+      ],
+      "median": {
+        "before": 1646.49,
+        "after": 1794.09,
+        "delta_ms": -71.69
+      },
+      "paired_delta_pct": -4.35,
+      "paired_positive": 4
+    },
+    "clean": {
+      "schema": "testence/profiler-cost/1",
+      "samples": [
+        {
+          "before": 1508.72,
+          "after": 1378.06,
+          "delta_ms": -130.66
+        },
+        {
+          "after": 1399.88,
+          "before": 1317.0,
+          "delta_ms": 82.88
+        },
+        {
+          "before": 1395.55,
+          "after": 1379.0,
+          "delta_ms": -16.55
+        },
+        {
+          "after": 1366.66,
+          "before": 1476.57,
+          "delta_ms": -109.91
+        },
+        {
+          "before": 2212.99,
+          "after": 2376.06,
+          "delta_ms": 163.07
+        },
+        {
+          "after": 2223.38,
+          "before": 1920.07,
+          "delta_ms": 303.31
+        },
+        {
+          "before": 2030.26,
+          "after": 1720.38,
+          "delta_ms": -309.88
+        },
+        {
+          "after": 1414.34,
+          "before": 1374.36,
+          "delta_ms": 39.98
+        },
+        {
+          "before": 1415.46,
+          "after": 1403.16,
+          "delta_ms": -12.3
+        },
+        {
+          "after": 1471.47,
+          "before": 1498.46,
+          "delta_ms": -26.99
+        }
+      ],
+      "median": {
+        "before": 1487.51,
+        "after": 1408.75,
+        "delta_ms": -14.43
+      },
+      "paired_delta_pct": -1.03,
+      "paired_positive": 4
+    }
+  },
+  "event_processing": {
+    "n": 40,
+    "steps": 1000,
+    "events": 2204,
+    "ms": {
+      "read": {
+        "p50": 47.496,
+        "p95": 77.842
+      },
+      "profile": {
+        "p50": 4.667,
+        "p95": 6.239
+      }
+    }
+  },
+  "xdist": {
+    "id": "profile-parallel",
+    "tests": 40,
+    "workers": 2,
+    "steps": 1000,
+    "unpaired_or_invalid": 0,
+    "unique_sites": 1
+  },
+  "search": {
+    "p50_ms": {
+      "fixed": 800.3499999999999,
+      "view": 265.35
+    },
+    "samples_ms": {
+      "fixed": [
+        800.5,
+        800.5,
+        800.5,
+        800.4,
+        800.3,
+        800.2,
+        800.1,
+        800.1
+      ],
+      "view": [
+        273.4,
+        271.2,
+        270.7,
+        269.3,
+        261.4,
+        259.5,
+        259.3,
+        253.9
+      ]
+    },
+    "controls": [
+      "test_search.py::test_fixed[8]",
+      "test_search.py::test_view[8]"
+    ],
+    "site": {
+      "file": "test_search.py",
+      "line": 24,
+      "kind": "sleep",
+      "literal_ms": 800.0,
+      "duration": "fixed",
+      "hint": "Check for ex.wait_for or ex.wait_for_view. Keep deliberate observation windows."
+    },
+    "ok": true
+  },
+  "profile_example": {
+    "schema": "testence/profile/1",
+    "run_end_seen": true,
+    "steps": 72,
+    "unpaired_or_invalid": 0,
+    "slow_steps": [
+      {
+        "test": "test_search.py::test_view[8]",
+        "worker": "controller",
+        "attempt": "attempt-controller-1",
+        "step": "s4",
+        "line": 29,
+        "status": "fail",
+        "total_ms": 1507.4,
+        "self_ms": 1507.4
+      },
+      {
+        "test": "test_search.py::test_fixed[0]",
+        "worker": "controller",
+        "attempt": "attempt-controller-1",
+        "step": "s4",
+        "line": 23,
+        "status": "ok",
+        "total_ms": 800.5,
+        "self_ms": 800.5
+      },
+      {
+        "test": "test_search.py::test_fixed[5]",
+        "worker": "controller",
+        "attempt": "attempt-controller-1",
+        "step": "s4",
+        "line": 23,
+        "status": "ok",
+        "total_ms": 800.5,
+        "self_ms": 800.5
+      }
+    ],
+    "operation_groups": 65,
+    "operations": [
+      {
+        "test": "test_search.py::test_view[8]",
+        "op": "wait_for_view",
+        "ms": 1507.3,
+        "n": 1,
+        "hint": "Check the seeded state and whether all view conditions can hold at once."
+      },
+      {
+        "test": "test_search.py::test_view[1]",
+        "op": "wait_for_view",
+        "ms": 273.3,
+        "n": 1,
+        "hint": "Check the seeded state and whether all view conditions can hold at once."
+      },
+      {
+        "test": "test_search.py::test_view[0]",
+        "op": "wait_for_view",
+        "ms": 271.1,
+        "n": 1,
+        "hint": "Check the seeded state and whether all view conditions can hold at once."
+      }
+    ],
+    "source_candidates": 1,
+    "wait_sites": [
+      {
+        "file": "test_search.py",
+        "line": 24,
+        "kind": "sleep",
+        "literal_ms": 800.0,
+        "duration": "fixed",
+        "hint": "Check for ex.wait_for or ex.wait_for_view. Keep deliberate observation windows."
+      }
+    ],
+    "browser_launches": {
+      "n": 1,
+      "ms": 280.0,
+      "workers": 1,
+      "hint": null
+    }
+  },
+  "react_budget": {
+    "checked": true,
+    "source": "bench/budgets/react_latency.json",
+    "passed": true,
+    "violations": []
+  },
+  "checks": {
+    "suite": "1586 passed, 4 skipped, 1 warning in 956.69s (0:15:56)",
+    "examples": "5 passed, 1 skipped in 7.29s",
+    "focused": 89,
+    "workers": 20,
+    "ruff": true,
+    "mypy": true
+  },
+  "raw_sha256": {
+    "search/result.json": "3f1776001359c69aee75bc9fe03fa795933fdb73d873b530f143387572aa7b07",
+    "search/pytest.log": "d2fe92293f207f77da5dccf0b2288b3706935ff9db5452ebc4a6dc97dfa33123",
+    "pairs/summary.json": "9f2f1ee3bf73e726446e6a8483e69178d6e17b4489cd90943063ddbff2b9d141",
+    "stream/summary.json": "3b477d698887a55ee7f1fe7fa38a79d6dd51be8531bca10ef471944a705217b9",
+    "clean/summary.json": "07b1078725fba5efbb95d32c9cdb9d8eec91a6674160fc5ec3b1f6362d252021",
+    "cli.json": "239e553dc35d47bae9beb0cd9e9d19b592cc616cbd97c0f111eec602113a5381",
+    "compare.json": "61eccc68d2c05e49ce23c7e3f905a3e1b570480fb9bc674421a32f38be5cd0bf",
+    "xd.log": "f84f0832ea947c442350d53d78aec39f95ebf57e300f7a738451cc27faaab667",
+    "workers.log": "90945d0771509153657d82808922f1aa90544013144ba019329c31e8f2220442",
+    "cost.json": "4213b32f6f9a47be9b8def53326fd445e78d2c25ba0f8f418f0743379ba854d4",
+    "focused.log": "a5034648236bffa4e9c33890880ff6b34d667d72e4ef869d9a833e71013e84bc",
+    "react.json": "ed42a1b050204dcfdae5afd1e304cec3b593b38ff4db9579432cc57edcf0adbe",
+    "all.log": "d9c1b60eca4d90b099891ce2f930abaccb8104f33a5c4817ec3ddc594980c2c3",
+    "examples.log": "5eea1e92ca2b06f6e4436ade7a4dd67a98230db6f169c7ca6e0fa34dd8dc8297"
+  },
+  "python_sha256_lf": {
+    "bench/wait_inventory.py": "2225041186e3cd6c1cd84b330080b63b5254135cdbc16cd24d465d0c4cef08e9",
+    "docs/audits/2026-12-13/profiler/measure.py": "b270590616034c5fa3f052b4412e4db6a648ba4a1e35e42cfc9b0335a0b19e15",
+    "docs/audits/2026-12-13/profiler/profile_cost.py": "6b73fabbaacae701a64bccd0d40aaea0935a72ae788ac1dd2ae92b29bdddc2c4",
+    "docs/audits/2026-12-13/profiler/react_probe.py": "878229508d05621ba5bbe4744a3a14b2688a5d4d5c276d94b2fd96f16ecd883b",
+    "src/testence/application.py": "8d28bcbcbe0d00905fbfc5faeea032b953d22039c22306a5e3638a4b87180a5b",
+    "src/testence/cli.py": "cbefebee5bde5dca46da22a489296254f3767b882b999a8f1ae30c3b6117d4e5",
+    "src/testence/dsl/steps.py": "fa1a3010254249674519204033b89bd4156cdb90958eaab776aea1ca3664549f",
+    "src/testence/evidence/writer.py": "f1b306de8781378bf6c7a12728f0a99df58af5a7d8b5e4500da59180d24c7704",
+    "src/testence/mcp.py": "2b596476a1ce7722d64e80dc0451ce1b0105e5c3afa8a53a49e8c8eb82be8c6f",
+    "src/testence/profiling.py": "a9dab66b3c564832fb5d9921167f8f2f43fb46758b76d85c768b24b33385ec8e",
+    "src/testence/pytest_plugin.py": "df308b97afbab64b8e1e68579b410ef7612c3430b9053e2b7827a16bcb320c09",
+    "src/testence/timing.py": "22c2490d05c00eb0df573a47a16a6db4934981bc18241a5c9db25a9505832cef",
+    "src/testence/wait_sites.py": "480d674d3adf279e031fb02dcd9d08092c05759763d84bd9893f2523c159825b",
+    "tests/test_mcp.py": "0985747e287aa7e7677c053e976e7531fef88bb88704a753b264bd99dc0cfed2",
+    "tests/test_profiling.py": "bebee6929cb0517bd2a1ca30f933b9034953be850068f334665a73cc80ee247e"
+  }
+}

@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     # urllib.request and http.client cost start-up that a run without the API
     # fixture never uses; the fixture imports the client when it is requested.
     from testence.api import ApiClient, Recorder
+    from testence.profiling import Profiler
 
 _WARM_ENGINE: Engine | None = None
 _WARM_ENGINE_KEY: tuple[Any, ...] | None = None
@@ -914,6 +915,7 @@ class _LifecycleState:
     #: ``target_info`` of the settings and what its first read answered.
     target_spec: Any = None
     target_start: dict[str, Any] | None = None
+    profiler: Profiler | None = None
 
 
 _LIFECYCLE_KEY = pytest.StashKey[_LifecycleState]()
@@ -1147,6 +1149,11 @@ def pytest_collection_finish(session: pytest.Session) -> None:
                 _ACTIVE_STATE = None
             return
         state.writer.activate()
+    if not state.writer.worker and not getattr(session.config.option, "numprocesses", None):
+        from testence.profiling import Profiler
+
+        state.profiler = Profiler(limit=3)
+        state.writer.observe_timings(state.profiler.feed)
     cases: list[dict[str, Any]] = []
     for item in session.items:
         identity = dict(
@@ -1303,6 +1310,21 @@ def _allure_dynamic(item: pytest.Item) -> Any:
     return config.stash.get(_ALLURE_DYNAMIC_KEY, None) if config is not None else None
 
 
+def _wait_sites(item: pytest.Item, digest: str) -> dict[str, Any]:
+    """Best-effort source hints, never dynamic measurements or verdicts."""
+    try:
+        from testence.wait_sites import test_sites
+
+        name = getattr(item, "originalname", None) or item.name.split("[", 1)[0]
+        line = item.location[1]
+        if line is None:
+            return {}
+        sites = test_sites(item.path, digest, name, line + 1)
+        return {"wait_sites": sites} if sites else {}
+    except Exception:
+        return {}
+
+
 def _start_test(item: pytest.Item, state: _LifecycleState) -> None:
     if item.nodeid in state.started and item.nodeid not in state.finished:
         return
@@ -1387,6 +1409,7 @@ def _start_test(item: pytest.Item, state: _LifecycleState) -> None:
         display_name=item.name,
         file=str(node_path),
         code=test_digest_value[:12],
+        **_wait_sites(item, test_digest_value),
         nodeid=_test_id(item),
         markers=sorted({mark.name for mark in item.iter_markers()}),
         allure=_allure_record(item, metadata),
@@ -1696,6 +1719,23 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int | pytest.ExitC
 
 def pytest_terminal_summary(terminalreporter: Any) -> None:
     """One table answering "where did the time go" — the wait ledger, aggregated."""
+    config = getattr(terminalreporter, "config", None)
+    state = config.stash.get(_LIFECYCLE_KEY, None) if config is not None else None
+    if state is not None and state.writer.active and not state.writer.worker:
+        try:
+            from testence.profiling import render, summarize
+
+            if state.profiler is not None and state.profiler.ended:
+                profile = state.profiler.result()
+            else:
+                # xdist controller reads all worker shards after completion.
+                from testence.metrics import load_run
+
+                profile = summarize(load_run(state.writer.run_dir), limit=3)
+            for line in render(profile):
+                terminalreporter.write_line(line)
+        except Exception:
+            terminalreporter.write_line("Testence profile unavailable. Check the run ledger.")
     if not _RUN_WAITS:
         return
     write = terminalreporter.write_line

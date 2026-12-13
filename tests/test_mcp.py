@@ -561,7 +561,9 @@ def test_run_inspect_and_suggest_work_on_a_real_run(tmp_path):
     ran = _payload(_call(server, "testence_run", {"pytest_args": ["test_tiny.py", "-q"]}))
     assert ran["exit_code"] == 0 and ran["run_dir"].startswith("runs/r-")
     assert ran["summary"]["execution"] == {"passed": 1}
+    assert ran["summary"]["profile"]["schema"] == "testence/profile/1"
     inspected = _payload(_call(server, "testence_inspect", {"run_dir": ran["run_dir"]}))
+    assert inspected["profile"] == ran["summary"]["profile"]
     assert inspected["tests"] == 1
     suggested = _payload(_call(server, "testence_oracle_suggest", {"run_dir": ran["run_dir"]}))
     assert suggested["candidates"] == [] and suggested["warnings"]

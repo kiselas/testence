@@ -134,6 +134,38 @@ and keys read by features: `capture_policy`, `evidence`, `export`, `readiness`,
 `session_probe_path`, `storage_state`, `api_allowed_origins`, `api_auth_from_storage`.
 [Configuration](configuration.md)
 
+## Latency profile
+
+Recorded pytest runs print a `testence profile` automatically. Inspect an existing
+run or compare two runs with
+
+```bash
+testence timing runs/r-1 --top 5
+testence timing runs/r-1 runs/r-2 --json
+```
+
+`profile.slow_steps` ranks steps by `self_ms`, the elapsed time less the durations
+of direct children. `total_ms` includes the full subtree. `line` locates the call
+in the test module where available. Failed steps retain status `fail`. Check
+`unpaired_or_invalid` and `run_end_seen` before interpreting incomplete evidence.
+
+`operations` lists measured engine operations by test with suggested checks.
+For a slow `settle` on a polling page, consider waiting for an explicit result
+with `ex.wait_for_view`. `browser_launches` measures process launches. Operations
+overlap steps and workers can run concurrently. Adding these numbers would
+overstate both elapsed time and potential savings.
+
+`wait_sites` records static candidates in the test source at execution time.
+`literal_ms` is a requested interval or timeout budget. A dynamic or default
+duration is `null`. A branch may never execute. Other fixtures and wrappers are
+outside the test-body scan. From a checkout run `python bench/wait_inventory.py tests`
+for a wider scan. Older runs can lack source lines. Reading a profile never opens
+source files referenced by the ledger.
+
+JSON comparisons include `profiles.before` and `profiles.after`. Text comparisons
+show the second profile. The CLI defaults to 15 entries per group, pytest and MCP
+to three. [Access from MCP](mcp.md).
+
 ## Commands
 
 | Command | What it does |

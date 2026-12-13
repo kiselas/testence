@@ -10,6 +10,7 @@ these primitives; test cases should read as 5–15 intent-bearing lines.
 from __future__ import annotations
 
 import re
+import sys
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -140,6 +141,25 @@ class _EngineOperation:
 FINGERPRINT_POLICIES = ("every-green", "once")
 
 
+def _step_source(test_id: str) -> dict[str, int]:
+    """Keep only the calling line in the test module, never stack data or source."""
+    filename = test_id.partition("::")[0].replace("\\", "/")
+    if not filename.endswith(".py"):
+        return {}
+    try:
+        frame = sys._getframe(1)
+        for _ in range(16):
+            path = frame.f_code.co_filename.replace("\\", "/")
+            if path == filename or path.endswith("/" + filename):
+                return {"source_line": frame.f_lineno}
+            if frame.f_back is None:
+                break
+            frame = frame.f_back
+    except Exception:  # Frame access can be disabled by the runtime.
+        return {}
+    return {}
+
+
 def _check_minimum(reader: str, minimum: Any) -> None:
     if isinstance(minimum, bool) or not isinstance(minimum, int) or minimum < 0:
         raise ValueError(f"{reader} minimum must be a non-negative integer")
@@ -231,6 +251,7 @@ class Actions:
             target=target.describe() if target else None,
             weakenings=list(weakenings),
             depth=depth,
+            **_step_source(self.test_id),
             **({"operation": _operation.to_json()} if _operation else {}),
         )
         started = time.perf_counter()
