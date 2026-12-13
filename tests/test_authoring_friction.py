@@ -99,6 +99,14 @@ def test_cli_maps_unicode_rows_and_duplicates_in_one_call(tmp_path, capsys):
     assert "Import" in payload["aria"]
 
 
+def test_cli_component_map_omits_row_and_element_enumeration(tmp_path, capsys):
+    (tmp_path / "testence.json").write_text(json.dumps({"auth": "none"}), encoding="utf-8")
+    assert main(["explore", PAGE, "--project", str(tmp_path), "--components-only", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["components_only"] and "Import" in result["aria"]
+    assert result["elements"] == [] and "rows" not in result
+
+
 def test_mcp_accepts_the_same_scoped_target():
     target = McpServer._target(
         {

@@ -14,6 +14,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, ContextManager, Protocol, runtime_checkable
 
+from .ws_match import WsMatch
+
 #: How a Target may address an element. Order reflects preference: semantics first,
 #: raw CSS last (heal-diffs and intent caching key off semantic addressing).
 TARGET_KINDS = ("role", "label", "text", "testid", "placeholder", "css")
@@ -509,14 +511,18 @@ class Engine(Protocol):
         ...
 
     def wait_for_ws(
-        self, payload_contains: str, *, since: int = 0, timeout_ms: int | None = None
+        self, payload_contains: str | WsMatch, *, since: int = 0, timeout_ms: int | None = None
     ) -> dict[str, Any] | None:
-        """Wait for a WebSocket frame whose payload contains the fragment.
+        """Wait for a delivered WebSocket frame matching a fragment or structured filter.
 
         Live-update events (``...Created``/``...Updated`` pushed by the server) are
         the only push signal for changes made by another session — the correct
         thing to synchronize a live-update case on, instead of sleeping and hoping.
         """
+        ...
+
+    def wait_for_view(self, checks: list[dict[str, Any]], *, timeout_ms: int = 3000) -> None:
+        """Observe all declared DOM conditions in one sample of the active frame."""
         ...
 
     def wait_for_predicate_js(self, expression: str, timeout_ms: int | None = None) -> bool:

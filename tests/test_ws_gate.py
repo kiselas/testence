@@ -288,6 +288,24 @@ def _open(engine: PlaywrightCdpEngine, app: WsApp, path: str = "/") -> Any:
     return page
 
 
+def test_dropped_wait_is_scoped_to_the_current_offline_window(engine, app, tmp_path):
+    with EvidenceWriter(tmp_path, worker="") as writer:
+        ex = Actions(engine, writer, "gate-window")
+        gate = ex.ws_gate("**/socket.io/**")
+        _open(engine, app)
+        gate.go_offline()
+        mark = engine.ws_mark()
+        app.push('42["lost",{"id":17}]')
+        assert gate.wait_for_dropped() == 1
+        assert gate.go_online() == 1
+        assert engine.wait_for_ws("lost", since=mark, timeout_ms=100) is None
+        with ex.expect_ws(event="updated", fields={"id": 17}, path="/socket.io/"):
+            app.push('42["updated",{"id":17}]')
+        gate.go_offline()
+        with pytest.raises(StepFailed, match="saw 0"):
+            gate.wait_for_dropped(timeout_ms=100)
+
+
 def test_an_offline_tab_misses_events_while_pings_and_its_own_frames_flow(engine, app, tmp_path):
     with EvidenceWriter(tmp_path, worker="") as writer:
         ex = Actions(engine, writer, "gate")

@@ -48,6 +48,20 @@ _SCRIPT = r"""(limit, perKind) => {
         return {label: text(clone), required, hint: hint || null};
     };
 
+    for (const input of document.querySelectorAll('.MuiAutocomplete-root input[role="combobox"]')) {
+        const name = accName(input) || text(input.labels?.[0]);
+        if (shown(input) && name) add({kind: 'mui.autocomplete', name});
+    }
+    for (const select of document.querySelectorAll('mat-select[role="combobox"]')) {
+        const name = accName(select);
+        if (shown(select) && name) add({kind: 'angular_material.select', name});
+    }
+    for (const table of document.querySelectorAll('.ant-table table')) {
+        const region = table.closest('[role="region"],section[aria-label],section[aria-labelledby]');
+        const name = accName(table) || (region && accName(region));
+        if (shown(table) && name) add({kind: 'antd.table', name});
+    }
+
     // react-select: a combobox input inside "<prefix>__control".
     for (const input of document.querySelectorAll('input[role="combobox"]')) {
         let control = input, prefix = null;
@@ -114,6 +128,10 @@ _SCRIPT = r"""(limit, perKind) => {
         if (header && text(header)) {
             add({kind: panel ? 'koobiq.side_panel' : 'koobiq.dialog', name: text(header),
                  transition: holder ? holder.getAttribute('data-transition') : null});
+        } else if (name && shown(dialog) && dialog.matches('[role="dialog"]')
+                   && document.querySelector('#app[data-v-app]') && !dialog.closest('#app')) {
+            // The DOM shows the portal location. It cannot prove who created it.
+            add({kind: 'vue.teleport', name});
         } else {
             add({kind: 'dialog', name, role: dialog.getAttribute('role')});
         }
@@ -175,6 +193,10 @@ _SCRIPT = r"""(limit, perKind) => {
 }"""
 
 _MODULES = {
+    "mui": "from testence.kits import mui",
+    "antd": "from testence.kits import antd",
+    "vue": "from testence.kits import vue",
+    "angular_material": "from testence.kits import angular_material",
     "koobiq": "from testence.kits import koobiq",
     "react_aria": "from testence.kits import react_aria",
     "react_select": "from testence.kits import react_select",
@@ -183,6 +205,10 @@ _MODULES = {
 }
 _KINDS = frozenset(
     {
+        "mui.autocomplete",
+        "antd.table",
+        "vue.teleport",
+        "angular_material.select",
         "react_select.multi",
         "react_select.single",
         "koobiq.select",

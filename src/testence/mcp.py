@@ -19,7 +19,9 @@ agent, and a filled value is never echoed. stdout carries protocol messages only
 from __future__ import annotations
 
 import json
+import secrets
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
@@ -88,25 +90,111 @@ TOOLS: list[dict[str, Any]] = [
         "that addresses it, the Python that spells it, and how many elements it matches "
         "(unique=true means it can be used as is). components lists the kit components it "
         "recognizes (react-select, Koobiq, react-aria, React Flow), each with the kit line "
-        'that addresses it, such as koobiq.select(ex, "Mode").',
+        'that addresses it, such as koobiq.select(ex, "Mode"). Use components_only for '
+        "ARIA and kit hints without ordinary Target enumeration or uniqueness checks. "
+        "For polling apps, settle=false skips network idle. Wait for readiness with testence_wait.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
             "properties": {
                 "url": {"type": "string"},
                 "limit": {"type": "integer", "default": 60, "minimum": 1, "maximum": _MAX_ELEMENTS},
+                "components_only": {"type": "boolean", "default": False},
+                "settle": {"type": "boolean", "default": True},
             },
         },
     },
     {
         "name": "testence_click",
         "description": "Click an element in the exploration browser, to see what happens "
-        "before writing the step.",
+        "before writing the step. Use settle=false with testence_wait or testence_wait_ws "
+        "when the expected effect is known. Do not repeat the click on timeout.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
-            "properties": {"target": _TARGET_SCHEMA},
+            "properties": {
+                "target": _TARGET_SCHEMA,
+                "settle": {"type": "boolean", "default": True},
+            },
             "required": ["target"],
+        },
+    },
+    {
+        "name": "testence_wait",
+        "description": "Wait for visibility (default), hidden, enabled, disabled, exact text "
+        "(state=text plus text), or a matching element count (state=count plus count). "
+        "Returns elapsed_ms. A timeout is a tool error. Default timeout is 3000 ms.",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "target": _TARGET_SCHEMA,
+                "state": {"enum": ["visible", "hidden", "enabled", "disabled", "text", "count"]},
+                "text": {"type": "string"},
+                "count": {"type": "integer", "minimum": 0},
+                "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 30000},
+            },
+            "required": ["target"],
+        },
+    },
+    {
+        "name": "testence_wait_view",
+        "description": "Wait for all 1–16 DOM conditions in the same frame sample after one "
+        "action. Each check needs css or testid and one of text, value, attributes, texts "
+        "(ordered), texts_any_order (duplicates count), or count (includes hidden elements). "
+        "Except for count, matches must be visible. Include a positive readiness signal. "
+        "Use seeded expectations and an explicit hydration marker when available.",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "checks": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "css": {"type": "string"},
+                            "testid": {"type": "string"},
+                            "text": {"type": "string"},
+                            "value": {"type": "string"},
+                            "count": {"type": "integer", "minimum": 0},
+                            "texts": {"type": "array", "items": {"type": "string"}},
+                            "texts_any_order": {"type": "array", "items": {"type": "string"}},
+                            "attributes": {"type": "object"},
+                        },
+                    },
+                },
+                "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 30000},
+            },
+            "required": ["checks"],
+        },
+    },
+    {
+        "name": "testence_ws_mark",
+        "description": "Call before one action in the open browser. Pass the returned mark to "
+        "testence_wait_ws. The session keeps the last 64 marks.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "testence_wait_ws",
+        "description": "Wait for a delivered text frame after mark. Supply JSON fields, a "
+        "Socket.IO event (namespace defaults to /), or payload_contains. Criteria are combined. "
+        "path compares the exact URL path. fields matches a JSON object or first event argument. "
+        "Returns received and elapsed_ms without the frame. Default timeout is 3000 ms.",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "mark": {"type": "string"},
+                "path": {"type": "string"},
+                "payload_contains": {"type": "string"},
+                "fields": {"type": "object"},
+                "event": {"type": "string"},
+                "namespace": {"type": "string"},
+                "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 30000},
+            },
+            "required": ["mark"],
         },
     },
     {
@@ -140,7 +228,8 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "testence_inspect",
         "description": "The outcome of a run directory: execution and assurance counts, "
-        "integrity errors, evidence packs of failures, flaky tests.",
+        "integrity errors, evidence packs of failures, flaky tests, measured slow steps and "
+        "possible fixed waits with source lines and suggestions.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
@@ -179,6 +268,10 @@ class ToolError(Exception):
     def __init__(self, message: str, *, payload: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.payload = payload
+
+
+class _WsTimeout(ToolError):
+    """A timeout generated here, with a privacy-safe response."""
 
 
 def _check(value: Any, schema: dict[str, Any], path: str) -> None:
@@ -248,6 +341,7 @@ class McpServer:
         self._engine: Any = None
         self._settings: Any = None
         self._initialized = False
+        self._ws_marks: dict[str, int] = {}
 
     # -- protocol ---------------------------------------------------------------------
 
@@ -307,6 +401,7 @@ class McpServer:
             self.close()
 
     def close(self) -> None:
+        self._ws_marks.clear()
         engine, self._engine = self._engine, None
         if engine is not None:
             try:
@@ -344,6 +439,10 @@ class McpServer:
             "testence_snapshot": self._snapshot,
             "testence_click": self._click,
             "testence_fill": self._fill,
+            "testence_wait": self._wait,
+            "testence_wait_view": self._wait_view,
+            "testence_ws_mark": self._ws_mark,
+            "testence_wait_ws": self._wait_ws,
             "testence_run": self._run,
             "testence_status": self._status,
             "testence_debug": self._debug,
@@ -355,12 +454,35 @@ class McpServer:
             raise ToolError(f"unknown tool {name!r}; known: {', '.join(sorted(handlers))}")
         if not isinstance(arguments, dict):
             raise ToolError("tool arguments must be an object")
-        _check(arguments, _SCHEMAS[str(name)], "")
+        started = time.monotonic()
         try:
+            _check(arguments, _SCHEMAS[str(name)], "")
             payload = handler(arguments)
-        except ToolError:
-            raise
         except Exception as exc:  # noqa: BLE001 - the agent reads the reason
+            if name == "testence_wait_ws":
+                if isinstance(exc, _WsTimeout):
+                    raise
+                raise ToolError(
+                    "WebSocket wait failed",
+                    payload={
+                        "received": False,
+                        "elapsed_ms": round((time.monotonic() - started) * 1000, 2),
+                        "error": "WebSocket wait failed",
+                    },
+                ) from exc
+            if name == "testence_wait" and not (
+                isinstance(exc, ToolError) and exc.payload is not None
+            ):
+                raise ToolError(
+                    "element wait failed",
+                    payload={
+                        "satisfied": False,
+                        "elapsed_ms": round((time.monotonic() - started) * 1000, 2),
+                        "error": str(exc),
+                    },
+                ) from exc
+            if isinstance(exc, ToolError):
+                raise
             first = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
             raise ToolError(f"{type(exc).__name__}: {first}") from exc
         return self._tool_result(json.dumps(payload, ensure_ascii=False, indent=1))
@@ -500,14 +622,113 @@ class McpServer:
         url = arguments.get("url")
         if url:
             engine.goto(str(url))
-        return snapshot(engine, self._load_settings(), limit=arguments.get("limit", 60))
+        return snapshot(
+            engine,
+            self._load_settings(),
+            limit=arguments.get("limit", 60),
+            components_only=arguments.get("components_only", False),
+            settle=arguments.get("settle", True),
+        )
 
     def _click(self, arguments: dict[str, Any]) -> dict[str, Any]:
         target = self._target(arguments.get("target"))
         engine = self._session()
         self._interact(engine, f"click {target.describe()}", target, engine.click)
-        engine.settle(1_500)
+        if arguments.get("settle", True):
+            engine.settle(1_500)
         return {"clicked": target.describe(), "url": engine.current_url()}
+
+    def _wait(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        from testence.engine.conditions import validate_wait, wait_for
+
+        target = self._target(arguments["target"])
+        kwargs = {
+            key: arguments[key]
+            for key in ("state", "text", "count", "timeout_ms")
+            if key in arguments
+        }
+        validate_wait(**kwargs)
+        started = time.monotonic()
+        engine = self._session()
+        try:
+            wait_for(engine, target, **kwargs)
+        except AssertionError as exc:
+            elapsed = round((time.monotonic() - started) * 1000, 2)
+            raise ToolError(
+                "element wait timeout",
+                payload={"satisfied": False, "elapsed_ms": elapsed, "error": "timeout"},
+            ) from exc
+        except Exception as exc:
+            elapsed = round((time.monotonic() - started) * 1000, 2)
+            raise ToolError(
+                "element wait failed",
+                payload={"satisfied": False, "elapsed_ms": elapsed, "error": "wait failed"},
+            ) from exc
+        return {"satisfied": True, "elapsed_ms": round((time.monotonic() - started) * 1000, 2)}
+
+    def _wait_view(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        from testence.engine.view import validate_view
+
+        checks = arguments["checks"]
+        timeout = arguments.get("timeout_ms", 3000)
+        validate_view(checks, timeout)
+        started = time.monotonic()
+        try:
+            self._session().wait_for_view(checks, timeout_ms=timeout)
+        except Exception as exc:
+            reason = "timeout" if isinstance(exc, AssertionError) else "view wait failed"
+            raise ToolError(
+                reason,
+                payload={
+                    "satisfied": False,
+                    "error": reason,
+                    "elapsed_ms": round((time.monotonic() - started) * 1000, 2),
+                },
+            ) from None
+        return {"satisfied": True, "elapsed_ms": round((time.monotonic() - started) * 1000, 2)}
+
+    def _ws_mark(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        if self._engine is None:
+            raise ToolError("open a browser before marking WebSocket events")
+        try:
+            position = self._engine.ws_mark()
+        except Exception as exc:
+            raise ToolError("could not mark WebSocket events") from exc
+        token = secrets.token_urlsafe(24)
+        if len(self._ws_marks) >= 64:
+            del self._ws_marks[next(iter(self._ws_marks))]
+        self._ws_marks[token] = position
+        return {"mark": token}
+
+    def _wait_ws(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        from testence.engine.ws_match import WsMatch
+
+        started = time.monotonic()
+        mark = arguments["mark"]
+        if self._engine is None or mark not in self._ws_marks:
+            raise ValueError("unknown or expired mark")
+        kwargs = {
+            key: arguments[key]
+            for key in ("path", "payload_contains", "fields", "event", "namespace")
+            if key in arguments
+        }
+        matcher = WsMatch(**kwargs)
+        result = self._engine.wait_for_ws(
+            matcher, since=self._ws_marks[mark], timeout_ms=arguments.get("timeout_ms", 3000)
+        )
+        if result is None:
+            raise _WsTimeout(
+                "WebSocket wait timeout",
+                payload={
+                    "received": False,
+                    "elapsed_ms": round((time.monotonic() - started) * 1000, 2),
+                    "error": "timeout",
+                },
+            )
+        return {
+            "received": True,
+            "elapsed_ms": round((time.monotonic() - started) * 1000, 2),
+        }
 
     def _fill(self, arguments: dict[str, Any]) -> dict[str, Any]:
         value = arguments.get("value")

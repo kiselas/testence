@@ -9,6 +9,7 @@ so a dropped frame never reaches ``wait_for_ws``.
 from __future__ import annotations
 
 import re
+import time
 from typing import Any, Callable
 
 PROTOCOLS = ("socket.io", "raw")
@@ -71,6 +72,7 @@ class WsGate:
         record_frame: Callable[[str, Any], None],
         claim_url: Callable[[str], None],
         settle: Callable[[int], None],
+        poll: Callable[[int], None] | None = None,
     ) -> None:
         if protocol not in PROTOCOLS:
             raise ValueError(
@@ -92,6 +94,7 @@ class WsGate:
         self._record_frame = record_frame
         self._claim_url = claim_url
         self._settle = settle
+        self._poll = poll or settle
 
     def matches_url(self, url: str) -> bool:
         return self.active and self.matches(url)
@@ -137,6 +140,25 @@ class WsGate:
         if kind == "binary_event":
             held_attachments[0] = attachments
         return kind in ("event", "binary_event")
+
+    def wait_for_dropped(self, minimum: int = 1, *, timeout_ms: int = 3000) -> int:
+        """Count held frames only in the current offline window."""
+        if type(minimum) is not int or minimum < 1:
+            raise ValueError("minimum must be a positive integer")
+        if type(timeout_ms) is not int or not 1 <= timeout_ms <= 30000:
+            raise ValueError("timeout_ms must be an integer from 1 to 30000")
+        deadline = time.monotonic() + timeout_ms / 1000
+        while True:
+            if not self.active or not self.offline:
+                raise RuntimeError("an active offline WebSocket gate is required")
+            if self._window >= minimum:
+                return self._window
+            remaining = (deadline - time.monotonic()) * 1000
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"expected at least {minimum} dropped frames, saw {self._window}"
+                )
+            self._poll(max(1, min(10, int(remaining))))
 
     def set_offline(self, offline: bool, drain_ms: int = 0) -> int:
         """Switch state after deciding queued frames under the current one.

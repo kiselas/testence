@@ -44,6 +44,23 @@ Before running cases in parallel against one shared target, or marking one
   the test or in the plan.
 - Never replace an independent oracle with only rendered UI or an HTTP acknowledgement.
 - Avoid arbitrary sleeps, broad text matches, unbounded retries, and silent locator fallback.
+  For a known readiness condition use `ex.wait_for(target, state="enabled")` or
+  `state="text", text=expected`. On polling pages pass `settle=false` to MCP
+  snapshot/click and follow with `testence_wait`. For push updates mark before
+  one action (`testence_ws_mark` → action → `testence_wait_ws`). In pytest wrap
+  that action in `with ex.expect_ws(path="/events", fields={"id": seed_id}):`.
+  Correlate by a unique seed or revision. Keep bound checks and independent
+  oracles. A timeout is a failure, never a reason to repeat the action.
+  When counters, placeholders and rows can change independently, check one
+  DOM sample with `ex.wait_for_view([{"testid":"total","text":"2"},
+  {"css":"tbody tr.skeleton","count":0},{"css":"tbody td:first-child","texts":["A","B"]}])`
+  or pass the same `checks` to `testence_wait_view`. Use a seeded result and
+  an explicit app readiness marker if handler attachment is delayed.
+  Read `summary.profile` after `testence_run`, `profile` after `testence_inspect`,
+  or `testence timing RUN --top 5`. Compare measured step self time and operation
+  groups separately. A `wait_sites` line only suggests a possible pause. Check
+  the branch, preserve deliberate negative windows and verify the same claims
+  and failure reasons after replacing a wait.
 - Do not modify product code merely to make the generated test pass.
 - `ex` is logged in with the project's configured `auth`. A test of the login page
   itself or of public pages opts out with `@pytest.mark.testence(anonymous=True)`.

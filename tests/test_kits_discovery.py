@@ -114,11 +114,38 @@ def test_every_synthetic_line_runs(engine, tmp_path):
             assert item["note"].startswith("no accessible name")
 
 
+def test_named_external_kit_hints_require_component_markup(engine):
+    markup = """<div id="app" data-v-app>
+      <label for="field">City</label>
+      <div class="MuiAutocomplete-root"><input id="field" role="combobox"></div>
+      <mat-select style="display:block" role="combobox" aria-label="Origin">Select</mat-select>
+      <section role="region" aria-label="Orders"><div class="ant-table">
+        <table><tr><td>Order</td></tr></table></div></section>
+      <input role="combobox" aria-label="Unrelated">
+      <table aria-label="Other"><tr><td>Other</td></tr></table>
+      <div role="dialog" aria-label="Local">inside</div></div>
+      <div role="dialog" aria-label="Review">outside</div>"""
+    engine.goto("data:text/html," + quote(markup))
+    result = snapshot(engine, Settings(), components_only=True)
+    assert {item["python"] for item in result["components"]} == {
+        'mui.autocomplete(ex, "City")',
+        'angular_material.select(ex, "Origin")',
+        'antd.table(ex, "Orders")',
+        'vue.teleport(ex, "Review")',
+        """Target('role', 'dialog', name="Local")""",
+    }
+
+
 def test_component_names_are_redacted_like_the_rest(engine, monkeypatch):
     monkeypatch.setenv("TESTENCE_SYNTHETIC_SECRET", "Edit host")
     settings = Settings(extra={"evidence": {"redact": {"env": ["TESTENCE_SYNTHETIC_SECRET"]}}})
     result = snapshot(engine, settings)
     assert "Edit host" not in str(result["components"])
+    compact = snapshot(engine, settings, components_only=True)
+    assert "Edit host" not in str(compact)
+    assert [c["python"] for c in compact["components"]] == [
+        c["python"] for c in result["components"]
+    ]
 
 
 def test_malformed_recognizer_output_is_dropped():

@@ -10,9 +10,9 @@ This module does the typing and nothing else:
   ``expected`` is the text of the file, verbatim. A case with no expected result gets no
   scenario: it is reported as an open question, never given an invented outcome;
 - one test function per case, bound to its claims, with a commented stub per step and a
-  bound ``ex.expect_visible`` stub per expected result. Addresses are never guessed:
-  each stub calls ``TODO(...)``, which fails the step at once until an author replaces it
-  with a ``Target`` found by ``testence explore``.
+  bound ``ex.expect_visible`` stub per expected result. An optional snapshot supplies
+  unique, explicitly named button and textbox addresses. All other addresses,
+  including every assertion, remain blocking ``TODO(...)`` calls.
 
 Regeneration never destroys work. Every generated file records a digest of its own
 content in its first line; a file whose content no longer matches (an author edited it)
@@ -32,6 +32,7 @@ from typing import Any
 from .contracts import load_plan
 from .contracts._validation import ContractError
 from .contracts.plan import PLAN_SCHEMA
+from .evidence.sanitize import REDACTED
 
 SKELETON_SCHEMA = "testence/plan-skeleton/1"
 MARKER = "testence:skeleton"
@@ -50,6 +51,7 @@ class SkeletonError(ValueError):
 class Step:
     text: str
     expected: list[str] = field(default_factory=list)
+    role_target: tuple[str, str] | None = None
 
 
 @dataclass
@@ -524,6 +526,65 @@ def _quoted(text: str) -> str | None:
     return next(value for value in match.groups() if value)
 
 
+def _named_action(text: str) -> tuple[str, str] | None:
+    """Only unambiguous single-action sentences with one quoted name or value."""
+    quotes = list(_QUOTED.finditer(text))
+    if len(quotes) != 1:
+        return None
+    before = text[: quotes[0].start()].strip()
+    after = text[quotes[0].end() :].removesuffix(".").strip()
+    if not after and re.fullmatch(r"click(?: the button)?|нажать(?: кнопку)?", before, re.I):
+        return ("button", _quoted(text) or "")
+    if not after and (
+        m := re.fullmatch(r"(?:fill|ввести|заполнить) ([\w-]+)(?: with)?", before, re.I)
+    ):
+        return ("textbox", m.group(1))
+    if before.casefold() == "type" and (m := re.fullmatch(r"into the ([\w-]+) field", after, re.I)):
+        return ("textbox", m.group(1))
+    return None
+
+
+def _address_actions(cases: list[Case], path: Path) -> None:
+    """Use a full discovery map as data only, never its Python snippets or observed values."""
+    try:
+        document = json.loads(read_utf8(path, SkeletonError))
+    except json.JSONDecodeError as exc:
+        raise SkeletonError("--snapshot must be a JSON discovery map") from exc
+    if (
+        not isinstance(document, dict)
+        or document.get("components_only")
+        or not isinstance(document.get("elements"), list)
+    ):
+        raise SkeletonError("--snapshot requires a full explore map with elements")
+    candidates: dict[tuple[str, str], bool] = {}
+    for entry in document["elements"]:
+        if not isinstance(entry, dict) or not isinstance(entry.get("target"), dict):
+            raise SkeletonError("invalid element in --snapshot")
+        target = entry["target"]
+        role, name = target.get("value"), target.get("name")
+        if (
+            target.get("kind") != "role"
+            or role not in ("button", "textbox")
+            or not isinstance(name, str)
+        ):
+            continue
+        key = (role, name)
+        candidates[key] = (
+            key not in candidates
+            and bool(name.strip())
+            and REDACTED not in name
+            and set(target) == {"kind", "value", "name"}
+            and entry.get("unique") is True
+            and type(entry.get("matches")) is int
+            and entry["matches"] == 1
+        )
+    for case in cases:
+        for step in case.steps:
+            action = _named_action(step.text)
+            if action and candidates.get(action):
+                step.role_target = action
+
+
 def _comment(prefix: str, text: str, indent: str = "    ") -> list[str]:
     wrapped = textwrap.wrap(
         text, width=96 - len(indent) - 2, initial_indent=prefix, subsequent_indent="  "
@@ -553,6 +614,14 @@ def _step_lines(case: Case, position: int, step: Step, words: _Words) -> list[st
     intent = _py(f"{words.step(case.number, position)}: {_truncate(step.text, 120)}")
     what = _py(_truncate(step.text, 60))
     lines = _comment(f"{position}. ", step.text)
+    if step.role_target:
+        role, name = step.role_target
+        target = f'Target("role", {_py(role)}, name={_py(name)}, exact=True)'
+        if role == "button":
+            return lines + _call("click", [target, f"intent={intent}"])
+        value_text = _quoted(step.text)
+        assert value_text is not None
+        return lines + _call("fill", [target, _py(value_text), f"intent={intent}"])
     url = _URL.search(step.text)
     key = _KEY.search(step.text)
     if key and "+" not in key.group("key") and not _PRESS.search(step.text):
@@ -783,6 +852,7 @@ def skeleton(
     root: Path | str = ".",
     project_id: str | None = None,
     plan_id: str | None = None,
+    snapshot: Path | None = None,
 ) -> dict[str, Any]:
     """Generate (or refresh) a PlanSpec and a pytest skeleton from a Markdown case file.
 
@@ -797,6 +867,8 @@ def skeleton(
         raise SkeletonError("--plan must end in .json or .md")
     text = read_utf8(source, SkeletonError)
     kind, cases = parse_cases(text)
+    if snapshot is not None:
+        _address_actions(cases, snapshot)
 
     heading = next(
         (match.group("text") for match in map(_HEADING.match, text.splitlines())
@@ -868,16 +940,29 @@ def skeleton(
         if not case.steps
     ]
     for case in covered:
-        case_rows.append(
-            {
-                "number": case.number,
-                "case_id": ids.case(case),
-                "title": case.title,
-                "steps": len(case.steps),
-                "claims": [ids.claim(case, i) for i in range(1, len(case.all_expected) + 1)],
-                "test": str(targets[case.number]),
-            }
-        )
+        row: dict[str, Any] = {
+            "number": case.number,
+            "case_id": ids.case(case),
+            "title": case.title,
+            "steps": len(case.steps),
+            "claims": [ids.claim(case, i) for i in range(1, len(case.all_expected) + 1)],
+            "test": str(targets[case.number]),
+        }
+        if snapshot is not None:
+            row["suggested_actions"] = [
+                {"step": i, "role": step.role_target[0], "name": step.role_target[1]}
+                for i, step in enumerate(case.steps, 1)
+                if step.role_target
+            ]
+            row["assertions_to_review"] = [
+                {
+                    "claim_id": ids.claim(case, i),
+                    "assertion_id": ids.assertion(case, i),
+                    "expected": expected,
+                }
+                for i, expected in enumerate(case.all_expected, 1)
+            ]
+        case_rows.append(row)
 
     try:
         load_plan(plan_file)

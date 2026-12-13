@@ -1,0 +1,661 @@
+{
+  "base": "0dee9532f153dbbd8a7eb211596d903f8a895c5c",
+  "root": "outputs/improve-20261213",
+  "sha256": {
+    "src/testence/discovery.py": "3ae51897a4f694a928372f4575102a1644eed693be971d7da52d92b144d7fe2b",
+    "src/testence/cli.py": "39b8675d1cea9d5fd76a35789b5be533d66db119d6adf14a8b71c20b044b5412",
+    "src/testence/mcp.py": "1535358cd237c2cbe0a3f09a8e4f3ca871f376affbbd93947cbcc96a9df839b7",
+    "src/testence/skeleton.py": "16388e62835f6e34aa9ff9da9ab2c14ef9f2d86a7e9252119da6a865ff25146c",
+    "bench/corpus/items.py": "e266e22893231e12c51b7dea5c06edf0d14d08faef1e9e33154424b6b35b7404",
+    "bench/corpus/run.py": "438e4b16ea503bb7c1e7749e0491fcf5c61e4913eb8a97b5e35ce693ec0311b0",
+    "bench/corpus/spec_collection.py": "8b9e7cdce12ba4b441bf05f485189d84cf6d3ba57f3d7a52ea47a5c070d1133d"
+  },
+  "score_probe": {
+    "skipped": false,
+    "broken": false,
+    "aborted": false,
+    "not_run": false
+  },
+  "corpus": {
+    ".": {
+      "launches": 510,
+      "digests": [
+        "sha256:8b9e7cdce12ba4b441bf05f485189d84cf6d3ba57f3d7a52ea47a5c070d1133d",
+        "sha256:c5b9b780024b6ab0693f71cd3bba70b717e9e87df6fbcabad728af79d6bef6d6"
+      ],
+      "summary": {
+        "items": 51,
+        "unstable": [],
+        "incomplete": [],
+        "outcome_accuracy": 1.0,
+        "false_green_rate": 0.0,
+        "false_red_rate": 0.0,
+        "right_reason_rate": 1.0,
+        "heal_recall": 1.0,
+        "detection_by_stratum": {
+          "P": {
+            "caught": 12,
+            "total": 12
+          },
+          "O": {
+            "caught": 15,
+            "total": 15
+          },
+          "-": {
+            "caught": 3,
+            "total": 3
+          }
+        },
+        "collateral": {
+          "D-40-first-interaction-swallowed": [
+            "filter",
+            "search",
+            "substring"
+          ],
+          "D-15-placeholders-persist": [
+            "counter",
+            "create",
+            "filter",
+            "full-page",
+            "paging",
+            "substring"
+          ],
+          "D-43-counter-disagrees": [
+            "deep-link",
+            "search",
+            "substring"
+          ],
+          "D-43-short-page": [
+            "content",
+            "counter",
+            "substring"
+          ]
+        },
+        "misses": [],
+        "wrong_reason": []
+      },
+      "inferred_exit_codes": 51,
+      "last": "C-13-commit-on-enter-only-3",
+      "additional_failed": 45
+    },
+    "reuse": {
+      "launches": 51,
+      "digests": [
+        "sha256:8b9e7cdce12ba4b441bf05f485189d84cf6d3ba57f3d7a52ea47a5c070d1133d"
+      ],
+      "summary": {
+        "items": 51,
+        "unstable": [],
+        "incomplete": [],
+        "outcome_accuracy": 1.0,
+        "false_green_rate": 0.0,
+        "false_red_rate": 0.0,
+        "right_reason_rate": 1.0,
+        "heal_recall": 1.0,
+        "detection_by_stratum": {
+          "P": {
+            "caught": 12,
+            "total": 12
+          },
+          "O": {
+            "caught": 15,
+            "total": 15
+          },
+          "-": {
+            "caught": 3,
+            "total": 3
+          }
+        },
+        "collateral": {
+          "D-40-first-interaction-swallowed": [
+            "filter",
+            "search",
+            "substring"
+          ],
+          "D-15-placeholders-persist": [
+            "counter",
+            "create",
+            "filter",
+            "full-page",
+            "paging",
+            "substring"
+          ],
+          "D-43-counter-disagrees": [
+            "deep-link",
+            "search",
+            "substring"
+          ],
+          "D-43-short-page": [
+            "content",
+            "counter",
+            "substring"
+          ]
+        },
+        "misses": [],
+        "wrong_reason": []
+      },
+      "inferred_exit_codes": 51,
+      "last": "C-13-commit-on-enter-only-3",
+      "additional_failed": 45
+    },
+    "confirm": {
+      "launches": 90,
+      "digests": [
+        "sha256:8b9e7cdce12ba4b441bf05f485189d84cf6d3ba57f3d7a52ea47a5c070d1133d"
+      ],
+      "summary": {
+        "items": 9,
+        "unstable": [],
+        "incomplete": [],
+        "outcome_accuracy": 1.0,
+        "false_green_rate": 0.0,
+        "false_red_rate": 0.0,
+        "right_reason_rate": 1.0,
+        "heal_recall": null,
+        "detection_by_stratum": {
+          "P": {
+            "caught": 3,
+            "total": 3
+          },
+          "O": {
+            "caught": 3,
+            "total": 3
+          }
+        },
+        "collateral": {
+          "D-40-first-interaction-swallowed": [
+            "filter",
+            "search",
+            "substring"
+          ]
+        },
+        "misses": [],
+        "wrong_reason": []
+      },
+      "inferred_exit_codes": 9,
+      "last": "D-13-view-does-not-catch-up-3",
+      "additional_failed": 9
+    }
+  },
+  "same_signatures": true,
+  "accepted": true,
+  "stress": [
+    {
+      "item": "D-40-first-interaction-swallowed",
+      "run_id": "stress-d-40",
+      "n": 100,
+      "pytest_exit": 1,
+      "unexpected": [],
+      "seconds": 1107.29,
+      "valid": true,
+      "rows_get_histogram": {
+        "1": 100
+      },
+      "one_commit_or_page": 100,
+      "actions": {
+        "open the collection": 100,
+        "ask the API what the second page holds": 100,
+        "go to the second page": 100,
+        "a row belonging to the second page is on screen": 100
+      }
+    },
+    {
+      "item": "D-44-prefix-not-substring",
+      "run_id": "stress-d-44",
+      "n": 100,
+      "pytest_exit": 1,
+      "unexpected": [],
+      "seconds": 1102.45,
+      "valid": true,
+      "rows_get_histogram": {
+        "3": 100
+      },
+      "one_commit_or_page": 100,
+      "actions": {
+        "open the collection": 100,
+        "search for 'mber'": 100,
+        "commit the search": 100,
+        "the collection narrows to the mid-word matches": 100
+      }
+    },
+    {
+      "item": "C-08-reorder",
+      "run_id": "stress-c-08-reorder",
+      "n": 100,
+      "pytest_exit": 0,
+      "unexpected": [],
+      "seconds": 105.04,
+      "valid": true,
+      "rows_get_histogram": {
+        "2": 97,
+        "3": 3
+      },
+      "one_commit_or_page": 100,
+      "actions": {
+        "open the collection": 100,
+        "search for 'mber'": 100,
+        "commit the search": 100,
+        "the collection narrows to the mid-word matches": 100,
+        "the four mid-word names and total are visible together": 100
+      }
+    },
+    {
+      "item": "C-08-restyle",
+      "run_id": "stress-c-08-restyle",
+      "n": 100,
+      "pytest_exit": 0,
+      "unexpected": [],
+      "seconds": 97.05,
+      "valid": true,
+      "rows_get_histogram": {
+        "2": 100
+      },
+      "one_commit_or_page": 100,
+      "actions": {
+        "open the collection": 100,
+        "search for 'mber'": 100,
+        "commit the search": 100,
+        "the collection narrows to the mid-word matches": 100,
+        "the four mid-word names and total are visible together": 100
+      }
+    },
+    {
+      "item": "C-08-wrap",
+      "run_id": "stress-c-08-wrap",
+      "n": 100,
+      "pytest_exit": 0,
+      "unexpected": [],
+      "seconds": 90.63,
+      "valid": true,
+      "rows_get_histogram": {
+        "2": 100
+      },
+      "one_commit_or_page": 100,
+      "actions": {
+        "open the collection": 100,
+        "search for 'mber'": 100,
+        "commit the search": 100,
+        "the collection narrows to the mid-word matches": 100,
+        "the four mid-word names and total are visible together": 100
+      }
+    },
+    {
+      "item": "C-10-slow-responses",
+      "run_id": "stress-c-10",
+      "n": 100,
+      "pytest_exit": 0,
+      "unexpected": [],
+      "seconds": 197.05,
+      "valid": true,
+      "rows_get_histogram": {
+        "3": 100
+      },
+      "one_commit_or_page": 100,
+      "actions": {
+        "open the collection": 100,
+        "search for 'mber'": 100,
+        "commit the search": 100,
+        "the collection narrows to the mid-word matches": 100,
+        "the four mid-word names and total are visible together": 100
+      }
+    },
+    {
+      "item": "C-13-commit-on-enter-only",
+      "run_id": "stress-c-13",
+      "n": 100,
+      "pytest_exit": 0,
+      "unexpected": [],
+      "seconds": 91.67,
+      "valid": true,
+      "rows_get_histogram": {
+        "2": 100
+      },
+      "one_commit_or_page": 100,
+      "actions": {
+        "open the collection": 100,
+        "search for 'mber'": 100,
+        "commit the search": 100,
+        "the collection narrows to the mid-word matches": 100,
+        "the four mid-word names and total are visible together": 100
+      }
+    }
+  ],
+  "isolation": [
+    {
+      "fresh": {
+        "run_id": "r-20261213-001801-c810f3",
+        "elapsed_ms": 150771.1,
+        "collection_ms": 2153.4,
+        "exit_code": 0,
+        "execution": {
+          "passed": 51
+        },
+        "browser_launches": 51,
+        "browser_closes": 51,
+        "expected_browsers": 51,
+        "verified": true
+      },
+      "reuse": {
+        "run_id": "r-20261213-002032-0a2183",
+        "elapsed_ms": 35012.5,
+        "collection_ms": 2062.7,
+        "exit_code": 0,
+        "execution": {
+          "passed": 51
+        },
+        "browser_launches": 1,
+        "browser_closes": 1,
+        "expected_browsers": 1,
+        "verified": true
+      }
+    },
+    {
+      "fresh": {
+        "run_id": "r-20261213-002108-f3b033",
+        "elapsed_ms": 175810.3,
+        "collection_ms": 1895.8,
+        "exit_code": 0,
+        "execution": {
+          "passed": 51
+        },
+        "browser_launches": 51,
+        "browser_closes": 51,
+        "expected_browsers": 51,
+        "verified": true
+      },
+      "reuse": {
+        "run_id": "r-20261213-002404-09eaf4",
+        "elapsed_ms": 52087.8,
+        "collection_ms": 2572.1,
+        "exit_code": 0,
+        "execution": {
+          "passed": 51
+        },
+        "browser_launches": 1,
+        "browser_closes": 1,
+        "expected_browsers": 1,
+        "verified": true
+      }
+    }
+  ],
+  "pairs": {
+    "p50_ms": {
+      "fresh": 26707.800000000003,
+      "reuse": 11119.0
+    },
+    "saved_pct": 58.4,
+    "faster": 10,
+    "valid": 20,
+    "pairs": [
+      {
+        "fresh": 40796.6,
+        "reuse": 19479.8
+      },
+      {
+        "reuse": 17095.9,
+        "fresh": 36358.9
+      },
+      {
+        "fresh": 34134.6,
+        "reuse": 13598.5
+      },
+      {
+        "reuse": 11741.0,
+        "fresh": 31257.7
+      },
+      {
+        "fresh": 28433.2,
+        "reuse": 10497.0
+      },
+      {
+        "reuse": 12884.2,
+        "fresh": 24260.7
+      },
+      {
+        "fresh": 24266.2,
+        "reuse": 8077.6
+      },
+      {
+        "reuse": 9082.5,
+        "fresh": 24982.4
+      },
+      {
+        "fresh": 24975.0,
+        "reuse": 10238.2
+      },
+      {
+        "reuse": 10468.1,
+        "fresh": 23941.5
+      }
+    ]
+  },
+  "forms": [
+    [
+      {
+        "run_id": "form-vue-healthy",
+        "seconds": 7.69,
+        "assurance": {
+          "verified": 1
+        }
+      },
+      {
+        "run_id": "form-vue-defect",
+        "seconds": 15.82,
+        "assurance": {
+          "violated": 1
+        }
+      },
+      {
+        "run_id": "form-vue-restored",
+        "seconds": 5.28,
+        "assurance": {
+          "verified": 1
+        }
+      }
+    ],
+    [
+      {
+        "run_id": "form-angular-healthy",
+        "seconds": 6.78,
+        "assurance": {
+          "verified": 1
+        }
+      },
+      {
+        "run_id": "form-angular-defect",
+        "seconds": 16.63,
+        "assurance": {
+          "violated": 1
+        }
+      },
+      {
+        "run_id": "form-angular-restored",
+        "seconds": 7.19,
+        "assurance": {
+          "verified": 1
+        }
+      }
+    ]
+  ],
+  "matrix": [
+    {
+      "run_id": "matrix-healthy-1",
+      "ms": 13627.5,
+      "ok": true,
+      "rc": 0,
+      "failures": [],
+      "assurance": {
+        "verified": 4
+      },
+      "integrity_errors": []
+    },
+    {
+      "run_id": "matrix-defect-1",
+      "ms": 53572.3,
+      "ok": true,
+      "rc": 1,
+      "failures": [
+        "angular",
+        "mode",
+        "owner",
+        "vue"
+      ],
+      "assurance": {
+        "violated": 4
+      },
+      "integrity_errors": []
+    },
+    {
+      "run_id": "matrix-restored-1",
+      "ms": 13622.8,
+      "ok": true,
+      "rc": 0,
+      "failures": [],
+      "assurance": {
+        "verified": 4
+      },
+      "integrity_errors": []
+    },
+    {
+      "run_id": "matrix-healthy-2",
+      "ms": 11145.3,
+      "ok": true,
+      "rc": 0,
+      "failures": [],
+      "assurance": {
+        "verified": 4
+      },
+      "integrity_errors": []
+    },
+    {
+      "run_id": "matrix-defect-2",
+      "ms": 53422.5,
+      "ok": true,
+      "rc": 1,
+      "failures": [
+        "angular",
+        "mode",
+        "owner",
+        "vue"
+      ],
+      "assurance": {
+        "violated": 4
+      },
+      "integrity_errors": []
+    },
+    {
+      "run_id": "matrix-restored-2",
+      "ms": 10917.3,
+      "ok": true,
+      "rc": 0,
+      "failures": [],
+      "assurance": {
+        "verified": 4
+      },
+      "integrity_errors": []
+    },
+    {
+      "run_id": "matrix-healthy-3",
+      "ms": 10359.7,
+      "ok": true,
+      "rc": 0,
+      "failures": [],
+      "assurance": {
+        "verified": 4
+      },
+      "integrity_errors": []
+    },
+    {
+      "run_id": "matrix-defect-3",
+      "ms": 49769.6,
+      "ok": true,
+      "rc": 1,
+      "failures": [
+        "angular",
+        "mode",
+        "owner",
+        "vue"
+      ],
+      "assurance": {
+        "violated": 4
+      },
+      "integrity_errors": []
+    },
+    {
+      "run_id": "matrix-restored-3",
+      "ms": 10505.6,
+      "ok": true,
+      "rc": 0,
+      "failures": [],
+      "assurance": {
+        "verified": 4
+      },
+      "integrity_errors": []
+    }
+  ],
+  "snapshot": {
+    "loaded": {
+      "n": 20,
+      "same": 20,
+      "faster": 16,
+      "p50": {
+        "full": {
+          "ms": 786.925,
+          "bytes": 15394.5,
+          "counts": 60.0
+        },
+        "compact": {
+          "ms": 486.65999999999997,
+          "bytes": 5864.5,
+          "counts": 0.0
+        }
+      }
+    },
+    "idle": {
+      "n": 20,
+      "same": 20,
+      "faster": 18,
+      "p50": {
+        "full": {
+          "ms": 674.0450000000001,
+          "bytes": 15399.0,
+          "counts": 60.0
+        },
+        "compact": {
+          "ms": 482.91499999999996,
+          "bytes": 5864.5,
+          "counts": 0.0
+        }
+      }
+    },
+    "extended": {
+      "n": 100,
+      "same": 100,
+      "faster": 95,
+      "p50": {
+        "full": {
+          "ms": 693.2,
+          "settle_ms": 443.505,
+          "bytes": 15394.5,
+          "counts": 60.0
+        },
+        "compact": {
+          "ms": 475.245,
+          "settle_ms": 441.86,
+          "bytes": 5864.5,
+          "counts": 0.0
+        }
+      },
+      "p95": {
+        "full": {
+          "ms": 1191.6,
+          "settle_ms": 946.51
+        },
+        "compact": {
+          "ms": 628.02,
+          "settle_ms": 582.33
+        }
+      }
+    }
+  }
+}

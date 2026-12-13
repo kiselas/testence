@@ -36,6 +36,16 @@ static page to pin heal behaviour; this one is the benchmark.
 | `heal_recall` | drift items that carried a proposal |
 | `detection_by_stratum` | catches split by deceptiveness (N/P/O/A) |
 
+For each expected test, grading requires one test.end, successful setup and
+teardown, and a passing or failing call consistent with test.end. The pytest
+exit code and single run.end must agree. A skipped, broken, aborted, missing or
+duplicated test makes the result incomplete. A seeded failure must match the
+step intent and error prefix pinned in `run.FAILURE_SIGNALS` during the call.
+The terminal call error must corroborate the failed step.
+The stratum counts only these hits. Changing the failed claim set between
+repeats is unstable even if both runs are red. This suite grades execution
+signals and does not provide PlanSpec assurance.
+
 `right_reason_rate` is what separates this from the older corpus. Going red is not
 enough: a run that fails some other claim has not caught the defect, it has had an
 accident that coincided with one. Collateral failures are *reported and not

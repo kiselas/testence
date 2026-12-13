@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -23,14 +24,26 @@ def python_target(target: dict[str, Any]) -> str:
 
 
 def snapshot(
-    engine: Engine, settings: Settings, *, limit: int = 60, rows: bool = False
+    engine: Engine,
+    settings: Settings,
+    *,
+    limit: int = 60,
+    rows: bool = False,
+    components_only: bool = False,
+    settle: bool = True,
 ) -> dict[str, Any]:
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError("limit must be an integer from 1 to 200")
-    engine.settle(1_500)
+    if type(settle) is not bool:
+        raise ValueError("settle must be a boolean")
+    if settle:
+        engine.settle(1_500)
     elements: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
-    for candidate in engine.candidate_elements():
+    # The kit recognizer is a separate, bounded DOM read. Do not spend one
+    # browser round trip per ordinary Target in a component-only request.
+    candidates = () if components_only else engine.candidate_elements()
+    for candidate in candidates:
         target = candidate["target"]
         key = (target["kind"], target["value"], target.get("name") or "")
         if key in seen:
@@ -47,7 +60,7 @@ def snapshot(
         "elements": elements,
     }
     result["components"] = _components(engine)
-    if rows:
+    if rows and not components_only:
         result["rows"] = engine.eval_js(
             """() => Array.from(document.querySelectorAll('[data-key]'))
                 .filter(el => el.getClientRects().length > 0).slice(0, 200)
@@ -64,6 +77,22 @@ def snapshot(
         # Build snippets only from already redacted fields.
         element["python"] = python_target(element["target"])
     recognize.describe(cleaned["components"])
+    if components_only:
+        cleaned["components_only"] = True
+        # A count in a bounded list is not proof of uniqueness on the page.
+        # Count after redaction, including collisions it introduces.
+        counts = Counter(item["python"] for item in cleaned["components"])
+        for item in cleaned["components"]:
+            review = []
+            if counts[item["python"]] > 1:
+                item["hint_occurrences"] = counts[item["python"]]
+                review.append("duplicate hint: scope explicitly")
+            if item.get("input_id") and not item["name"]:
+                review.append("ID only: check stability and nearby label")
+            if "nth=" in item["python"]:
+                review.append("positional: check scope")
+            if review:
+                item["review"] = review
     return cleaned
 
 
@@ -107,7 +136,13 @@ def _check_explore_url(url: str) -> None:
 
 
 def explore(
-    project: Path, url: str, *, profile: str = "", headed: bool = False, limit: int = 60
+    project: Path,
+    url: str,
+    *,
+    profile: str = "",
+    headed: bool = False,
+    limit: int = 60,
+    components_only: bool = False,
 ) -> dict[str, Any]:
     """One configured, read-only navigation and map. This is discovery, not test proof."""
     from testence.auth import from_settings
@@ -128,7 +163,7 @@ def explore(
         if str(settings.auth or "none").strip().lower() != "none":
             from_settings(settings).authenticate(engine)
         engine.goto(url)
-        return snapshot(engine, settings, limit=limit, rows=True)
+        return snapshot(engine, settings, limit=limit, rows=True, components_only=components_only)
     except Exception as exc:
         raise ValueError(
             sanitize_text(

@@ -39,12 +39,56 @@ documentation if it differs from your version. `--headed` shows the exploration 
 | `testence_status` | the active package, settings and declared parallel policy, to locate the installation |
 | `testence_debug` | replays exactly one pytest node in a fresh, guarded process and returns failure ARIA, triage and phase timings ([authoring loop](authoring-loop.md)) |
 | `testence_doctor` | checks the runtime; `target: true` also reaches `base_url`, checks credentials and tries the login |
-| `testence_snapshot` | opens a page (`url`, a path on `base_url` or absolute) and lists its interactive elements; each has the `Target` that addresses it, the Python that spells it and how many elements it matches: `unique: true` is usable as is; `components` lists the kit components it recognizes, each with its kit line, such as `koobiq.select(ex, "Mode")` ([kits](kits.md)) |
+| `testence_snapshot` | Opens `url` (absolute or relative to `base_url`) or keeps the page. Returns ARIA, Targets, Python, match counts and [kit hints](kits.md). Pass `{"components_only":true}` for ARIA and kit hints without Target enumeration. This mode does not verify uniqueness. |
 | `testence_click` | clicks a `Target` in the exploration browser, to see what happens before writing the step |
+| `testence_wait` | waits for the requested state of `target` and reports `elapsed_ms` |
+| `testence_wait_view` | waits for every entry in `checks` to hold in the same DOM sample |
+| `testence_ws_mark` | creates a mark in the open browser session before the action |
+| `testence_wait_ws` | waits for an incoming text frame after `mark` by `path` and `fields`, `event` or `payload_contains` |
 | `testence_fill` | fills a field; the value is not echoed back |
 | `testence_run` | runs pytest through `testence run` and returns the exit code, the run directory and its summary |
-| `testence_inspect` | the outcome of a run: execution and assurance counts, integrity errors, evidence packs, flaky tests |
+| `testence_inspect` | run outcome, execution, assurance, integrity errors, evidence packs, flaky tests and a latency profile |
 | `testence_oracle_suggest` | the API checks a finished run implies ([testing a feature](testing-a-feature.md)) |
+
+## Wait for an effect without a fixed delay
+
+`testence_snapshot` and `testence_click` default to `settle=true`. A polling page can
+spend up to 1500 ms per call waiting for network idle. Pass `settle=false` when
+a specific condition signals readiness. The first snapshot may show a loading
+state. Wait for the element and read the page again. Perform the action once.
+
+For Socket.IO, open the page with `testence_snapshot`, wait for the application's
+subscription to be ready and call these tools in order. Substitute the returned
+mark and the ID from the test seed.
+
+```text
+testence_ws_mark  {}
+testence_click    {"target":{"kind":"role","value":"button","name":"Save","exact":true},"settle":false}
+testence_wait_ws  {"mark":"<mark>","path":"/socket.io/","event":"saved","namespace":"/orders","fields":{"id":17}}
+testence_wait     {"target":{"kind":"testid","value":"status"},"state":"text","text":"Saved"}
+```
+
+For a raw JSON object omit `event` and `namespace` and supply `fields`. In Socket.IO,
+`fields` applies to the first argument and `namespace` defaults to `/`. An exact
+`path` excludes the query. All supplied conditions must match. The last 64 marks
+remain valid until the session closes. The tool returns `received` and `elapsed_ms`
+without frame contents. A timeout sets `isError=true`. Both waits default to 3000 ms
+and accept integer `timeout_ms` from 1 to 30000. Inspect the outcome on failure
+and never replay the mutation automatically.
+
+After one action on a reactive page, call `testence_wait_view` with these arguments.
+
+```json
+{"checks":[{"testid":"total","text":"2"},{"css":"tbody tr.skeleton","count":0},{"css":"tbody td:first-child","texts":["Alpha","Beta"]}],"timeout_ms":3000}
+```
+
+[Conditions and limitations](reference.md) apply to both MCP and pytest.
+
+## Run and diagnose
+
+After `testence_run` read `summary.profile`. After `testence_inspect` read `profile`.
+Start with `slow_steps` and `operations`. Check `wait_sites` against the test source
+before replacing a pause. See the [reference](reference.md) for field semantics.
 
 A session that fits in a few calls: snapshot the page, click and fill to learn what the
 flow does, write an ordinary pytest file with `ex`, run it, inspect it, then ask for the

@@ -251,7 +251,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_timing.add_argument("run_dir", type=Path, help="run directory, for example runs/r-123")
     p_timing.add_argument("other", nargs="?", type=Path, help="a second run to compare with")
-    p_timing.add_argument("--top", type=int, default=15, help="tests to list (default 15)")
+    p_timing.add_argument(
+        "--top", type=int, default=15, help="tests and profile entries per section (default 15)"
+    )
     p_timing.add_argument("--json", dest="json_output", action="store_true")
 
     p_report = sub.add_parser("report", help="render a self-contained HTML report")
@@ -340,6 +342,11 @@ def main(argv: list[str] | None = None) -> int:
         "--root", type=Path, default=Path("."), help="pytest root the plan= path is relative to"
     )
     p_plan_skeleton.add_argument("--project-id", default=None)
+    p_plan_skeleton.add_argument(
+        "--snapshot",
+        type=Path,
+        help="full explore JSON for exact, unique named button/textbox actions",
+    )
     p_plan_skeleton.add_argument("--id", dest="plan_id", default=None, help="plan id")
     p_plan_skeleton.add_argument("--json", dest="json_output", action="store_true")
     p_plan_prepare = plan_sub.add_parser(
@@ -548,6 +555,11 @@ def main(argv: list[str] | None = None) -> int:
     p_explore.add_argument("--profile", default="")
     p_explore.add_argument("--headed", action="store_true")
     p_explore.add_argument("--limit", type=int, default=60)
+    p_explore.add_argument(
+        "--components-only",
+        action="store_true",
+        help="return ARIA and kit hints without enumerating ordinary Targets or rows",
+    )
     p_explore.add_argument("--json", dest="json_output", action="store_true")
 
     p_debug = sub.add_parser(
@@ -736,9 +748,11 @@ def main(argv: list[str] | None = None) -> int:
         from . import timing
 
         try:
-            document = timing.load(args.run_dir)
+            document = timing.load(args.run_dir, profile_limit=max(1, args.top))
             if args.other is not None:
-                document = timing.compare(document, timing.load(args.other))
+                document = timing.compare(
+                    document, timing.load(args.other, profile_limit=max(1, args.top))
+                )
         except (OSError, ValueError) as exc:
             print(f"timing failed: {exc}", file=sys.stderr)
             return 2
@@ -889,7 +903,12 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             result = explore(
-                args.project, args.url, profile=args.profile, headed=args.headed, limit=args.limit
+                args.project,
+                args.url,
+                profile=args.profile,
+                headed=args.headed,
+                limit=args.limit,
+                components_only=args.components_only,
             )
         except (ValueError, OSError) as exc:
             print(f"explore failed: {exc}", file=sys.stderr)
@@ -1276,6 +1295,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.tests,
                     module=args.module,
                     root=args.root,
+                    snapshot=args.snapshot,
                     project_id=args.project_id,
                     plan_id=args.plan_id,
                 )
@@ -1291,6 +1311,11 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 for entry in result["files"]:
                     print(f"  {entry['status']:9} {entry['path']}")
+                if args.snapshot:
+                    count = sum(len(case["suggested_actions"]) for case in result["cases"])
+                    print(
+                        f"  {count} action target suggestion(s). Review generated files and all assertion TODOs."
+                    )
                 for question in result["open_questions"]:
                     print(f"  open question, case {question['case']}: {question['question']}")
                 for warning in result["warnings"]:

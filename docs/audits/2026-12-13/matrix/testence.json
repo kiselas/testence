@@ -1,0 +1,33 @@
+{
+  "project_id": "ui-audit",
+  "auth": "none",
+  "readiness": {
+    "schema": "testence/readiness/1",
+    "checks": [
+      {
+        "id": "stand",
+        "type": "file",
+        "path": "dist/stand/index.html"
+      },
+      {
+        "id": "form",
+        "type": "file",
+        "path": "dist/index.html"
+      }
+    ],
+    "scenarios": {
+      "mode": [
+        "stand"
+      ],
+      "owner": [
+        "stand"
+      ],
+      "vue": [
+        "form"
+      ],
+      "angular": [
+        "form"
+      ]
+    }
+  }
+}

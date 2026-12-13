@@ -26,7 +26,7 @@ import socket
 import subprocess
 import sys
 import time
-from collections import Counter
+from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -40,9 +40,33 @@ sys.path.insert(0, str(HERE))
 from items import CLAIMS, ITEMS, Item  # noqa: E402
 
 from testence.metrics import load_run  # noqa: E402
-from testence.status import execution_passed, normalize_execution_status  # noqa: E402
+from testence.status import normalize_execution_status  # noqa: E402
 
 CLAIM_OF_TEST = {test: claim for claim, test in CLAIMS.items()}
+
+# A failed test can break while acting or while checking, e.g. U-01 and D-13
+# share a test. Pin the intended step and exception independently of the test.
+FAILURE_SIGNALS = {
+    "D-40": (
+        "a row belonging to the second page is on screen",
+        "AssertionError: target did not become visible",
+    ),
+    "D-13": ("the collection the user is looking at grew by one", "AssertionError: expected text"),
+    "D-15": (
+        "the first data cell replaces the placeholder",
+        "TimeoutError: Locator.wait_for: Timeout",
+    ),
+    "D-17": (
+        "deleted rows are absent from every page",
+        "AssertionError: deleted rows are still listed",
+    ),
+    "D-34": ("the filter is applied on arrival", "AssertionError: expected text"),
+    "D-43-counter": ("compare the heading with the API count", "AssertionError: the heading says"),
+    "D-43-short-page": ("the first API page is full", "AssertionError: page 1 of"),
+    "D-44": ("the collection narrows to the mid-word matches", "AssertionError: expected text"),
+    "D-45": ("only draft rows are rendered", "AssertionError: filtered to draft"),
+    "U-01-renamed-control": ("create it", "TimeoutError: Locator.click: Timeout"),
+}
 
 
 def _listening(port: int) -> bool:
@@ -120,57 +144,100 @@ def run_item(item: Item, port: int, runs_root: Path, attempt: int, session: str)
         text=True,
         timeout=900,
     )
+    events = list(load_run(run_dir)) if run_dir.exists() else []
+    result = grade_events(item, events, process.returncode)
+    return {
+        **result,
+        "run": run_id,
+        "heal_proposals": [
+            claim
+            for claim in item.expect_claims
+            if (run_dir / f"spec_collection.py__{CLAIMS[claim]}" / "pack" / "heal.json").is_file()
+        ],
+        "stdout_tail": process.stdout[-400:] if process.returncode not in (0, 1) else "",
+    }
+
+
+def grade_events(item: Item, events: list[dict], exit_code: int) -> dict:
+    """Only a completed call can contribute a failure. Keep the reason separate."""
     outcomes: dict[str, str] = {}
+    phases: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    call_errors: dict[str, str] = {}
+    starts: dict[tuple[str, str], str] = {}
+    signals: dict[str, tuple[str, str]] = {}
     run_ends: list[dict] = []
-    if run_dir.exists():
-        for event in load_run(run_dir):
-            if event["kind"] == "test.end":
-                nodeid = str(event.get("nodeid") or event["test"])
-                test_name = nodeid.rsplit("::", 1)[-1].split("[", 1)[0]
-                outcomes[test_name] = normalize_execution_status(event.get("status"))
-            elif event["kind"] == "run.end":
-                run_ends.append(event)
-    failed = sorted(
-        CLAIM_OF_TEST.get(test, test)
-        for test, status in outcomes.items()
-        if not execution_passed(status)
-    )
-    heals = (
-        sorted(path.parent.parent.name for path in run_dir.glob("*/pack/heal.json"))
-        if run_dir.exists()
-        else []
-    )
-    expected_tests = set(CLAIM_OF_TEST)
-    observed_tests = set(outcomes)
     incomplete_reasons: list[str] = []
-    if process.returncode not in (0, 1):
-        incomplete_reasons.append(f"pytest exit code {process.returncode}")
-    if observed_tests != expected_tests:
-        missing = sorted(expected_tests - observed_tests)
-        extra = sorted(observed_tests - expected_tests)
-        if missing:
-            incomplete_reasons.append("missing tests: " + ", ".join(missing))
-        if extra:
-            incomplete_reasons.append("unexpected tests: " + ", ".join(extra))
+    expected_tests = {f"spec_collection.py::{name}" for name in CLAIM_OF_TEST}
+    for event in events:
+        kind = event["kind"]
+        node = str(event.get("nodeid") or event.get("test") or "")
+        status = normalize_execution_status(event.get("status"))
+        key = (node, str(event.get("step") or ""))
+        if run_ends and kind in {"test.phase", "test.end", "step.start", "step.end"}:
+            incomplete_reasons.append(f"{kind} after run.end: {node}")
+        if kind == "test.phase":
+            if node in outcomes:
+                incomplete_reasons.append(f"phase after test.end: {node}")
+            phases[node].append((event.get("phase"), status))
+            if event.get("phase") == "call":
+                call_errors[node] = str(event.get("error") or "")
+        elif kind == "test.end":
+            if node in outcomes:
+                incomplete_reasons.append(f"duplicate test.end: {node}")
+            outcomes[node] = status
+        elif kind == "run.end":
+            run_ends.append(event)
+        elif kind == "step.start" and phases.get(node) == [("setup", "passed")]:
+            starts[key] = event.get("intent", "")
+        elif kind == "step.end":
+            intent = starts.pop(key, None)
+            if status == "failed" and key[1] and phases.get(node) == [("setup", "passed")]:
+                for defect in item.defects:
+                    if defect not in FAILURE_SIGNALS:
+                        continue
+                    wanted, prefix = FAILURE_SIGNALS[defect]
+                    if intent == wanted and str(event.get("error")).startswith(prefix):
+                        signals[node] = (wanted, prefix)
+
+    failed = []
+    matched = []
+    for node, status in outcomes.items():
+        if status not in {"passed", "failed"} or phases[node] != [
+            ("setup", "passed"),
+            ("call", status),
+            ("teardown", "passed"),
+        ]:
+            incomplete_reasons.append(f"invalid phases or status: {node} {status} {phases[node]}")
+        elif status == "failed" and node in expected_tests:
+            claim = CLAIM_OF_TEST[node.split("::")[-1]]
+            failed.append(claim)
+            if node in signals:
+                # A caught StepFailed followed by a different failing operation
+                # must not turn an unrelated exception into a detection.
+                intent, prefix = signals[node]
+                error = call_errors[node]
+                if f"StepFailed: step failed: {intent}" in error and f"({prefix}" in error:
+                    matched.append(claim)
+    observed_tests = set(outcomes)
+    if exit_code != int(bool(failed)):
+        incomplete_reasons.append(f"pytest exit code {exit_code} disagrees with completed failures")
+    missing = sorted(expected_tests - observed_tests)
+    extra = sorted((observed_tests | set(phases)) - expected_tests)
+    if missing:
+        incomplete_reasons.append("missing tests: " + ", ".join(missing))
+    if extra:
+        incomplete_reasons.append("unexpected tests: " + ", ".join(extra))
     if len(run_ends) != 1:
         incomplete_reasons.append(f"expected one logical run.end, got {len(run_ends)}")
-    elif run_ends[0].get("run_status") in {
-        "incomplete",
-        "interrupted",
-        "internal_error",
-        "usage_error",
-        "unknown",
-    }:
+    elif run_ends[0].get("run_status") != ("failed" if failed else "passed"):
         incomplete_reasons.append(f"run status {run_ends[0].get('run_status')}")
     return {
-        "run": run_id,
-        "exit_code": process.returncode,
+        "exit_code": exit_code,
         "claims_seen": len(outcomes),
         "complete": not incomplete_reasons,
         "incomplete_reasons": incomplete_reasons,
-        "failed_claims": failed,
-        "heal_proposals": heals,
-        "stdout_tail": process.stdout[-400:] if process.returncode not in (0, 1) else "",
+        "failed_claims": sorted(failed),
+        "matched_claims": sorted(matched),
     }
 
 
@@ -189,11 +256,13 @@ def evaluate(item: Item, result: dict) -> dict:
     if item.expect_failure:
         # Red is not enough: the run has to break the claim the defect actually
         # falsifies. A failure elsewhere is an accident that coincided with one.
-        checks["right_reason"] = expected.issubset(failed)
+        matched = set(result.get("matched_claims", [])) & failed
+        checks["matched_claims"] = sorted(matched)
+        checks["right_reason"] = complete and bool(expected) and expected.issubset(matched)
         checks["missing_claims"] = sorted(expected - failed)
         checks["collateral_claims"] = sorted(failed - expected)
     if item.expect_heal:
-        checks["heal_proposed"] = bool(result["heal_proposals"])
+        checks["heal_proposed"] = complete and expected.issubset(result["heal_proposals"])
     if not complete:
         checks["incomplete_reasons"] = list(result.get("incomplete_reasons") or ())
     return checks
@@ -216,10 +285,15 @@ def summarize(records: list[dict]) -> dict:
     for record in seeded:
         bucket = by_stratum.setdefault(record["stratum"] or "-", {"caught": 0, "total": 0})
         bucket["total"] += 1
-        bucket["caught"] += 1 if record["observed"] == "red" else 0
+        bucket["caught"] += int(record["observed"] == "red" and record["right_reason"])
 
+    signatures = defaultdict(set)
+    for record in records:
+        signatures[record["item"]].add((record["observed"], tuple(record["failed_claims"])))
     return {
         "items": len(records),
+        "unstable": sorted(item for item, seen in signatures.items() if len(seen) > 1),
+        "incomplete": [r["item"] for r in records if not r["complete"]],
         "outcome_accuracy": ratio([r for r in records if r["outcome_ok"]], records),
         "false_green_rate": ratio(false_green, seeded),
         "false_red_rate": ratio(false_red, controls),
@@ -276,9 +350,10 @@ def main() -> int:
                         "note": item.note,
                         **checks,
                         "run_dir": result["run"],
+                        "exit_code": result.get("exit_code"),
                     }
                 )
-                mark = "ok  " if checks["outcome_ok"] else "MISS"
+                mark = "ok  " if _accepted(checks) else "MISS"
                 detail = f"{checks['observed']} (expected {checks['expected']})"
                 if checks.get("failed_claims"):
                     detail += f"  failed: {', '.join(checks['failed_claims'])}"
@@ -298,23 +373,19 @@ def main() -> int:
     )
     print("\n" + json.dumps(summary, indent=1, ensure_ascii=False))
 
-    flakes = Counter((r["item"], r["observed"]) for r in records)
-    unstable = sorted(
-        {
-            item
-            for (item, _), _ in flakes.items()
-            if len({obs for (i, obs), _ in flakes.items() if i == item}) > 1
-        }
-    )
+    unstable = summary["unstable"]
     if unstable:
         print(f"\nunstable across repeats: {unstable}")
-    failed = any(
-        not record["outcome_ok"]
-        or record.get("right_reason") is False
-        or record.get("heal_proposed") is False
-        for record in records
-    )
+    failed = any(not _accepted(record) for record in records)
     return 1 if failed or unstable else 0
+
+
+def _accepted(checks: dict) -> bool:
+    return (
+        checks["outcome_ok"]
+        and checks.get("right_reason", True)
+        and checks.get("heal_proposed", True)
+    )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,1867 @@
+{
+  "model": "gpt-6.1-terra",
+  "seed": 20261213,
+  "build": {
+    "assets/_commonjsHelpers-CqkleIqs.js": "4c81dcd54e7e877a79145c4c6fde30ac0e8d857f412b73f48f6970e5d7eab938",
+    "assets/animations-Cyg3zrOA.js": "8f2ce3c9df85030dc8c90a7f0837d9a9ba2032d5d430c3070e6372747174833d",
+    "assets/ArrowDropDown-CBTczxxE.js": "041cbd4f6bbbe84a03d1d51d962dea3e2933a588d39a0a321fa88093ef0c81a7",
+    "assets/assertThisInitialized-B9jnkVVz.js": "441e60062b22fadda37aed971b549090d59dd6511279724671b551ada7177d90",
+    "assets/Autocomplete-DcKVEw10.js": "c5963c6ebd995d7f7ad66d5e67ac9977adb88ef4ce6e515e32c899bc9721caff",
+    "assets/browser-D-u-fknz-CHAfLxFT.js": "6df0a6d2639ba81e43ca9fbd807d783181f55afce23428a6b930d005cc6476d0",
+    "assets/common-BX7AXhJK.js": "84d7f06a06390b0d46237bd144f781efe61fa324f6cf220bc4151b771765bb73",
+    "assets/compiler-BgsLsFuW.js": "0262b8b743a8fd049bb69ccd9bb9afdb05f48c28f70f969698a50a3bd5a4b12f",
+    "assets/core-DUVBjNub.js": "d8f8335fd372004772f07ee1701d5f6e560e80db94aa1a3de871c07eec8972f2",
+    "assets/index-DLZNY28b.js": "9318786e767ad88b02f0fe78ec303c3261104a9a6f7b6dfda84667e931bbf339",
+    "assets/index-DoSdYwGF.js": "7fc72ee80e27217c32ffdf51cb1ffb7acb968430db13f03c07744515e8130481",
+    "assets/indigo-pink-fV6HymwX.css": "62b3b6a272c6807dd80df185c3b2564995e58039ca0862af0d0a1f21da4c42aa",
+    "assets/platform-browser-DFrSQY6Q.js": "87c62614389a0e54d9760630c57a21670791199bed3a7a92feb3c9c8677eaab9",
+    "assets/select-CP7H1KHO.js": "7c7bd5757174acde4cdf34bc031204f106c396bc70d5ed276179bcfd18d6e3a9",
+    "assets/setPrototypeOf-3fHWUq9e.js": "3cce0c242afeaa322f535b8a343e830ee3e45f2ad1e1781ad90fe215fe2a2a86",
+    "assets/table-DQ5fVkI2.js": "8e60a706ab0ea8549be313e75fa8e2e99e148a24f2dfb40aac7227b96d19bbfa",
+    "assets/TextField-CRGZxlnq.js": "274226cdf2258de8816d279fac5190e026da4696afcf28edc5635929a3855b0b",
+    "assets/vue.runtime.esm-bundler-Czvcj_e4.js": "4e55f2c0b2f0922f226548c9aa37d4ec5844461fc324c5ddb8f4788af0bcdf04",
+    "assets/zone-BuD5FkC1.js": "3c21ff21b539ad35189c75acfab684da139322792f4cb489960c10f5d237a6b7",
+    "index.html": "a75dfb192a7673f1b3649cb35a9e2ed993fe205864f8bcd03b28815c45e81a71",
+    "stale/.vite/license.md": "44886c279b2ea18066d1149035682f0ccfc9a1a463f29aefa550022c5eab2a98",
+    "stale/assets/index-DJCikZ7k.css": "3d846665fb8d37a78c5270aee8db0dfd44059cb9eb362c8d9d22d79d0f79580a",
+    "stale/assets/index-YQUeC8AN.js": "1e3552881a5068aa0c87ac9b74661ae0c8a5a23e566556aae74d47387d4fadc2",
+    "stale/index.html": "51c762bb203bae9ae0fb8d00aa34c6cb1c2ba01847b2b6e64264f2ea4a4eda47",
+    "stale/stand.json": "6b18f41b7fce83943ed2edaf0a0ceb627e6d6cbfdfa9ae416b2d7f783d75d825",
+    "stand/.vite/license.md": "44886c279b2ea18066d1149035682f0ccfc9a1a463f29aefa550022c5eab2a98",
+    "stand/assets/index-DJCikZ7k.css": "3d846665fb8d37a78c5270aee8db0dfd44059cb9eb362c8d9d22d79d0f79580a",
+    "stand/assets/index-YQUeC8AN.js": "e3f6f45c89e3638fccd3ab0b5bfdaf7567f777c0dd5d05fd0eee053563dc8272",
+    "stand/index.html": "51c762bb203bae9ae0fb8d00aa34c6cb1c2ba01847b2b6e64264f2ea4a4eda47",
+    "stand/stand.json": "6b18f41b7fce83943ed2edaf0a0ceb627e6d6cbfdfa9ae416b2d7f783d75d825"
+  },
+  "source_base": "0dee9532f153dbbd8a7eb211596d903f8a895c5c",
+  "sha256": {
+    "bench/kit_trials/actions.py": "4944cb1ac7f554dcae854000ec96fa3645f52c79cbc4cff1db7e1928dfe2686b",
+    "bench/kit_trials/author.py": "95c5d90bcd05405bb6c1b0e6d598a583bfbcb93d293ef2094423d8006e90a6fd",
+    "bench/kit_trials/cases.py": "cda7947766984eac14c5e464c996712be7c3989a8269e02cce839eb18bc0756e",
+    "bench/kit_trials/maps.py": "02c445f15d76597c1bc3067c3666e955e9f6f014465c2caf7ce5b9b27bfd2648",
+    "bench/kit_trials/proof.py": "7dbd5e645dce1b1fc99eef794a36ebd66ba263e2eaf81e3a8c4029f6f9769ebb",
+    "bench/kit_trials/report.py": "391067a6867aa75ea3e4e35db3c9c33b8a85178f5dc3abafbbb6e8421fb8802e",
+    "bench/kit_trials/server.py": "cf93551d409c2752d376327e824cab3ee55e3b0a58b24491d6be990494d674a5",
+    "bench/kit_trials/ui/app.jsx": "f4c581520d7317d5aa6e818f402d04cf1cf5f13c5f65a6a3482f8fe8af205fb8",
+    "bench/kit_trials/ui/index.html": "e704128b0677a3dc532be0b3f9aab2b7a2885d1fdb645253de4ab5103e95eeaa",
+    "bench/kit_trials/ui/package-lock.json": "cf991b79246b8c4aaa6c301f4ec6f5383928cea996e0310edfd180c4f444e091",
+    "bench/kit_trials/ui/package.json": "8f827e32b2e6dc0ca6a98296da4119dc9ce9cf4eec31f3b0bc77460c7f337ffd",
+    "src/testence/kits/recognize.py": "60f0783126a10034000d82b3b59aec9453d31328ef527528ed30a6ac52c796a5",
+    "src/testence/kits/_support.py": "1328a9ff888f1c998c22c95ad45142cc6b4a539d95d9c139629c24b790d489b0",
+    "src/testence/kits/mui.py": "e942ae910e078581d8963fa63a57324ab6a526b2485c793d533d8a22d0e49e2a",
+    "src/testence/kits/antd.py": "93422c551c46c1152f3b5171c6558899b0a0b1cf33eb739e11d8d0a5a244934c",
+    "src/testence/kits/vue.py": "99f8bf67a526b414a323e542d23880c5f1228b82d4959a25057bdbc8ce77c4bc",
+    "src/testence/kits/angular_material.py": "c47d7a01ff5a9c689d4ab8a664814c5accc3a5a6b6bf50618401e258d0e6ba73",
+    "bench/sut/koobiq/dist/stand.json": "6b18f41b7fce83943ed2edaf0a0ceb627e6d6cbfdfa9ae416b2d7f783d75d825"
+  },
+  "schedule": [
+    [
+      "angular1",
+      "kits"
+    ],
+    [
+      "angular1",
+      "full"
+    ],
+    [
+      "vue3",
+      "kits"
+    ],
+    [
+      "vue3",
+      "full"
+    ],
+    [
+      "mui2",
+      "full"
+    ],
+    [
+      "mui2",
+      "kits"
+    ],
+    [
+      "mui1",
+      "kits"
+    ],
+    [
+      "mui1",
+      "full"
+    ],
+    [
+      "antd2",
+      "kits"
+    ],
+    [
+      "antd2",
+      "full"
+    ],
+    [
+      "angular4",
+      "full"
+    ],
+    [
+      "angular4",
+      "kits"
+    ],
+    [
+      "kbq3",
+      "kits"
+    ],
+    [
+      "kbq3",
+      "full"
+    ],
+    [
+      "vue6",
+      "full"
+    ],
+    [
+      "vue6",
+      "kits"
+    ],
+    [
+      "vue1",
+      "kits"
+    ],
+    [
+      "vue1",
+      "full"
+    ],
+    [
+      "mui3",
+      "full"
+    ],
+    [
+      "mui3",
+      "kits"
+    ],
+    [
+      "angular3",
+      "full"
+    ],
+    [
+      "angular3",
+      "kits"
+    ],
+    [
+      "angular6",
+      "kits"
+    ],
+    [
+      "angular6",
+      "full"
+    ],
+    [
+      "vue4",
+      "full"
+    ],
+    [
+      "vue4",
+      "kits"
+    ],
+    [
+      "kbq5",
+      "kits"
+    ],
+    [
+      "kbq5",
+      "full"
+    ],
+    [
+      "kbq2",
+      "full"
+    ],
+    [
+      "kbq2",
+      "kits"
+    ],
+    [
+      "antd1",
+      "kits"
+    ],
+    [
+      "antd1",
+      "full"
+    ],
+    [
+      "angular2",
+      "kits"
+    ],
+    [
+      "angular2",
+      "full"
+    ],
+    [
+      "vue5",
+      "full"
+    ],
+    [
+      "vue5",
+      "kits"
+    ],
+    [
+      "vue2",
+      "kits"
+    ],
+    [
+      "vue2",
+      "full"
+    ],
+    [
+      "kbq1",
+      "full"
+    ],
+    [
+      "kbq1",
+      "kits"
+    ],
+    [
+      "kbq6",
+      "kits"
+    ],
+    [
+      "kbq6",
+      "full"
+    ],
+    [
+      "kbq4",
+      "full"
+    ],
+    [
+      "kbq4",
+      "kits"
+    ],
+    [
+      "angular5",
+      "full"
+    ],
+    [
+      "angular5",
+      "kits"
+    ],
+    [
+      "antd3",
+      "full"
+    ],
+    [
+      "antd3",
+      "kits"
+    ]
+  ],
+  "summary": {
+    "full": {
+      "completed": 24,
+      "seconds": {
+        "n": 24,
+        "p50": 6.3455,
+        "p90": 8.505,
+        "total": 164.132
+      },
+      "active_s": {
+        "n": 24,
+        "p50": 19.6265,
+        "p90": 22.302,
+        "total": 478.112
+      },
+      "input_tokens": {
+        "n": 24,
+        "p50": 18810.0,
+        "p90": 22778,
+        "total": 473851
+      },
+      "cached_input_tokens": {
+        "n": 24,
+        "p50": 15616.0,
+        "p90": 15616,
+        "total": 296704
+      },
+      "output_tokens": {
+        "n": 24,
+        "p50": 47.0,
+        "p90": 49,
+        "total": 1020
+      },
+      "prompt_bytes": {
+        "n": 24,
+        "p50": 2014.0,
+        "p90": 16213,
+        "total": 128408
+      },
+      "targets": {
+        "n": 24,
+        "p50": 2.0,
+        "p90": 2,
+        "total": 36
+      },
+      "statements": {
+        "n": 24,
+        "p50": 1.0,
+        "p90": 2,
+        "total": 33
+      },
+      "tools": {
+        "n": 24,
+        "p50": 0.0,
+        "p90": 0,
+        "total": 0
+      }
+    },
+    "kits": {
+      "completed": 24,
+      "seconds": {
+        "n": 24,
+        "p50": 7.6335,
+        "p90": 15.309,
+        "total": 209.417
+      },
+      "active_s": {
+        "n": 24,
+        "p50": 20.723,
+        "p90": 27.476,
+        "total": 524.471
+      },
+      "input_tokens": {
+        "n": 24,
+        "p50": 18684.5,
+        "p90": 20116,
+        "total": 452474
+      },
+      "cached_input_tokens": {
+        "n": 24,
+        "p50": 15616.0,
+        "p90": 15616,
+        "total": 315136
+      },
+      "output_tokens": {
+        "n": 24,
+        "p50": 28.0,
+        "p90": 32,
+        "total": 696
+      },
+      "prompt_bytes": {
+        "n": 24,
+        "p50": 1659.5,
+        "p90": 6907,
+        "total": 70922
+      },
+      "targets": {
+        "n": 24,
+        "p50": 0.0,
+        "p90": 0,
+        "total": 0
+      },
+      "statements": {
+        "n": 24,
+        "p50": 1.0,
+        "p90": 1,
+        "total": 24
+      },
+      "tools": {
+        "n": 24,
+        "p50": 0.0,
+        "p90": 0,
+        "total": 0
+      }
+    }
+  },
+  "batch": {
+    "full": {
+      "same_as_individual": 19,
+      "passed": 24,
+      "failed": [],
+      "all_checks": true,
+      "seconds": {
+        "n": 5,
+        "p50": 7.597,
+        "p90": 9.688,
+        "total": 41.148
+      },
+      "calls": [
+        {
+          "id": "kbq",
+          "arm": "full",
+          "prompt_bytes": 16606,
+          "valid": true,
+          "rc": 0,
+          "seconds": 7.597,
+          "usage": {
+            "input_tokens": 21789,
+            "cached_input_tokens": 12544,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 134,
+            "reasoning_output_tokens": 0
+          },
+          "tools": 0
+        },
+        {
+          "id": "vue",
+          "arm": "full",
+          "prompt_bytes": 2705,
+          "valid": true,
+          "rc": 0,
+          "seconds": 9.688,
+          "usage": {
+            "input_tokens": 19031,
+            "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 233,
+            "reasoning_output_tokens": 0
+          },
+          "tools": 0
+        },
+        {
+          "id": "mui",
+          "arm": "full",
+          "prompt_bytes": 1748,
+          "valid": true,
+          "rc": 0,
+          "seconds": 6.892,
+          "usage": {
+            "input_tokens": 18763,
+            "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 117,
+            "reasoning_output_tokens": 0
+          },
+          "tools": 0
+        },
+        {
+          "id": "angular",
+          "arm": "full",
+          "prompt_bytes": 1852,
+          "valid": true,
+          "rc": 0,
+          "seconds": 9.516,
+          "usage": {
+            "input_tokens": 18795,
+            "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 229,
+            "reasoning_output_tokens": 0
+          },
+          "tools": 0
+        },
+        {
+          "id": "antd",
+          "arm": "full",
+          "prompt_bytes": 2169,
+          "valid": true,
+          "rc": 0,
+          "seconds": 7.455,
+          "usage": {
+            "input_tokens": 17717,
+            "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 122,
+            "reasoning_output_tokens": 0
+          },
+          "tools": 0
+        }
+      ],
+      "runs": [
+        {
+          "run_id": "kits-healthy-8fbd695b509d",
+          "ok": true,
+          "seconds": 26.196,
+          "assurance": {
+            "verified": 24
+          },
+          "integrity_errors": []
+        },
+        {
+          "run_id": "kits-defect-f03c6f158fde",
+          "ok": true,
+          "seconds": 267.304,
+          "assurance": {
+            "violated": 24
+          },
+          "integrity_errors": []
+        },
+        {
+          "run_id": "kits-restored-c191bffa18f6",
+          "ok": true,
+          "seconds": 25.041,
+          "assurance": {
+            "verified": 24
+          },
+          "integrity_errors": []
+        }
+      ],
+      "statements": 33,
+      "targets": 36,
+      "input_tokens": 96095,
+      "cached_input_tokens": 12544,
+      "output_tokens": 835
+    },
+    "kits": {
+      "same_as_individual": 24,
+      "passed": 24,
+      "failed": [],
+      "all_checks": true,
+      "seconds": {
+        "n": 5,
+        "p50": 8.395,
+        "p90": 17.028,
+        "total": 56.153
+      },
+      "calls": [
+        {
+          "id": "kbq",
+          "arm": "kits",
+          "prompt_bytes": 7300,
+          "valid": true,
+          "rc": 0,
+          "seconds": 8.395,
+          "usage": {
+            "input_tokens": 20299,
+            "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 134,
+            "reasoning_output_tokens": 0
+          },
+          "tools": 0
+        },
+        {
+          "id": "vue",
+          "arm": "kits",
+          "prompt_bytes": 2173,
+          "valid": true,
+          "rc": 0,
+          "seconds": 7.075,
+          "usage": {
+            "input_tokens": 18888,
+            "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 119,
+            "reasoning_output_tokens": 0
+          },
+          "tools": 0
+        },
+        {
+          "id": "mui",
+          "arm": "kits",
+          "prompt_bytes": 1704,
+          "valid": true,
+          "rc": 0,
+          "seconds": 7.088,
+          "usage": {
+            "input_tokens": 18729,
+            "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 66,
+            "reasoning_output_tokens": 0
+          },
+          "tools": 0
+        },
+        {
+          "id": "angular",
+          "arm": "kits",
+          "prompt_bytes": 2099,
+          "valid": true,
+          "rc": 0,
+          "seconds": 17.028,
+          "usage": {
+            "input_tokens": 18832,
+            "cached_input_tokens": 15744,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 121,
+            "reasoning_output_tokens": 0
+          },
+          "tools": 0
+        },
+        {
+          "id": "antd",
+          "arm": "kits",
+          "prompt_bytes": 2233,
+          "valid": true,
+          "rc": 0,
+          "seconds": 16.567,
+          "usage": {
+            "input_tokens": 18883,
+            "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 77,
+            "reasoning_output_tokens": 0
+          },
+          "tools": 0
+        }
+      ],
+      "runs": [
+        {
+          "run_id": "kits-healthy-c5e1c637b924",
+          "ok": true,
+          "seconds": 26.555,
+          "assurance": {
+            "verified": 24
+          },
+          "integrity_errors": []
+        },
+        {
+          "run_id": "kits-defect-5ed8b8844882",
+          "ok": true,
+          "seconds": 268.106,
+          "assurance": {
+            "violated": 24
+          },
+          "integrity_errors": []
+        },
+        {
+          "run_id": "kits-restored-1f5ad8127fa6",
+          "ok": true,
+          "seconds": 25.624,
+          "assurance": {
+            "verified": 24
+          },
+          "integrity_errors": []
+        }
+      ],
+      "statements": 24,
+      "targets": 0,
+      "input_tokens": 95631,
+      "cached_input_tokens": 15744,
+      "output_tokens": 517
+    }
+  },
+  "paired": {
+    "seconds": {
+      "n": 24,
+      "kits_lower": 10,
+      "ties": 0,
+      "median_full_minus_kits": -0.767,
+      "bootstrap_95": [
+        -2.471,
+        0.405
+      ]
+    },
+    "active_s": {
+      "n": 24,
+      "kits_lower": 10,
+      "ties": 0,
+      "median_full_minus_kits": -0.8935,
+      "bootstrap_95": [
+        -2.619,
+        0.324
+      ]
+    },
+    "output_tokens": {
+      "n": 24,
+      "kits_lower": 18,
+      "ties": 6,
+      "median_full_minus_kits": 18.0,
+      "bootstrap_95": [
+        15.0,
+        19.0
+      ]
+    },
+    "targets": {
+      "n": 24,
+      "kits_lower": 18,
+      "ties": 6,
+      "median_full_minus_kits": 2.0,
+      "bootstrap_95": [
+        2.0,
+        2.0
+      ]
+    }
+  },
+  "runs": {
+    "reference": [
+      {
+        "run_id": "kits-healthy-94a4851d56f9",
+        "phase": "healthy",
+        "seconds": 24.265,
+        "errors": [],
+        "ok": true,
+        "assurance": {
+          "verified": 24
+        },
+        "integrity_errors": []
+      },
+      {
+        "run_id": "kits-defect-0835ab4bb290",
+        "phase": "defect",
+        "seconds": 266.608,
+        "errors": [],
+        "ok": true,
+        "assurance": {
+          "violated": 24
+        },
+        "integrity_errors": []
+      },
+      {
+        "run_id": "kits-restored-de870512295b",
+        "phase": "restored",
+        "seconds": 24.602,
+        "errors": [],
+        "ok": true,
+        "assurance": {
+          "verified": 24
+        },
+        "integrity_errors": []
+      }
+    ],
+    "full": [
+      {
+        "run_id": "kits-healthy-624ada137529",
+        "phase": "healthy",
+        "seconds": 27.189,
+        "errors": [],
+        "ok": true,
+        "assurance": {
+          "verified": 24
+        },
+        "integrity_errors": []
+      },
+      {
+        "run_id": "kits-defect-6a6889ddbd78",
+        "phase": "defect",
+        "seconds": 267.53,
+        "errors": [],
+        "ok": true,
+        "assurance": {
+          "violated": 24
+        },
+        "integrity_errors": []
+      },
+      {
+        "run_id": "kits-restored-d346dd889252",
+        "phase": "restored",
+        "seconds": 26.529,
+        "errors": [],
+        "ok": true,
+        "assurance": {
+          "verified": 24
+        },
+        "integrity_errors": []
+      }
+    ],
+    "kits": [
+      {
+        "run_id": "kits-healthy-58bb94094657",
+        "phase": "healthy",
+        "seconds": 27.695,
+        "errors": [],
+        "ok": true,
+        "assurance": {
+          "verified": 24
+        },
+        "integrity_errors": []
+      },
+      {
+        "run_id": "kits-defect-1ff74b1dd428",
+        "phase": "defect",
+        "seconds": 267.624,
+        "errors": [],
+        "ok": true,
+        "assurance": {
+          "violated": 24
+        },
+        "integrity_errors": []
+      },
+      {
+        "run_id": "kits-restored-cffd501dbe25",
+        "phase": "restored",
+        "seconds": 26.952,
+        "errors": [],
+        "ok": true,
+        "assurance": {
+          "verified": 24
+        },
+        "integrity_errors": []
+      }
+    ],
+    "loopback": [
+      {
+        "run_id": "kits-healthy-636b0bc2a00e",
+        "phase": "healthy",
+        "seconds": 25.685,
+        "errors": [],
+        "ok": true,
+        "assurance": {
+          "verified": 24
+        },
+        "integrity_errors": []
+      },
+      {
+        "run_id": "kits-defect-800787fb259a",
+        "phase": "defect",
+        "seconds": 268.585,
+        "errors": [],
+        "ok": true,
+        "assurance": {
+          "violated": 24
+        },
+        "integrity_errors": []
+      },
+      {
+        "run_id": "kits-restored-002fea62facc",
+        "phase": "restored",
+        "seconds": 26.217,
+        "errors": [],
+        "ok": true,
+        "assurance": {
+          "verified": 24
+        },
+        "integrity_errors": []
+      }
+    ]
+  },
+  "attempts": [
+    {
+      "id": "angular1",
+      "arm": "full",
+      "seconds": 6.505,
+      "valid": true,
+      "ok": true,
+      "active_s": 25.747,
+      "junit_s": [
+        3.263,
+        13.164,
+        2.815
+      ],
+      "tools": 0,
+      "prompt_bytes": 1350,
+      "input_tokens": 18627,
+      "cached_input_tokens": 15616,
+      "output_tokens": 49,
+      "statements": 2,
+      "targets": 2,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "vue3",
+      "arm": "full",
+      "seconds": 8.11,
+      "valid": true,
+      "ok": true,
+      "active_s": 19.697,
+      "junit_s": [
+        0.532,
+        10.53,
+        0.525
+      ],
+      "tools": 0,
+      "prompt_bytes": 2191,
+      "input_tokens": 18848,
+      "cached_input_tokens": 15616,
+      "output_tokens": 47,
+      "statements": 1,
+      "targets": 2,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "mui2",
+      "arm": "full",
+      "seconds": 8.789,
+      "valid": true,
+      "ok": true,
+      "active_s": 21.137,
+      "junit_s": [
+        0.724,
+        10.832,
+        0.792
+      ],
+      "tools": 0,
+      "prompt_bytes": 1454,
+      "input_tokens": 18673,
+      "cached_input_tokens": 0,
+      "output_tokens": 49,
+      "statements": 2,
+      "targets": 2,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "mui1",
+      "arm": "full",
+      "seconds": 5.929,
+      "valid": true,
+      "ok": true,
+      "active_s": 18.015,
+      "junit_s": [
+        0.734,
+        10.709,
+        0.643
+      ],
+      "tools": 0,
+      "prompt_bytes": 1454,
+      "input_tokens": 18673,
+      "cached_input_tokens": 0,
+      "output_tokens": 48,
+      "statements": 2,
+      "targets": 2,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "antd2",
+      "arm": "full",
+      "seconds": 5.956,
+      "valid": true,
+      "ok": true,
+      "active_s": 17.839,
+      "junit_s": [
+        0.631,
+        10.579,
+        0.673
+      ],
+      "tools": 0,
+      "prompt_bytes": 1837,
+      "input_tokens": 18772,
+      "cached_input_tokens": 0,
+      "output_tokens": 47,
+      "statements": 1,
+      "targets": 2,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "angular4",
+      "arm": "full",
+      "seconds": 5.849,
+      "valid": true,
+      "ok": true,
+      "active_s": 19.284,
+      "junit_s": [
+        1.149,
+        11.019,
+        1.267
+      ],
+      "tools": 0,
+      "prompt_bytes": 1355,
+      "input_tokens": 18627,
+      "cached_input_tokens": 0,
+      "output_tokens": 46,
+      "statements": 2,
+      "targets": 2,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "kbq3",
+      "arm": "full",
+      "seconds": 5.958,
+      "valid": true,
+      "ok": true,
+      "active_s": 19.716,
+      "junit_s": [
+        1.327,
+        11.225,
+        1.206
+      ],
+      "tools": 0,
+      "prompt_bytes": 16212,
+      "input_tokens": 22778,
+      "cached_input_tokens": 15616,
+      "output_tokens": 29,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "vue6",
+      "arm": "full",
+      "seconds": 6.065,
+      "valid": true,
+      "ok": true,
+      "active_s": 18.533,
+      "junit_s": [
+        0.775,
+        10.79,
+        0.903
+      ],
+      "tools": 0,
+      "prompt_bytes": 2192,
+      "input_tokens": 18848,
+      "cached_input_tokens": 0,
+      "output_tokens": 47,
+      "statements": 1,
+      "targets": 2,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "vue1",
+      "arm": "full",
+      "seconds": 7.179,
+      "valid": true,
+      "ok": true,
+      "active_s": 18.755,
+      "junit_s": [
+        0.568,
+        10.537,
+        0.471
+      ],
+      "tools": 0,
+      "prompt_bytes": 2191,
+      "input_tokens": 18848,
+      "cached_input_tokens": 15616,
+      "output_tokens": 41,
+      "statements": 1,
+      "targets": 2,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "mui3",
+      "arm": "full",
+      "seconds": 6.121,
+      "valid": true,
+      "ok": true,
+      "active_s": 18.255,
+      "junit_s": [
+        0.712,
+        10.761,
+        0.661
+      ],
+      "tools": 0,
+      "prompt_bytes": 1455,
+      "input_tokens": 18673,
+      "cached_input_tokens": 15616,
+      "output_tokens": 45,
+      "statements": 2,
+      "targets": 2,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "angular3",
+      "arm": "full",
+      "seconds": 7.754,
+      "valid": true,
+      "ok": true,
+      "active_s": 21.497,
+      "junit_s": [
+        1.335,
+        11.124,
+        1.284
+      ],
+      "tools": 0,
+      "prompt_bytes": 1351,
+      "input_tokens": 18627,
+      "cached_input_tokens": 15616,
+      "output_tokens": 46,
+      "statements": 2,
+      "targets": 2,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "angular6",
+      "arm": "full",
+      "seconds": 5.659,
+      "valid": true,
+      "ok": true,
+      "active_s": 19.102,
+      "junit_s": [
+        1.213,
+        11.093,
+        1.137
+      ],
+      "tools": 0,
+      "prompt_bytes": 1356,
+      "input_tokens": 18627,
+      "cached_input_tokens": 15616,
+      "output_tokens": 49,
+      "statements": 2,
+      "targets": 2,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "vue4",
+      "arm": "full",
+      "seconds": 5.508,
+      "valid": true,
+      "ok": true,
+      "active_s": 17.221,
+      "junit_s": [
+        0.552,
+        10.598,
+        0.563
+      ],
+      "tools": 0,
+      "prompt_bytes": 2192,
+      "input_tokens": 18848,
+      "cached_input_tokens": 15616,
+      "output_tokens": 47,
+      "statements": 1,
+      "targets": 2,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "kbq5",
+      "arm": "full",
+      "seconds": 6.163,
+      "valid": true,
+      "ok": true,
+      "active_s": 20.425,
+      "junit_s": [
+        1.513,
+        11.45,
+        1.299
+      ],
+      "tools": 0,
+      "prompt_bytes": 16215,
+      "input_tokens": 22778,
+      "cached_input_tokens": 15616,
+      "output_tokens": 31,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "kbq2",
+      "arm": "full",
+      "seconds": 9.943,
+      "valid": true,
+      "ok": true,
+      "active_s": 23.803,
+      "junit_s": [
+        1.189,
+        11.356,
+        1.315
+      ],
+      "tools": 0,
+      "prompt_bytes": 16213,
+      "input_tokens": 22778,
+      "cached_input_tokens": 15616,
+      "output_tokens": 29,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "antd1",
+      "arm": "full",
+      "seconds": 6.404,
+      "valid": true,
+      "ok": true,
+      "active_s": 18.321,
+      "junit_s": [
+        0.65,
+        10.58,
+        0.687
+      ],
+      "tools": 0,
+      "prompt_bytes": 1836,
+      "input_tokens": 18772,
+      "cached_input_tokens": 15616,
+      "output_tokens": 47,
+      "statements": 1,
+      "targets": 2,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "angular2",
+      "arm": "full",
+      "seconds": 7.867,
+      "valid": true,
+      "ok": true,
+      "active_s": 22.29,
+      "junit_s": [
+        1.697,
+        11.089,
+        1.637
+      ],
+      "tools": 0,
+      "prompt_bytes": 1350,
+      "input_tokens": 18627,
+      "cached_input_tokens": 15616,
+      "output_tokens": 47,
+      "statements": 2,
+      "targets": 2,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "vue5",
+      "arm": "full",
+      "seconds": 6.936,
+      "valid": true,
+      "ok": true,
+      "active_s": 18.54,
+      "junit_s": [
+        0.502,
+        10.549,
+        0.553
+      ],
+      "tools": 0,
+      "prompt_bytes": 2192,
+      "input_tokens": 18848,
+      "cached_input_tokens": 15616,
+      "output_tokens": 47,
+      "statements": 1,
+      "targets": 2,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "vue2",
+      "arm": "full",
+      "seconds": 8.387,
+      "valid": true,
+      "ok": true,
+      "active_s": 19.937,
+      "junit_s": [
+        0.587,
+        10.487,
+        0.476
+      ],
+      "tools": 0,
+      "prompt_bytes": 2191,
+      "input_tokens": 18848,
+      "cached_input_tokens": 15616,
+      "output_tokens": 47,
+      "statements": 1,
+      "targets": 2,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "kbq1",
+      "arm": "full",
+      "seconds": 5.76,
+      "valid": true,
+      "ok": true,
+      "active_s": 19.824,
+      "junit_s": [
+        1.436,
+        11.32,
+        1.308
+      ],
+      "tools": 0,
+      "prompt_bytes": 16213,
+      "input_tokens": 22778,
+      "cached_input_tokens": 15616,
+      "output_tokens": 29,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "kbq6",
+      "arm": "full",
+      "seconds": 5.99,
+      "valid": true,
+      "ok": true,
+      "active_s": 19.556,
+      "junit_s": [
+        1.105,
+        11.309,
+        1.152
+      ],
+      "tools": 0,
+      "prompt_bytes": 16204,
+      "input_tokens": 22776,
+      "cached_input_tokens": 15616,
+      "output_tokens": 28,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "kbq4",
+      "arm": "full",
+      "seconds": 8.505,
+      "valid": true,
+      "ok": true,
+      "active_s": 22.302,
+      "junit_s": [
+        1.213,
+        11.274,
+        1.31
+      ],
+      "tools": 0,
+      "prompt_bytes": 16213,
+      "input_tokens": 22778,
+      "cached_input_tokens": 15616,
+      "output_tokens": 31,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "angular5",
+      "arm": "full",
+      "seconds": 6.508,
+      "valid": true,
+      "ok": true,
+      "active_s": 20.088,
+      "junit_s": [
+        1.164,
+        11.071,
+        1.345
+      ],
+      "tools": 0,
+      "prompt_bytes": 1355,
+      "input_tokens": 18627,
+      "cached_input_tokens": 15616,
+      "output_tokens": 47,
+      "statements": 2,
+      "targets": 2,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "antd3",
+      "arm": "full",
+      "seconds": 6.287,
+      "valid": true,
+      "ok": true,
+      "active_s": 18.228,
+      "junit_s": [
+        0.641,
+        10.639,
+        0.661
+      ],
+      "tools": 0,
+      "prompt_bytes": 1836,
+      "input_tokens": 18772,
+      "cached_input_tokens": 15616,
+      "output_tokens": 47,
+      "statements": 1,
+      "targets": 2,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "angular1",
+      "arm": "kits",
+      "seconds": 8.976,
+      "valid": true,
+      "ok": true,
+      "active_s": 28.366,
+      "junit_s": [
+        3.251,
+        13.298,
+        2.841
+      ],
+      "tools": 0,
+      "prompt_bytes": 1597,
+      "input_tokens": 18664,
+      "cached_input_tokens": 0,
+      "output_tokens": 28,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "vue3",
+      "arm": "kits",
+      "seconds": 7.949,
+      "valid": true,
+      "ok": true,
+      "active_s": 19.543,
+      "junit_s": [
+        0.534,
+        10.5,
+        0.56
+      ],
+      "tools": 0,
+      "prompt_bytes": 1659,
+      "input_tokens": 18705,
+      "cached_input_tokens": 0,
+      "output_tokens": 28,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "mui2",
+      "arm": "kits",
+      "seconds": 7.043,
+      "valid": true,
+      "ok": true,
+      "active_s": 19.219,
+      "junit_s": [
+        0.768,
+        10.758,
+        0.65
+      ],
+      "tools": 0,
+      "prompt_bytes": 1410,
+      "input_tokens": 18639,
+      "cached_input_tokens": 0,
+      "output_tokens": 29,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "mui1",
+      "arm": "kits",
+      "seconds": 5.983,
+      "valid": true,
+      "ok": true,
+      "active_s": 18.242,
+      "junit_s": [
+        0.724,
+        10.755,
+        0.78
+      ],
+      "tools": 0,
+      "prompt_bytes": 1410,
+      "input_tokens": 18639,
+      "cached_input_tokens": 15616,
+      "output_tokens": 28,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "antd2",
+      "arm": "kits",
+      "seconds": 5.455,
+      "valid": true,
+      "ok": true,
+      "active_s": 17.485,
+      "junit_s": [
+        0.652,
+        10.66,
+        0.718
+      ],
+      "tools": 0,
+      "prompt_bytes": 1901,
+      "input_tokens": 18779,
+      "cached_input_tokens": 15616,
+      "output_tokens": 32,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "angular4",
+      "arm": "kits",
+      "seconds": 5.342,
+      "valid": true,
+      "ok": true,
+      "active_s": 19.055,
+      "junit_s": [
+        1.186,
+        10.995,
+        1.532
+      ],
+      "tools": 0,
+      "prompt_bytes": 1602,
+      "input_tokens": 17492,
+      "cached_input_tokens": 12416,
+      "output_tokens": 28,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "kbq3",
+      "arm": "kits",
+      "seconds": 6.049,
+      "valid": true,
+      "ok": true,
+      "active_s": 20.116,
+      "junit_s": [
+        1.498,
+        11.381,
+        1.188
+      ],
+      "tools": 0,
+      "prompt_bytes": 6906,
+      "input_tokens": 20116,
+      "cached_input_tokens": 15616,
+      "output_tokens": 29,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "vue6",
+      "arm": "kits",
+      "seconds": 10.84,
+      "valid": true,
+      "ok": true,
+      "active_s": 23.357,
+      "junit_s": [
+        0.914,
+        10.781,
+        0.822
+      ],
+      "tools": 0,
+      "prompt_bytes": 1660,
+      "input_tokens": 18705,
+      "cached_input_tokens": 15616,
+      "output_tokens": 28,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "vue1",
+      "arm": "kits",
+      "seconds": 5.76,
+      "valid": true,
+      "ok": true,
+      "active_s": 17.465,
+      "junit_s": [
+        0.59,
+        10.535,
+        0.58
+      ],
+      "tools": 0,
+      "prompt_bytes": 1659,
+      "input_tokens": 17533,
+      "cached_input_tokens": 12416,
+      "output_tokens": 28,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "mui3",
+      "arm": "kits",
+      "seconds": 15.309,
+      "valid": true,
+      "ok": true,
+      "active_s": 27.399,
+      "junit_s": [
+        0.739,
+        10.73,
+        0.621
+      ],
+      "tools": 0,
+      "prompt_bytes": 1411,
+      "input_tokens": 18639,
+      "cached_input_tokens": 15616,
+      "output_tokens": 28,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "angular3",
+      "arm": "kits",
+      "seconds": 7.465,
+      "valid": true,
+      "ok": true,
+      "active_s": 21.173,
+      "junit_s": [
+        1.357,
+        11.134,
+        1.217
+      ],
+      "tools": 0,
+      "prompt_bytes": 1598,
+      "input_tokens": 18664,
+      "cached_input_tokens": 15616,
+      "output_tokens": 28,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "angular6",
+      "arm": "kits",
+      "seconds": 7.102,
+      "valid": true,
+      "ok": true,
+      "active_s": 20.655,
+      "junit_s": [
+        1.259,
+        11.054,
+        1.24
+      ],
+      "tools": 0,
+      "prompt_bytes": 1603,
+      "input_tokens": 18664,
+      "cached_input_tokens": 15616,
+      "output_tokens": 28,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "vue4",
+      "arm": "kits",
+      "seconds": 6.993,
+      "valid": true,
+      "ok": true,
+      "active_s": 18.608,
+      "junit_s": [
+        0.541,
+        10.488,
+        0.586
+      ],
+      "tools": 0,
+      "prompt_bytes": 1660,
+      "input_tokens": 18705,
+      "cached_input_tokens": 15616,
+      "output_tokens": 28,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "kbq5",
+      "arm": "kits",
+      "seconds": 9.244,
+      "valid": true,
+      "ok": true,
+      "active_s": 23.571,
+      "junit_s": [
+        1.465,
+        11.345,
+        1.517
+      ],
+      "tools": 0,
+      "prompt_bytes": 6909,
+      "input_tokens": 20116,
+      "cached_input_tokens": 15616,
+      "output_tokens": 31,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "kbq2",
+      "arm": "kits",
+      "seconds": 7.802,
+      "valid": true,
+      "ok": true,
+      "active_s": 21.497,
+      "junit_s": [
+        1.134,
+        11.244,
+        1.317
+      ],
+      "tools": 0,
+      "prompt_bytes": 6907,
+      "input_tokens": 20116,
+      "cached_input_tokens": 15616,
+      "output_tokens": 29,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "antd1",
+      "arm": "kits",
+      "seconds": 8.731,
+      "valid": true,
+      "ok": true,
+      "active_s": 20.791,
+      "junit_s": [
+        0.674,
+        10.63,
+        0.756
+      ],
+      "tools": 0,
+      "prompt_bytes": 1900,
+      "input_tokens": 17607,
+      "cached_input_tokens": 12416,
+      "output_tokens": 32,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "angular2",
+      "arm": "kits",
+      "seconds": 12.096,
+      "valid": true,
+      "ok": true,
+      "active_s": 26.441,
+      "junit_s": [
+        1.691,
+        11.005,
+        1.649
+      ],
+      "tools": 0,
+      "prompt_bytes": 1597,
+      "input_tokens": 18664,
+      "cached_input_tokens": 15616,
+      "output_tokens": 29,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "vue5",
+      "arm": "kits",
+      "seconds": 15.845,
+      "valid": true,
+      "ok": true,
+      "active_s": 27.476,
+      "junit_s": [
+        0.501,
+        10.515,
+        0.615
+      ],
+      "tools": 0,
+      "prompt_bytes": 1660,
+      "input_tokens": 18705,
+      "cached_input_tokens": 15616,
+      "output_tokens": 28,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "vue2",
+      "arm": "kits",
+      "seconds": 10.053,
+      "valid": true,
+      "ok": true,
+      "active_s": 21.73,
+      "junit_s": [
+        0.54,
+        10.581,
+        0.556
+      ],
+      "tools": 0,
+      "prompt_bytes": 1659,
+      "input_tokens": 17533,
+      "cached_input_tokens": 12416,
+      "output_tokens": 28,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "kbq1",
+      "arm": "kits",
+      "seconds": 11.144,
+      "valid": true,
+      "ok": true,
+      "active_s": 25.106,
+      "junit_s": [
+        1.325,
+        11.309,
+        1.328
+      ],
+      "tools": 0,
+      "prompt_bytes": 6907,
+      "input_tokens": 20116,
+      "cached_input_tokens": 15616,
+      "output_tokens": 29,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "kbq6",
+      "arm": "kits",
+      "seconds": 5.54,
+      "valid": true,
+      "ok": true,
+      "active_s": 18.813,
+      "junit_s": [
+        1.104,
+        11.221,
+        0.948
+      ],
+      "tools": 0,
+      "prompt_bytes": 6898,
+      "input_tokens": 20114,
+      "cached_input_tokens": 15616,
+      "output_tokens": 28,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "kbq4",
+      "arm": "kits",
+      "seconds": 6.417,
+      "valid": true,
+      "ok": true,
+      "active_s": 20.294,
+      "junit_s": [
+        1.312,
+        11.355,
+        1.21
+      ],
+      "tools": 0,
+      "prompt_bytes": 6907,
+      "input_tokens": 20116,
+      "cached_input_tokens": 15616,
+      "output_tokens": 31,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "angular5",
+      "arm": "kits",
+      "seconds": 6.103,
+      "valid": true,
+      "ok": true,
+      "active_s": 19.742,
+      "junit_s": [
+        1.236,
+        11.167,
+        1.236
+      ],
+      "tools": 0,
+      "prompt_bytes": 1602,
+      "input_tokens": 18664,
+      "cached_input_tokens": 15616,
+      "output_tokens": 29,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    },
+    {
+      "id": "antd3",
+      "arm": "kits",
+      "seconds": 16.176,
+      "valid": true,
+      "ok": true,
+      "active_s": 28.327,
+      "junit_s": [
+        0.763,
+        10.632,
+        0.756
+      ],
+      "tools": 0,
+      "prompt_bytes": 1900,
+      "input_tokens": 18779,
+      "cached_input_tokens": 15616,
+      "output_tokens": 32,
+      "statements": 1,
+      "targets": 0,
+      "error": null,
+      "bad_phases": []
+    }
+  ]
+}

@@ -23,12 +23,64 @@
 | Проверки | `ex.expect_text(target, text, exact=True)`, `ex.expect_visible`, `ex.expect_hidden`, `ex.expect_value`, `ex.expect_count`, `ex.expect_enabled`, `ex.expect_disabled`, `ex.expect_checked(checked=True)`, `ex.expect_attribute`, `ex.expect_url(contains=, equals=)`, `ex.expect_settled`, `ex.expect_screenshot`, `with ex.soft(intent):` |
 | Читалки | `ex.text`, `ex.texts(minimum=1)`, `ex.count`, `ex.is_visible`, `ex.attribute`, `ex.input_value`, `ex.box(settled=False)`, `ex.boxes`, `ex.storage_item`, `ex.viewport()`, `ex.read_js(intent, function, arg=None, target=None)` |
 | Сеть | `with ex.expect_request(path, method=) as sent:`, `with ex.expect_outcome(outcomes):`, `ex.route(pattern, status=, json=)`, `ex.rewrite_response`, `ex.ws_gate(pattern)`, `ex.settle()` |
+| Синхронизация | `ex.wait_for(target, state="text", text="Saved")`, `with ex.expect_ws(path="/events", fields={"id": 4}):` |
 | Страницы и окна | `ex.popup(target)`, `ex.switch_page(index, url_contains=)`, `ex.new_page(url)`, `ex.close_page()`, `with ex.frame(target):`, `ex.dialog(target, accept=True)`, `ex.set_viewport(width, height)` |
 | Состояние | `ex.set_storage({...}, session=False)`, `ex.reset_storage(keys)`, `ex.clock` (`install`, `fast_forward`, `run_for`, `pause_at`, `resume`, `set_fixed_time`) |
 | Оракулы | `ex.verify(name, expected, actual)`, `ex.verify_state(name, read, expected)`; `save_and_verify_state(...)` из `testence.oracle` |
 | Улики | `ex.attach(name, data)`, `ex.note(text)` |
 | Прямой доступ | `with ex.native(intent) as page:` (страница после него не передаётся дальше) |
 | Служебное | `with ex.step(intent, target):` для кита или адаптера, `ex.finish()` (его вызывает плагин) |
+
+## Синхронизация
+
+`ex.wait_for` принимает `visible` по умолчанию, `hidden`, `enabled`, `disabled`,
+`text` с точным текстом или `count` с числом совпадений. Для динамического списка
+дождитесь нужных данных, прежде чем проверять отсутствие элемента.
+
+```python
+ex.wait_for(save, state="enabled")
+with ex.expect_ws(path="/socket.io/", event="saved", namespace="/orders", fields={"id": seed_id}):
+    ex.click(save)
+ex.wait_for(status, state="text", text="Saved")
+```
+
+Метка ставится до действия. Для обычного JSON передайте `fields` без `event`.
+Словари сравниваются по заданным ключам, массивы целиком, типы значений строго.
+Укажите ID или ревизию из сценария. `payload_contains` проверяет лишь фрагмент.
+Бинарные и обрезанные кадры игнорируются. При имитации потери связи после
+`gate.go_offline()` вызовите `gate.wait_for_dropped(minimum=1)` перед `gate.go_online()`.
+Счётчик учитывает кадры текущего периода отключения. Все три ожидания принимают
+`timeout_ms` от 1 до 30000, по умолчанию 3000. Сохраните проверки утверждений и
+независимое чтение состояния сервера. [Примеры для MCP](mcp.md).
+
+### Одновременная проверка условий
+
+При перерисовке счётчик может смениться раньше строк, а список снова показать
+заглушки. `ex.wait_for_view` проверяет все условия в одном синхронном чтении DOM
+внутри активного фрейма. В каждом кадре браузер находит элементы заново.
+
+```python
+ex.wait_for_view([
+    {"testid": "total", "text": "2"},
+    {"css": "tbody tr.skeleton", "count": 0},
+    {"css": "tbody td:first-child", "texts": ["Alpha", "Beta"]},
+])
+```
+
+Задайте от 1 до 16 условий. В каждом укажите стандартный `css` или `testid`
+(`extra.test_id_attribute`, по умолчанию `data-testid`) и ровно одно условие.
+`text` сравнивает текст без пробелов по краям,
+`value` читает текущее значение поля, `attributes` сравнивает заданные атрибуты.
+Эти три условия требуют ровно одного видимого элемента. `texts` проверяет видимые
+элементы в порядке DOM, `texts_any_order` сохраняет повторы без требования порядка.
+`count` считает все совпадения, включая скрытые. Одних нулевых счётчиков недостаточно.
+Бюджет общий, по умолчанию 3000 мс, допустимы 1–30000 мс.
+
+Если приложение помечает готовность обработчиков, дождитесь, например,
+`{"testid":"editor","attributes":{"data-ready":"true"}}` перед вводом.
+Один удачный кадр не гарантирует завершения будущих обновлений. Выбирайте
+уникальный признак результата и сохраняйте привязанные проверки и оракулы.
+Поддержан обычный DOM текущего документа, без перехода через Shadow DOM.
 
 ## Киты
 
@@ -81,6 +133,39 @@
 `target_info`, `cases`, `test_id_attribute`, `session_cookie`, `session_probe_path`,
 `storage_state`, `api_allowed_origins`, `api_auth_from_storage`.
 [Настройка](configuration.md)
+
+## Профиль задержек
+
+После записанного прогона pytest автоматически выводит `testence profile`.
+Чтобы вернуться к результату или сравнить две версии, выполните
+
+```bash
+testence timing runs/r-1 --top 5
+testence timing runs/r-1 runs/r-2 --json
+```
+
+В `profile.slow_steps` шаги отсортированы по `self_ms`. Это длительность шага
+за вычетом времени его непосредственных дочерних шагов. `total_ms` включает
+их целиком. `line` указывает место вызова в тесте, если его удалось определить.
+Неудачные шаги сохраняются со статусом `fail`. Если пара событий оборвана,
+проверьте `unpaired_or_invalid` и `run_end_seen` до интерпретации.
+
+`operations` показывает измеренные операции с подсказками по тестам.
+Например, при долгом `settle` на странице с опросом сервера дождитесь
+конкретного состояния через `ex.wait_for_view`. В `browser_launches` учтены
+запуски процессов. Время операций входит в шаги, а тесты могут идти параллельно.
+Суммировать эти показатели как время прогона или гарантированную экономию нельзя.
+
+В `wait_sites` перечислены возможные паузы из исходника теста на момент запуска.
+`literal_ms` хранит заданную длительность или лимит. `null` обозначает выражение
+или значение по умолчанию. Участок мог не выполняться. Сканер охватывает тело
+теста, пропускает отдельные фикстуры и обёртки. Для них доступна отдельная
+команда из репозитория `python bench/wait_inventory.py tests`. В старых журналах
+строк исходника может не быть. При чтении отчёта файлы проекта не открываются.
+
+В сравнении JSON доступны `profiles.before` и `profiles.after`. Текстовое сравнение
+выводит профиль второго прогона. По умолчанию CLI показывает до 15 строк в каждой
+группе, pytest и MCP до трёх. [Доступ через MCP](mcp.md).
 
 ## Команды
 

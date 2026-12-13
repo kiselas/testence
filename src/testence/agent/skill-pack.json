@@ -1,7 +1,7 @@
 {
   "schema": "testence/skill-pack/1",
-  "version": "0.1.28",
-  "minimum_testence": "0.1.0a3",
+  "version": "0.1.29",
+  "minimum_testence": "0.1.0a4",
   "contracts": {
     "plan": "testence/planspec/2",
     "evidence": "testence/2",

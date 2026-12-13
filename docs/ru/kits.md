@@ -32,6 +32,36 @@ panel.number_field("VLAN", hint="from 1 to 4094").set(42)
 | `testence.kits.react_select` | `react-select` 5, одиночный и `isMulti` |
 | `testence.kits.xyflow` | узлы `@xyflow/react` (React Flow 12) |
 | `testence.kits.codemirror` | редакторы CodeMirror 6 |
+| `testence.kits.mui` | Material UI Autocomplete со связанным списком |
+| `testence.kits.antd` | Ant Design Table с ключами строк |
+| `testence.kits.vue` | Диалоги за пределами корня Vue |
+| `testence.kits.angular_material` | MatSelect и всплывающий список CDK |
+
+## Именованные компоненты и порталы
+
+```python
+from testence.kits import angular_material, antd, mui, vue
+
+mui.autocomplete(ex, "City").choose("Rome")
+antd.table(ex, "Orders").click("ORD-1", "Open")
+vue.teleport(ex, "Invoice").click("Accept")
+angular_material.select(ex, "Origin").choose("Riga")
+```
+
+Это независимые примеры. Для поиска адресов используйте
+`testence explore /path --components-only --json`. После действия отдельно
+проверьте результат с привязкой к плану. MUI и Angular открывают список
+один раз, читают единственный ID из `aria-controls` и ищут точное имя
+варианта внутри связанного списка. Сам список может находиться за пределами
+`within=`. Вариант должен быть доступен после открытия.
+
+Создавайте `antd.table` после отрисовки. Нужна таблица с доступным именем
+либо одна таблица в именованной области. `.row(key)` возвращает `Target` для
+`tr` с точным `data-row-key`. Для виртуальных строк отдельно прокрутите список.
+`vue.teleport` адресует диалог по роли и имени. `.click` проверяет, что
+диалог находится за пределами существующего `#app`. Для подсказки карта ищет
+`#app[data-v-app]`. Структура DOM сама по себе не доказывает, что диалог
+создан Vue. См. [парные испытания](../../bench/kit_trials/README.md).
 
 ## Koobiq и react-aria
 
