@@ -1,0 +1,151 @@
+{
+  "schema": "testence/acceptance-receipt/1",
+  "task_ids": [
+    "S3-09"
+  ],
+  "source": {
+    "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848",
+    "dirty": false,
+    "materialized_digest": "sha256:5180ad2ef4e2d8fcb7ef9c0a8fad701dbf04f458a3c1f54c2af48595f120e90b"
+  },
+  "subjects": [
+    {
+      "path": "dist/reproducible-build.json",
+      "bytes": 849,
+      "sha256": "749345b6918579259d817483b88c40a3231f5b91b7a7a580c618fbfcd30410e8"
+    },
+    {
+      "path": "dist/testence-0.1.0a4-py3-none-any.whl",
+      "bytes": 510689,
+      "sha256": "238d5474f57df8f7ccb20f717e7fe82fa102b02cac70beea783814cc9a12d31c"
+    },
+    {
+      "path": "dist/testence-0.1.0a4.tar.gz",
+      "bytes": 707087,
+      "sha256": "2cd4e193bf41ae9f5b7f7849dd8ce0050d537ffab966b427477e87af279d2807"
+    }
+  ],
+  "status": "passed",
+  "skipped": [],
+  "check_ids": [
+    "G1",
+    "G2",
+    "G3",
+    "G5",
+    "G6",
+    "G8",
+    "R01",
+    "R02",
+    "R03",
+    "R04",
+    "R05",
+    "R06",
+    "R07",
+    "R08",
+    "R09",
+    "R10",
+    "R11",
+    "R12",
+    "R15",
+    "R16",
+    "R18",
+    "R19",
+    "R20",
+    "R21",
+    "R22",
+    "R24"
+  ],
+  "profile": "rc",
+  "evidence_kind": "hosted_ci",
+  "producer": {
+    "tool": "github-actions",
+    "version": "hosted",
+    "runner": "ubuntu/windows/macos hosted matrix"
+  },
+  "environment": {
+    "run_id": "49123809762",
+    "python": [
+      "3.10",
+      "3.12"
+    ],
+    "platforms": [
+      "ubuntu-latest",
+      "windows-latest",
+      "macos-latest"
+    ]
+  },
+  "command": {
+    "argv": [
+      "github-actions",
+      "ci.yml",
+      "49123809762"
+    ],
+    "cwd_profile": "fresh-checkout",
+    "started_at": "2026-12-13T14:49:35Z",
+    "finished_at": "2026-12-13T15:09:29Z",
+    "exit_code": 0
+  },
+  "expected": {
+    "all_jobs": "success",
+    "reproducible_build": true,
+    "installed_wheel_smoke": true
+  },
+  "observed": {
+    "conclusion": "success",
+    "jobs": 17,
+    "run_url": "https://github.com/kiselas/testence/actions/runs/49123809762",
+    "reproducible_build": true,
+    "installed_wheel_smoke": true
+  },
+  "limitations": [
+    "Hosted alpha checks cover synthetic targets. The release manifest lists outstanding R1 evidence."
+  ],
+  "artifacts": [
+    {
+      "path": "dist/reproducible-build.json",
+      "bytes": 849,
+      "sha256": "749345b6918579259d817483b88c40a3231f5b91b7a7a580c618fbfcd30410e8"
+    },
+    {
+      "path": "dist/testence-0.1.0a4-py3-none-any.whl",
+      "bytes": 510689,
+      "sha256": "238d5474f57df8f7ccb20f717e7fe82fa102b02cac70beea783814cc9a12d31c"
+    },
+    {
+      "path": "dist/testence-0.1.0a4.tar.gz",
+      "bytes": 707087,
+      "sha256": "2cd4e193bf41ae9f5b7f7849dd8ce0050d537ffab966b427477e87af279d2807"
+    },
+    {
+      "path": "release-artifacts/checksums.sha256",
+      "bytes": 190,
+      "sha256": "f5f32f3fe762c8f125a89515766d9bb9cf9fd3505358856edbc3d3af05dfd8cb"
+    },
+    {
+      "path": "release-artifacts/dependency-inventory.json",
+      "bytes": 2976,
+      "sha256": "6cd48ce23cc37b57e45e9b7ec927c01e3ba63091d23068fa6d2b4a7220626685"
+    },
+    {
+      "path": "release-artifacts/installed-wheel-smoke.json",
+      "bytes": 1525,
+      "sha256": "61ce604da3d3faf2f514a75bdda6d4d2ceed0a606a377b774d07dbe6813726b8"
+    },
+    {
+      "path": "release-artifacts/provenance.json",
+      "bytes": 2319,
+      "sha256": "fd00695dc650ce17cfaba5e818ee8e55ec21978c4af5e9769567511e5d544d3d"
+    },
+    {
+      "path": "release-artifacts/sbom.json",
+      "bytes": 10211,
+      "sha256": "37db97d2469f40023e4043fc67ba42326bee617ba1c1ffe7133776b8ce442efc"
+    },
+    {
+      "path": "release-artifacts/sdist-rebuild.json",
+      "bytes": 737,
+      "sha256": "f39ffc1334a52f2364cc74c9e38517fcfb9d09114f4247396795cd3526f91611"
+    }
+  ],
+  "review": null
+}

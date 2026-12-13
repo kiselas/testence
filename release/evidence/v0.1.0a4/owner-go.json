@@ -1,0 +1,64 @@
+{
+  "schema": "testence/acceptance-receipt/1",
+  "task_ids": [
+    "S3-09"
+  ],
+  "source": {
+    "candidate_sha": "b500e9e24de474cf96755aae372ce96f97a09848",
+    "dirty": false,
+    "materialized_digest": "sha256:5180ad2ef4e2d8fcb7ef9c0a8fad701dbf04f458a3c1f54c2af48595f120e90b"
+  },
+  "subjects": [
+    {
+      "path": "dist/reproducible-build.json",
+      "bytes": 849,
+      "sha256": "749345b6918579259d817483b88c40a3231f5b91b7a7a580c618fbfcd30410e8"
+    },
+    {
+      "path": "dist/testence-0.1.0a4-py3-none-any.whl",
+      "bytes": 510689,
+      "sha256": "238d5474f57df8f7ccb20f717e7fe82fa102b02cac70beea783814cc9a12d31c"
+    },
+    {
+      "path": "dist/testence-0.1.0a4.tar.gz",
+      "bytes": 707087,
+      "sha256": "2cd4e193bf41ae9f5b7f7849dd8ce0050d537ffab966b427477e87af279d2807"
+    }
+  ],
+  "status": "passed",
+  "skipped": [],
+  "check_ids": [
+    "OWNER-01"
+  ],
+  "profile": "external",
+  "evidence_kind": "external_review",
+  "producer": {
+    "tool": "release-owner-review",
+    "version": "1",
+    "runner": "kiselas"
+  },
+  "environment": {
+    "repository": "https://github.com/kiselas/testence",
+    "release": "0.1.0a4"
+  },
+  "command": null,
+  "expected": {
+    "decision": "accepted",
+    "scope": "public alpha"
+  },
+  "observed": {
+    "decision": "accepted",
+    "instruction": "Да, выпустить 0.1.0a4 на GitHub и PyPI после проверок"
+  },
+  "limitations": [
+    "The owner authorized the 0.1.0a4 public alpha including the profiler conditional on successful checks. This record binds that instruction to the resulting candidate. External pilots and full R1 acceptance remain out of scope."
+  ],
+  "artifacts": [],
+  "review": {
+    "reviewer": "kiselas",
+    "scope_digest": "sha256:5180ad2ef4e2d8fcb7ef9c0a8fad701dbf04f458a3c1f54c2af48595f120e90b",
+    "decision": "accepted",
+    "reference": "Conditional owner authorization in the Codex release session, 2026-12-13",
+    "reviewed_at": "2026-12-13T14:24:57Z"
+  }
+}
