@@ -1,0 +1,64 @@
+{
+  "schema": "testence/acceptance-receipt/1",
+  "task_ids": [
+    "S3-09"
+  ],
+  "source": {
+    "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d",
+    "dirty": false,
+    "materialized_digest": "sha256:05ceee999a9496edc69d4d747d3d11ed2879edd5609c45f4adef74483bbf7a12"
+  },
+  "subjects": [
+    {
+      "path": "dist/reproducible-build.json",
+      "bytes": 841,
+      "sha256": "adf44649be3adacd4e0b26f5cc9fb5d5b079cb130b48cba56461805e8250af5a"
+    },
+    {
+      "path": "dist/testence-0.1.0-py3-none-any.whl",
+      "bytes": 567029,
+      "sha256": "1d73eb18238b5672c052a20bcc4e90777dd0517baab307555fc15a7e19434d5a"
+    },
+    {
+      "path": "dist/testence-0.1.0.tar.gz",
+      "bytes": 817595,
+      "sha256": "81355e044720d88465400a07932d277a0d426906d5ed8ae1f9bacf9077303a3b"
+    }
+  ],
+  "status": "passed",
+  "skipped": [],
+  "check_ids": [
+    "OWNER-01"
+  ],
+  "profile": "external",
+  "evidence_kind": "external_review",
+  "producer": {
+    "tool": "release-owner-review",
+    "version": "1",
+    "runner": "kiselas"
+  },
+  "environment": {
+    "repository": "https://github.com/kiselas/testence",
+    "release": "0.1.0"
+  },
+  "command": null,
+  "expected": {
+    "decision": "accepted",
+    "scope": "stable-core"
+  },
+  "observed": {
+    "decision": "accepted",
+    "authorization": "Publish Testence 0.1.0 for stable pytest and Chromium replay. Keep integrations experimental and preserve full R1 requirements."
+  },
+  "limitations": [
+    "The owner chose this limited stable scope before the build. The timestamp records when the authorization was bound to verified bytes. No subsequent independent review or full R1 acceptance is claimed."
+  ],
+  "artifacts": [],
+  "review": {
+    "reviewer": "kiselas",
+    "scope_digest": "sha256:05ceee999a9496edc69d4d747d3d11ed2879edd5609c45f4adef74483bbf7a12",
+    "decision": "accepted",
+    "reference": "Owner authorization of the 0.1.0 stable-core release on 2026-12-18",
+    "reviewed_at": "2026-12-18T17:12:09Z"
+  }
+}
