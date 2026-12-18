@@ -26,6 +26,33 @@ ROOT = Path(__file__).parents[1]
 pytest.importorskip("xdist")
 
 
+@pytest.mark.parametrize(
+    ("installed", "suffix"),
+    [("3.6.1", "z"), ("3.7.0", "a_z"), ("3.8.0", "a_z")],
+)
+def test_group_identity_uses_the_installed_scheduler(monkeypatch, installed, suffix):
+    from testence import schedule
+    from testence.pytest_plugin import _test_id
+
+    markers = [pytest.mark.xdist_group(name="z").mark, pytest.mark.xdist_group("a").mark]
+    original = "test_group.py::test_order[value@z]"
+    item = SimpleNamespace(
+        nodeid=original + "@" + suffix,
+        iter_markers=lambda: iter(markers),
+        get_closest_marker=lambda name: markers[0],
+    )
+    monkeypatch.setattr(schedule, "version", lambda name: installed)
+    schedule._single_group_xdist.cache_clear()
+    try:
+        assert schedule.xdist_groups(item) == ["a", "z"]
+        assert schedule.xdist_group_key(item) == suffix
+        assert _test_id(item) == original
+        item.nodeid = original + "@unrelated"
+        assert _test_id(item) == item.nodeid
+    finally:
+        schedule._single_group_xdist.cache_clear()
+
+
 def _history(runs: Path, run_id: str, durations: dict[str, float], **extra: Any) -> None:
     directory = runs / run_id
     directory.mkdir(parents=True)

@@ -222,6 +222,7 @@ def _group_assignments(
         {
             "nodeid": row["nodeid"],
             "groups": row["groups"],
+            "group_key": row["group_key"],
             "workers": sorted(started.get(row["nodeid"], set())),
         }
         for row in nodes

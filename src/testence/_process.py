@@ -163,7 +163,9 @@ def _gate_directory() -> Iterator[Path]:
             for delay in (0.01, 0.02, 0.04, 0.08):
                 time.sleep(delay)
                 try:
-                    root.rmdir()
+                    # Use the same entry point as tempfile. Python 3.10's
+                    # Path.rmdir holds an early copy of os.rmdir.
+                    os.rmdir(root)
                     break
                 except FileNotFoundError:
                     break

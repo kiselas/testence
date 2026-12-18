@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import pytest
 
-from testence.schedule import xdist_groups
+from testence.schedule import xdist_group_key, xdist_groups
 
 _CHANGED = "debug collection changed since preflight; no test body executed"
 
@@ -23,6 +23,7 @@ def _snapshot(session: pytest.Session) -> dict[str, Any]:
             {
                 "nodeid": item.nodeid,
                 "groups": xdist_groups(item),
+                "group_key": xdist_group_key(item),
                 "parallel_declared": item.get_closest_marker("testence_parallel") is not None,
                 "namespace_fixture": "testence_namespace" in getattr(item, "fixturenames", ()),
             }
@@ -72,8 +73,8 @@ class Selection:
             if not expected.pop("distributed") or expected.pop("dist") != node.config.option.dist:
                 raise pytest.UsageError(_CHANGED)
             for row in expected["nodes"]:
-                if row["groups"]:
-                    row["nodeid"] += "@" + "_".join(row["groups"])
+                if row["group_key"] is not None:
+                    row["nodeid"] += "@" + row["group_key"]
             self.expected_digest = _digest(expected)
         node.workerinput["testence_debug_receipt"] = str(self.path.with_name(uuid4().hex))
 

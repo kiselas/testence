@@ -42,7 +42,13 @@ from testence.isolation import TestNamespace
 from testence.oracle_suggest import net_digest
 from testence.persistence import PersistenceTracker, Rule, persistence_rules
 from testence.reruns import RERUNS_ENV, Reruns, rerun_count
-from testence.schedule import SCHEDULES, durations_from_history, longest_first, xdist_groups
+from testence.schedule import (
+    SCHEDULES,
+    durations_from_history,
+    longest_first,
+    xdist_group_key,
+    xdist_groups,
+)
 from testence.testplan import (
     ALLURE_TESTPLAN_ENV,
     UNRESOLVED_POLICIES,
@@ -632,11 +638,6 @@ def _resolve_contract(
     )
 
 
-def _xdist_group(item: pytest.Item) -> str | None:
-    names = xdist_groups(item)
-    return "_".join(names) if names else None
-
-
 class _LongestFirst:
     """Orders a worker's collection by the controller's durations, after every other
     plugin has filtered it. Every worker gets the same durations and sorts stably, so
@@ -674,7 +675,7 @@ class _LongestFirst:
             items,
             self.durations,
             nodeid=_test_id,
-            group=_xdist_group,
+            group=xdist_group_key,
             prefetch_workers=self.workers if self.grouped else 0,
         )
 
@@ -1273,8 +1274,8 @@ def _test_id(item: pytest.Item) -> str:
 
     The full node ID is the collision-free source identity until schema /2 introduces
     an explicit logical case_id; display names stay separate for reports. Under
-    ``--dist loadgroup`` xdist appends ``@`` and the sorted, ``_``-joined names of the
-    item's ``xdist_group`` markers to the node ID so its scheduler can keep a group on
+    ``--dist loadgroup`` xdist appends ``@`` and the installed version's group
+    key to the node ID so its scheduler can keep a group on
     one worker. That suffix names a scheduling choice, not the test: taken into the
     ledger it gave two variants of one test two case IDs, both different from the
     serial run. The suffix is rebuilt from the item's own markers and removed only
@@ -1282,10 +1283,9 @@ def _test_id(item: pytest.Item) -> str:
     Lifecycle bookkeeping keeps ``item.nodeid``: pytest reports that one to hooks.
     """
     nodeid = item.nodeid
-    names = xdist_groups(item)
-    suffix = "@" + "_".join(names)
-    if names and nodeid.endswith(suffix):
-        return nodeid[: -len(suffix)]
+    group = xdist_group_key(item)
+    if group is not None:
+        return nodeid.removesuffix("@" + group)
     return nodeid
 
 

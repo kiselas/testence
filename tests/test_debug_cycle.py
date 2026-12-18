@@ -321,6 +321,10 @@ def test_parallel_debug_groups_preserve_serial_identity(grouped, monkeypatch):
     assignments = result["group_assignments"]
     assert [row["nodeid"] for row in assignments] == serial["selected"]
     assert assignments[-1]["groups"] == ["other", "second"]
+    from importlib.metadata import version
+
+    nearest = version("pytest-xdist").startswith("3.6.")
+    assert assignments[-1]["group_key"] == ("other" if nearest else "other_second")
     assert all(len(row["workers"]) == 1 for row in assignments)
     assert len({row["workers"][0] for row in assignments[:6]}) == 1
     assert len(list(grouped.glob("ran-gw*"))) == 6

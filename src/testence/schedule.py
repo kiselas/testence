@@ -19,6 +19,8 @@ import json
 import math
 import statistics
 from collections.abc import Callable, Iterable, Sequence
+from functools import cache
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -35,7 +37,7 @@ Item = TypeVar("Item")
 
 
 def xdist_groups(item: pytest.Item) -> list[str]:
-    """All group names in the order xdist uses for its composite scheduling key."""
+    """Keep all declared groups for diagnostics and preflight drift checks."""
     return sorted(
         {
             str(mark.args[0] if mark.args else mark.kwargs.get("name", "default"))
@@ -43,6 +45,25 @@ def xdist_groups(item: pytest.Item) -> list[str]:
             if mark.name == "xdist_group"
         }
     )
+
+
+@cache
+def _single_group_xdist() -> bool:
+    try:
+        return version("pytest-xdist").startswith("3.6.")
+    except PackageNotFoundError:
+        return False
+
+
+def xdist_group_key(item: pytest.Item) -> str | None:
+    """Rebuild the exact loadgroup suffix used by the installed worker."""
+    names = xdist_groups(item)
+    if len(names) > 1 and _single_group_xdist():
+        # 3.6 selects the nearest marker. 3.7 introduced composite groups.
+        mark = item.get_closest_marker("xdist_group")
+        assert mark is not None
+        return str(mark.args[0] if mark.args else mark.kwargs.get("name", "default"))
+    return "_".join(names) if names else None
 
 
 def durations_from_history(

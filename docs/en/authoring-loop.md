@@ -199,7 +199,9 @@ Debug checks each worker's selection against preflight before scheduling.
 JSON shows `dist`, `distributed` and `xdist_groups`. For grouped tests,
 `group_assignments` lists the unsuffixed pytest ID, the group names and the
 workers observed in the ledger. An empty worker list means no matching start
-was recorded. Multiple group markers form one composite key in xdist.
+was recorded. `group_key` is the scheduler key. xdist 3.6 uses the closest
+marker. Since 3.7 xdist combines sorted group names with underscores.
+All declared groups are checked for changes before execution.
 
 The phase report separates pytest setup/call/teardown, nested browser/auth/recording/close phases, and engine wait operations. Startup subphases are also nested; never add these totals. Summed worker time is not parallel wall time. 36 navigations at 2.4 seconds are 86.4 seconds, or 25.1% of a 344-second serial run. No universal four-worker speedup is promised.
 
