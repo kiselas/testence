@@ -280,7 +280,23 @@ def test_sensitive_scope_never_reaches_questions_or_discovery(project, maps, mon
     report = prepare(project)
     assert report["cases"][0]["status"] == "blocked"
     assert len(maps[0]) == 1 and maps[0][0].name == "Enter"
-    assert "private" not in json.dumps(report)
+    # macOS temp roots commonly start with /private/var. Only the exact
+    # project root in the other case's debug command can account for that
+    # substring. Check the entire report, including both commands.
+    blocked, ready = report["cases"]
+    assert blocked["debug_argv"] is None
+    root = str(project[0].resolve())
+    assert ready["debug_argv"] == [
+        "testence",
+        "debug",
+        "tests/test_login.py::test_02_denied",
+        "--project",
+        root,
+        "--json",
+    ]
+    serialized = json.dumps(report)
+    assert "private'area" not in serialized
+    assert serialized.count("private") == root.count("private")
 
 
 def test_named_scope_and_testid_are_distinct_and_shared_on_resume(project, maps):
