@@ -14,6 +14,7 @@ the page at the failure state IS evidence.
 from __future__ import annotations
 
 import copy
+import math
 import os
 import re
 import shutil
@@ -25,7 +26,7 @@ import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 from urllib.parse import urlsplit
 
 from playwright.sync_api import (
@@ -36,11 +37,15 @@ from playwright.sync_api import (
     Playwright,
     sync_playwright,
 )
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import expect as pw_expect
 
 from testence._process import ProcessTree
 from testence.config import default_browser_channel
+from testence.engine import outcome_snapshot
+from testence.engine.playwright_wait import is_default_test_id, visible_only, wait_text_candidate
+from testence.engine.rendered_text import SELECTOR, rendered_text
 
 from .capabilities import Capability
 from .native_routes import NativeRoutes
@@ -60,6 +65,9 @@ _TAP_BYTE_CAP = 8 * 1024 * 1024
 #: poll. It is still a floor on how late an already completed mutation is observed:
 #: 50 ms was visible on fast React APIs, while 10 ms stays cheap and responsive.
 _POLL_MS = 10
+# Read frequently during a short UI update, then ease off while waiting
+# for the server. After 1.5 s the native expectation takes over.
+_ENABLED_POLL_MS = (15,) * 6 + (30,) * 3 + (60,) * 2 + (120,) * 10
 #: How long each step of ``stop()`` (close the context, close the browser, stop the
 #: driver) may take before the engine's own processes are killed. Normal closes take
 #: well under a second; recorded video can take a few. ``TESTENCE_CLOSE_DEADLINE_S``
@@ -542,6 +550,14 @@ class PlaywrightCdpEngine(Engine):
         if self.cdp_url:
             with self._timed("browser.connect"):
                 self._browser = playwright.chromium.connect_over_cdp(self.cdp_url)
+        # CDP adopts existing contexts. Register once they are connected, before
+        # the first locator initializes Playwright's script on the open page.
+        playwright.selectors.register("testence_rendered", SELECTOR, content_script=True)
+        playwright.selectors.register(
+            "testence_scan", outcome_snapshot.SELECTOR, content_script=True
+        )
+        if self.cdp_url:
+            assert self._browser is not None
             # The context with pages in it is the one that is logged in. Taking
             # contexts[0] blindly can hand back a pristine default context whose
             # cookie jar is empty, which surfaces as "attached browser has no
@@ -630,29 +646,34 @@ class PlaywrightCdpEngine(Engine):
         self._context.set_default_timeout(self.timeout_ms)
         if self.trace != "off":
             # Screenshots and DOM snapshots per action: what the trace viewer replays.
-            self._context.tracing.start(screenshots=True, snapshots=True, sources=False)
+            with self._measure("trace.start", nested_in="context.configure"):
+                self._context.tracing.start(screenshots=True, snapshots=True, sources=False)
             self._tracing = True
         if self.reduce_motion:
             # Both hints, because apps honour either: the media feature for
             # prefers-reduced-motion-aware CSS, the init script for the rest.
-            self._context.add_init_script(_REDUCE_MOTION_JS)
+            with self._measure("motion.script", nested_in="context.configure"):
+                self._context.add_init_script(_REDUCE_MOTION_JS)
         # Attached: reuse the tab that is already open and logged in — opening a
         # fresh one throws away the app instance the long-lived browser exists to
         # keep warm (and leaves a blank tab behind on every run).
-        self._page = (
-            self._context.pages[0]
-            if self.cdp_url and self._context.pages
-            else self._context.new_page()
-        )
+        if self.cdp_url and self._context.pages:
+            self._page = self._context.pages[0]
+        else:
+            with self._measure("page.create", nested_in="context.configure"):
+                self._page = self._context.new_page()
         self._scope = self._page
         self._js_scope = self._page
-        if self.viewport is not None:
-            self._page.set_viewport_size(
-                {"width": self.viewport["width"], "height": self.viewport["height"]}
-            )
-        if self.reduce_motion:
-            self._page.emulate_media(reduced_motion="reduce")
-        self._attach_taps(self._page)
+        if self.viewport is not None or self.reduce_motion:
+            with self._measure("page.emulation", nested_in="context.configure"):
+                if self.viewport is not None:
+                    self._page.set_viewport_size(
+                        {"width": self.viewport["width"], "height": self.viewport["height"]}
+                    )
+                if self.reduce_motion:
+                    self._page.emulate_media(reduced_motion="reduce")
+        with self._measure("page.observers", nested_in="context.configure"):
+            self._attach_taps(self._page)
 
     def sibling(self) -> PlaywrightCdpEngine:
         """A second, isolated session on this engine's browser: its own context, page,
@@ -753,14 +774,16 @@ class PlaywrightCdpEngine(Engine):
             self._tracing = False
             if self.trace == "on" or failed:
                 target = directory / "trace.zip"
-                context.tracing.stop(path=str(target))
+                with self._measure("trace.stop", nested_in="recording"):
+                    context.tracing.stop(path=str(target))
                 saved.append({"kind": "trace", "path": str(target), "redaction": "none"})
             else:
-                context.tracing.stop()
+                with self._measure("trace.stop", nested_in="recording"):
+                    context.tracing.stop()
         if self.video != "off":
             self._close_native_routes()
             videos = [page.video for page in context.pages if page.video is not None]
-            with suppress(Exception):
+            with suppress(Exception), self._measure("context.close"):
                 context.close()
             self._context = None
             self._page = None
@@ -1039,10 +1062,10 @@ class PlaywrightCdpEngine(Engine):
         )
 
     @contextmanager
-    def _timed(self, op: str, detail: str = "") -> Iterator[None]:
-        with self._measure(op, detail):
+    def _timed(self, op: str, detail: str = "") -> Iterator[dict[str, Any]]:
+        with self._measure(op, detail) as record:
             try:
-                yield
+                yield record
                 if self._response_rewrites is not None:
                     self._response_rewrites.check()
             except Exception:
@@ -1051,24 +1074,24 @@ class PlaywrightCdpEngine(Engine):
                 raise
 
     @contextmanager
-    def _measure(self, op: str, detail: str = "") -> Iterator[None]:
+    def _measure(
+        self, op: str, detail: str = "", *, nested_in: str = ""
+    ) -> Iterator[dict[str, Any]]:
         """Record how long an action or wait took, success or not."""
+        record: dict[str, Any] = {"op": op, "detail": detail}
+        if nested_in:
+            record["nested_in"] = nested_in
         started = time.monotonic()
         ok = True
         try:
-            yield
+            yield record
         except BaseException:
             ok = False
             raise
         finally:
-            self._waits.append(
-                {
-                    "op": op,
-                    "detail": detail,
-                    "ms": round((time.monotonic() - started) * 1000, 1),
-                    "ok": ok,
-                }
-            )
+            record["ms"] = round((time.monotonic() - started) * 1000, 1)
+            record["ok"] = ok
+            self._waits.append(record)
 
     # -- targets -----------------------------------------------------------
 
@@ -1227,8 +1250,9 @@ class PlaywrightCdpEngine(Engine):
             and self._app_mounted()
         ):
             path = full[len(self.base_url) :] or "/"
-            with self._timed("open(navigate)", path):
+            with self._timed("open(navigate)", path) as probe:
                 reacted = bool(page.evaluate(_PUSH_ROUTE_JS, [path, _ROUTER_REACTION_MS]))
+                probe["router_probe"] = "mutation" if reacted else "fallback"
             if reacted:
                 return "navigate"
             # The URL changed but nothing on the page did: no router listens to popstate.
@@ -1688,6 +1712,69 @@ class PlaywrightCdpEngine(Engine):
 
     # -- observation -----------------------------------------------------------
 
+    @staticmethod
+    def _wait_for_node(
+        locator: Locator,
+        state: Literal["visible", "hidden", "attached", "detached"],
+        timeout_ms: int,
+        *,
+        text: bool = False,
+    ) -> None:
+        if text and state == "visible":
+            # The full locator is resolved again to confirm rendered text.
+            wait_text_candidate(locator, timeout_ms)
+        elif state == "attached":
+            # A bounded, strict read resolves the element without transferring
+            # an unused ElementHandle. No attribute value is required or retained.
+            locator.get_attribute("", timeout=timeout_ms)
+        else:
+            locator.wait_for(state=state, timeout=timeout_ms)
+
+    def _wait_for_visibility(
+        self,
+        locator: Locator,
+        timeout_ms: int,
+        state: Literal["visible", "hidden", "attached", "detached"] = "visible",
+        *,
+        text: bool = False,
+        outcome: bool = False,
+    ) -> None:
+        """Bound early backoff on a read-only condition under one deadline."""
+        # A native wait backs off enough to miss hundreds of milliseconds
+        # after a short UI update. Keep each probe native (strict, scoped,
+        # and bounded even when the renderer is blocked). In a trace
+        # keep the single call so a passing check shows no timed-out probes.
+        if timeout_ms < 500 or self._tracing:
+            if state == "hidden":
+                pw_expect(locator).to_be_hidden(timeout=timeout_ms)
+            else:
+                locator.wait_for(state=state, timeout=timeout_ms)
+            return
+        deadline = time.monotonic() + timeout_ms / 1000
+        remaining = timeout_ms
+        # Frequent reads for immediate feedback, then a wider window for
+        # debounced and server-driven UI. Bound the total number of calls.
+        # A text update often lands just after the first selector lookup.
+        # Split the first window so a fresh read can begin before backoff.
+        early = (15, 85) if text else (100,)
+        # Playwright 1.62 backs off to 50 ms for a 250 ms budget.
+        # Keep one more window at 20 ms polls for delayed outcomes,
+        # then return to the cheaper cadence for long waits.
+        first_late = 245 if outcome else 250
+        for window in (*early, 100, 100, first_late, 250, 250, 250, 250, 250):
+            if remaining <= window:
+                break
+            try:
+                self._wait_for_node(locator, state, window, text=text)
+                return
+            except PlaywrightTimeoutError:
+                # Only a probe timeout is expected. All other errors
+                # (including strictness and a closed page) propagate at once.
+                remaining = math.ceil((deadline - time.monotonic()) * 1000)
+                if remaining <= 0:
+                    raise
+        self._wait_for_node(locator, state, remaining, text=text)
+
     def expect_text(
         self, target: Target, text: str, timeout_ms: int | None = None, *, exact: bool = True
     ) -> None:
@@ -1700,9 +1787,25 @@ class PlaywrightCdpEngine(Engine):
         matcher: Any = re.compile(rf"^\s*{re.escape(text)}\s*$") if exact else text
         with self._timed("expect_text", f"{target.describe()} {'==' if exact else '~'} {text!r}"):
             try:
-                self._locate(target).filter(has_text=matcher).wait_for(
-                    state="visible", timeout=timeout_ms or self.timeout_ms
-                )
+                locator = self._locate(target).filter(has_text=matcher)
+                budget = timeout_ms or self.timeout_ms
+                deadline = time.monotonic() + budget / 1000
+                self._wait_for_visibility(locator, budget, text=True)
+                # A visible box can contain a hidden success message. Keep
+                # strictness above, then resolve the full locator again with
+                # both text layout and visibility under the same deadline.
+                rendered = visible_only(locator.locator(rendered_text(text, exact)))
+                remaining = math.ceil((deadline - time.monotonic()) * 1000) if budget else 0
+                if budget and remaining <= 0:
+                    raise PlaywrightTimeoutError("no time to confirm rendered text")
+                # The text may be present before its layout is visible.
+                # Bound native backoff on this same strict selector too.
+                if remaining < 500 or self._tracing:
+                    rendered.get_attribute("", timeout=remaining)
+                else:
+                    self._wait_for_visibility(rendered, remaining, state="attached")
+                if budget and time.monotonic() > deadline:
+                    raise PlaywrightTimeoutError("late rendered text")
             except PlaywrightTimeoutError as exc:
                 # A completed wait for text that never appeared is the product
                 # disagreeing with the test, exactly as in expect_visible; reports
@@ -1715,9 +1818,7 @@ class PlaywrightCdpEngine(Engine):
     def expect_visible(self, target: Target, timeout_ms: int | None = None) -> None:
         with self._timed("expect_visible", target.describe()):
             try:
-                self._locate(target).wait_for(
-                    state="visible", timeout=timeout_ms or self.timeout_ms
-                )
+                self._wait_for_visibility(self._locate(target), timeout_ms or self.timeout_ms)
             except PlaywrightTimeoutError as exc:
                 raise AssertionError(f"target did not become visible: {target.describe()}") from exc
 
@@ -1759,13 +1860,16 @@ class PlaywrightCdpEngine(Engine):
 
     # -- state assertions ---------------------------------------------------
     #
-    # Each is one Playwright web-first assertion: it retries until the state holds or
+    # Each is one observation: it waits until the state holds or
     # the timeout ends, and a completed wait that never saw the state raises
     # AssertionError — the product disagreeing, reported as ``failed``, never as an
     # environment failure (the rule expect_text and expect_visible follow).
 
-    def _assert_state(self, op: str, detail: str, check: Callable[[], None]) -> None:
+    def _assert_state(
+        self, op: str, detail: str, timeout_ms: int, check: Callable[[], None]
+    ) -> None:
         with self._timed(op, detail):
+            deadline = time.monotonic() + timeout_ms / 1000
             try:
                 check()
             except AssertionError as exc:
@@ -1773,62 +1877,200 @@ class PlaywrightCdpEngine(Engine):
                 lines = [line for line in str(exc).splitlines() if line.strip()]
                 summary = "; ".join(lines[:3]) if lines else type(exc).__name__
                 raise AssertionError(f"{op} {detail}: {summary}") from exc
+            # A native expectation can finish its first read on an occupied
+            # renderer after the requested timeout. Only timely replies count.
+            if timeout_ms > 0 and time.monotonic() > deadline:
+                raise AssertionError(f"{op} {detail}: no confirmation within {timeout_ms} ms")
 
     def expect_hidden(self, target: Target, timeout_ms: int | None = None) -> None:
         timeout = timeout_ms or self.timeout_ms
-        self._assert_state(
-            "expect_hidden",
-            target.describe(),
-            lambda: pw_expect(self._locate(target)).to_be_hidden(timeout=timeout),
-        )
+
+        def check() -> None:
+            try:
+                self._wait_for_visibility(self._locate(target), timeout, "hidden")
+            except PlaywrightTimeoutError as exc:
+                raise AssertionError(f"target did not become hidden within {timeout} ms") from exc
+            except PlaywrightError as exc:
+                # Match to_be_hidden's assertion verdict for an ambiguous locator.
+                if "strict mode violation:" in str(exc):
+                    raise AssertionError(str(exc)) from exc
+                raise
+
+        self._assert_state("expect_hidden", target.describe(), timeout, check)
 
     def expect_value(self, target: Target, value: str, timeout_ms: int | None = None) -> None:
         timeout = timeout_ms or self.timeout_ms
+
+        def check() -> None:
+            locator = self._locate(target)
+            self._wait_for_state(
+                timeout,
+                f"value did not match within {timeout} ms",
+                lambda ms: locator.input_value(timeout=ms) == value,
+                lambda ms: pw_expect(locator).to_have_value(value, timeout=ms),
+            )
+
         self._assert_state(
             "expect_value",
             f"{target.describe()} == {value!r}",
-            lambda: pw_expect(self._locate(target)).to_have_value(value, timeout=timeout),
+            timeout,
+            check,
         )
 
     def input_value(self, target: Target) -> str:
         with self._timed("input_value", target.describe()):
             return self._locate(target).input_value(timeout=self.timeout_ms)
 
-    def visible_outcomes(self, outcomes: dict[str, Target]) -> list[str]:
+    def preexisting_outcomes(self, outcomes: dict[str, Target]) -> list[str]:
+        """Check the precondition once across independent top-level test IDs."""
+        if (
+            self._tracing
+            or self._scope is not self._page
+            or len(outcomes) < 6
+            or not all(
+                t.kind == "testid" and t.within is None and t.nth is None for t in outcomes.values()
+            )
+        ):
+            return self.visible_outcomes(outcomes)
+        # A match signals either visibility or a second node, even if both
+        # are hidden. Never let a transient signal clear the way for a click.
+        if not self._outcome_probe(outcomes).count():
+            return []
+        existing = self.visible_outcomes(outcomes)
+        if not existing:
+            raise AssertionError("outcome changed during the pre-action check")
+        return existing
+
+    def visible_outcomes(
+        self, outcomes: dict[str, Target], *, deadline: float | None = None
+    ) -> list[str]:
+        if (
+            self._pw is not None
+            and self._page is not None
+            and self._scope is self._page
+            and len(outcomes) > 1
+            and all(
+                t.kind == "testid" and t.within is None and t.nth is None for t in outcomes.values()
+            )
+        ):
+            names = list(outcomes)
+            visible, duplicate = outcome_snapshot.snapshot(
+                self._require_page(),
+                [self._locate(t) for t in outcomes.values()],
+                self.timeout_ms,
+                deadline,
+            )
+            if duplicate is not None:
+                name = names[duplicate]
+                raise AssertionError(
+                    f"outcome {name!r} is ambiguous: {self.describe_matches(outcomes[name])}"
+                )
+            return [names[i] for i in visible]
         found = []
         for name, target in outcomes.items():
-            locator = self._locate(target)
-            if locator.count() > 1:
+            try:
+                # Strict even with one visible and one hidden match. Reading
+                # the count first would query a different instant in the DOM.
+                if self._locate(target).is_visible():
+                    found.append(name)
+            except PlaywrightError as exc:
+                if "strict mode violation" not in str(exc):
+                    raise
                 raise AssertionError(
                     f"outcome {name!r} is ambiguous: {self.describe_matches(target)}"
-                )
-            if locator.is_visible():
-                found.append(name)
+                ) from exc
         return found
+
+    def _outcome_probe(self, outcomes: dict[str, Target]) -> Locator:
+        # Wake up on a visible result OR a duplicate, even two hidden ones.
+        # The first match is only a signal. It never picks the winner.
+        wake: Locator | None = None
+        for target in outcomes.values():
+            locator = self._locate(target)
+            ready = locator.locator(":scope:visible").or_(locator.nth(1))
+            wake = ready if wake is None else wake.or_(ready)
+        assert wake is not None  # wait_for_outcome requires at least one target
+        return wake.first
 
     def wait_for_outcome(self, outcomes: dict[str, Target], timeout_ms: int) -> str:
         deadline = time.monotonic() + timeout_ms / 1000
         with self._timed("wait_for_outcome"):
-            while True:
-                found = self.visible_outcomes(outcomes)
+            # A single traced wait can back off for 500 ms and skip a
+            # transient conflict. Keep full scans in traces without
+            # recording timed-out probes for a successful action.
+            if not outcomes:
+                raise ValueError("at least one outcome is required")
+            signal = None if self._tracing else self._outcome_probe(outcomes)
+            while (remaining := deadline - time.monotonic()) > 0:
+                if signal is not None:
+                    # Stay inside the short windows of _wait_for_visibility
+                    # even when the action has a much longer deadline.
+                    window = min(2000, math.ceil(remaining * 1000))
+                    try:
+                        self._wait_for_visibility(signal, window, "attached", outcome=True)
+                    except PlaywrightTimeoutError:
+                        continue
+                    if time.monotonic() > deadline:
+                        break
+                # A signal can disappear. Recheck every declared result
+                # strictly, including different names for the same node.
+                try:
+                    found = self.visible_outcomes(outcomes, deadline=deadline)
+                except PlaywrightTimeoutError:
+                    break
                 if len(found) > 1:
                     raise AssertionError(f"conflicting outcomes visible: {found}")
-                if found:
+                if found and time.monotonic() <= deadline:
                     return found[0]
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise AssertionError(
-                        f"outcome unobserved within {timeout_ms} ms; no silent rejection established"
-                    )
-                self._require_page().wait_for_timeout(min(50, remaining * 1000))
+                if signal is None and (remaining := deadline - time.monotonic()) > 0:
+                    self._require_page().wait_for_timeout(min(50, remaining * 1000))
+            raise AssertionError(
+                f"outcome unobserved within {timeout_ms} ms; no silent rejection established"
+            )
 
     def expect_count(self, target: Target, count: int, timeout_ms: int | None = None) -> None:
         timeout = timeout_ms or self.timeout_ms
-        self._assert_state(
-            "expect_count",
-            f"{target.describe()} == {count}",
-            lambda: pw_expect(self._locate(target)).to_have_count(count, timeout=timeout),
-        )
+
+        def check() -> None:
+            locator = self._locate(target)
+            # A native count may select the first of several matching frames.
+            # Keep frame resolution strict even in a trace or short wait.
+            native = self._scope is None and (timeout < 500 or self._tracing)
+            if native or type(count) is not int or count < 0:
+                pw_expect(locator).to_have_count(count, timeout=timeout)
+                return
+            try:
+                if count:
+                    # In one selector resolution, item N must exist and be last.
+                    last = locator.nth(count - 1).and_(locator.last)
+                    self._wait_for_visibility(last, timeout, "attached")
+                else:
+                    self._wait_for_visibility(locator.first, timeout, "detached")
+            except PlaywrightTimeoutError as exc:
+                raise AssertionError(f"count did not match within {timeout} ms") from exc
+            except PlaywrightError as exc:
+                # Match the native assertion for malformed selectors. Transport
+                # errors, including a closed page, must still reach the caller.
+                reason = (
+                    str(exc)
+                    .partition("\n")[0]
+                    .removeprefix("Locator.wait_for: ")
+                    .removeprefix("Locator.get_attribute: ")
+                )
+                if reason.startswith(
+                    (
+                        "Unexpected token ",
+                        "Unknown engine ",
+                        "SyntaxError: ",
+                        "Error: Unknown attribute ",
+                        "Error: Selector ",
+                        "Error: strict mode violation:",
+                    )
+                ):
+                    raise AssertionError(str(exc)) from exc
+                raise
+
+        self._assert_state("expect_count", f"{target.describe()} == {count}", timeout, check)
 
     def expect_enabled(
         self, target: Target, enabled: bool = True, timeout_ms: int | None = None
@@ -1837,27 +2079,113 @@ class PlaywrightCdpEngine(Engine):
         self._assert_state(
             "expect_enabled" if enabled else "expect_disabled",
             target.describe(),
-            lambda: pw_expect(self._locate(target)).to_be_enabled(enabled=enabled, timeout=timeout),
+            timeout,
+            lambda: self._wait_for_enabled(self._locate(target), enabled, timeout),
         )
+
+    def _wait_for_enabled(self, locator: Locator, enabled: bool, timeout_ms: int) -> None:
+        state = "enabled" if enabled else "disabled"
+        # A missing target never supplies evidence that the control is disabled.
+        self._wait_for_state(
+            timeout_ms,
+            f"target did not become {state} within {timeout_ms} ms",
+            lambda ms: (
+                locator.is_enabled(timeout=ms) if enabled else locator.is_disabled(timeout=ms)
+            ),
+            lambda ms: pw_expect(locator).to_be_enabled(enabled=enabled, timeout=ms),
+            locator_errors_as_assertions=False,
+        )
+
+    def _wait_for_state(
+        self,
+        timeout_ms: int,
+        failure: str,
+        read: Callable[[int], bool],
+        native: Callable[[int], None],
+        *,
+        locator_errors_as_assertions: bool = True,
+    ) -> None:
+        """Check the same strict locator under one deadline, including driver time."""
+        deadline = time.monotonic() + timeout_ms / 1000
+        remaining = timeout_ms
+        if timeout_ms >= 500 and not self._tracing:
+            pending = False
+            for gap in _ENABLED_POLL_MS:
+                if remaining <= gap + 100 and not pending:
+                    break
+                before = time.monotonic()
+                try:
+                    if read(min(remaining, 100)) and time.monotonic() <= deadline:
+                        return
+                    pending = False
+                except PlaywrightTimeoutError:
+                    # The target may still be attaching or the renderer may
+                    # be blocked. Never swallow a strictness or dispatch error.
+                    pending = True
+                except PlaywrightError as exc:
+                    # Preserve the native expectation's verdict for an invalid
+                    # element. Ignore locator text embedded in the call log.
+                    reason = str(exc).partition("\n")[0].partition(": Error: ")[2]
+                    if locator_errors_as_assertions and (
+                        reason.startswith("strict mode violation:")
+                        or reason == "Not a checkbox or radio button"
+                        or reason == "Node is not an <input>, <textarea> or <select> element"
+                    ):
+                        raise AssertionError(str(exc)) from exc
+                    raise
+                pause = min(gap, remaining) - (time.monotonic() - before) * 1000
+                if pause > 0:
+                    self._require_page().wait_for_timeout(pause)
+                remaining = math.ceil((deadline - time.monotonic()) * 1000)
+                if remaining <= 0:
+                    raise AssertionError(failure)
+        # Preserve native diagnostics, one operation in traces and the long
+        # tail for slow server responses without polling for the whole timeout.
+        native(remaining)
+        # Preserve the specific state diagnostic for a late native answer.
+        if time.monotonic() > deadline:
+            raise AssertionError(failure)
 
     def expect_checked(
         self, target: Target, checked: bool = True, timeout_ms: int | None = None
     ) -> None:
         timeout = timeout_ms or self.timeout_ms
+
+        def check() -> None:
+            locator = self._locate(target)
+            self._wait_for_state(
+                timeout,
+                f"checked state did not match within {timeout} ms",
+                lambda ms: locator.is_checked(timeout=ms) is checked,
+                lambda ms: pw_expect(locator).to_be_checked(checked=checked, timeout=ms),
+            )
+
         self._assert_state(
             "expect_checked" if checked else "expect_unchecked",
             target.describe(),
-            lambda: pw_expect(self._locate(target)).to_be_checked(checked=checked, timeout=timeout),
+            timeout,
+            check,
         )
 
     def expect_attribute(
         self, target: Target, name: str, value: str, timeout_ms: int | None = None
     ) -> None:
         timeout = timeout_ms or self.timeout_ms
+
+        def check() -> None:
+            locator = self._locate(target)
+            self._wait_for_state(
+                timeout,
+                f"attribute did not match within {timeout} ms",
+                lambda ms: value is not None and locator.get_attribute(name, timeout=ms) == value,
+                lambda ms: pw_expect(locator).to_have_attribute(name, value, timeout=ms),
+            )
+
         self._assert_state(
             "expect_attribute",
             f"{target.describe()} [{name}] == {value!r}",
-            lambda: pw_expect(self._locate(target)).to_have_attribute(name, value, timeout=timeout),
+            timeout,
+            check,
         )
 
     def expect_url(
@@ -1881,11 +2209,56 @@ class PlaywrightCdpEngine(Engine):
         else:
             expected = re.compile(re.escape(str(contains)))
             detail = f"contains {contains!r}"
+
         self._assert_state(
             "expect_url",
             detail,
-            lambda: pw_expect(self._require_page()).to_have_url(expected, timeout=timeout),
+            timeout,
+            lambda: self._wait_for_url(expected, timeout),
         )
+
+    def _wait_for_url(self, expected: str | re.Pattern[str], timeout_ms: int) -> None:
+        page = self._require_page()
+        if timeout_ms < 500 or self._tracing:
+            pw_expect(page).to_have_url(expected, timeout=timeout_ms)
+            return
+        deadline = time.monotonic() + timeout_ms / 1000
+
+        def budget() -> int:
+            remaining = math.ceil((deadline - time.monotonic()) * 1000)
+            if remaining <= 0:
+                raise AssertionError(f"URL did not match within {timeout_ms} ms")
+            return remaining
+
+        def matches(url: str) -> bool:
+            return (
+                url == expected if isinstance(expected, str) else expected.search(url) is not None
+            )
+
+        # A navigation event can wake us early. Only a fresh native expectation
+        # on the top-level page can confirm a match, even for the current URL.
+        if not matches(page.url):
+            try:
+                page.wait_for_event(
+                    "framenavigated",
+                    predicate=lambda frame: frame == page.main_frame and matches(frame.url),
+                    timeout=min(1500, timeout_ms - 150),
+                )
+            except PlaywrightTimeoutError:
+                pass
+
+        # A native expectation's first read can outlive its timeout on a
+        # blocked renderer. Wait for a bounded reply first. A document with
+        # its root removed still has a URL, so either root state is valid.
+        root = page.locator(":root").first
+        state: Literal["attached", "detached"] = "attached"
+        while True:
+            try:
+                self._wait_for_node(root, state, min(100, budget()))
+                break
+            except PlaywrightTimeoutError:
+                state = "detached" if state == "attached" else "attached"
+        pw_expect(page).to_have_url(expected, timeout=budget())
 
     def wait_while_visible(self, target: Target, timeout_ms: int | None = None) -> None:
         with self._timed("wait_while_visible", target.describe()):
@@ -2509,6 +2882,32 @@ class PlaywrightCdpEngine(Engine):
             classes: [...el.classList].slice(0, 5),
         };
     }"""
+    # Only the constant function above is interpolated. The locator and
+    # everything read from the page remain data, never JavaScript source.
+    _FIRST_FINGERPRINT = f"elements => elements.length ? ({_FINGERPRINT_FN})(elements[0]) : null"
+    # Diagnostic snapshot only. Look for an exact match in the light DOM
+    # before visiting open shadow trees in host order. Never wait for a node.
+    _TEST_ID_FINGERPRINT = """id => {
+        const simple = /^[A-Za-z0-9_-]+$/.test(id);
+        const first = root => {
+            if (simple) {
+                const node = root.querySelector('[data-testid="' + id + '"]');
+                if (node) return node;
+            } else {
+                for (const node of root.querySelectorAll('[data-testid]')) {
+                    if (node.getAttribute('data-testid') === id) return node;
+                }
+            }
+            for (const host of root.querySelectorAll('*')) {
+                if (!host.shadowRoot) continue;
+                const match = first(host.shadowRoot);
+                if (match) return match;
+            }
+            return null;
+        };
+        const element = first(document);
+        return element && (__FINGERPRINT__)(element);
+    }""".replace("__FINGERPRINT__", _FINGERPRINT_FN)
 
     def describe_matches(self, target: Target) -> str:
         """What the target resolves to right now, for a failure message.
@@ -2575,6 +2974,23 @@ class PlaywrightCdpEngine(Engine):
             hints
         )
 
+    @staticmethod
+    def _valid_fingerprint(value: Any) -> bool:
+        # A page can interfere with Playwright's main-world evaluation.
+        # Malformed output must not overwrite a known-good diagnostic.
+        return (
+            isinstance(value, dict)
+            and value.keys() == {"tag", "text", "classes", "id", "testid", "role", "ariaLabel"}
+            and isinstance(value["tag"], str)
+            and isinstance(value["text"], str)
+            and isinstance(value["classes"], list)
+            and all(isinstance(item, str) for item in value["classes"])
+            and all(
+                value[k] is None or isinstance(value[k], str)
+                for k in ("id", "testid", "role", "ariaLabel")
+            )
+        )
+
     def element_fingerprint(self, target: Target) -> dict[str, Any]:
         """Multi-attribute fingerprint captured on green runs; heal-diff fuel.
 
@@ -2584,17 +3000,26 @@ class PlaywrightCdpEngine(Engine):
         avoids the old count-then-evaluate pair of browser round-trips.
         """
         try:
-            fingerprint = self._locate(target).evaluate_all(
-                "(elements, source) => elements.length ? eval(source)(elements[0]) : null",
-                self._FINGERPRINT_FN,
-            )
-            return fingerprint or {}
+            locator = self._locate(target)
+            if (
+                target.kind == "testid"
+                and target.within is None
+                and target.nth is None
+                and self._scope is self._page
+                and not self._tracing
+                and is_default_test_id(locator, target.value)
+            ):
+                fingerprint = self._require_page().evaluate(self._TEST_ID_FINGERPRINT, target.value)
+                if not isinstance(fingerprint, dict) or fingerprint.get("testid") != target.value:
+                    return {}
+            else:
+                fingerprint = locator.evaluate_all(self._FIRST_FINGERPRINT)
+            return fingerprint if self._valid_fingerprint(fingerprint) else {}
         except Exception:  # noqa: BLE001 - browser evidence is best-effort
             return {}
 
     def candidate_elements(self) -> list[dict[str, Any]]:
-        script = """(fpSource) => {
-            const fpOf = eval(fpSource);
+        script = """fpOf => {
             const sel = 'button, a, input, select, textarea, [role], [aria-label],'
                       + ' [data-testid], h1, h2, h3, li, label';
             const squash = text => (text || '').replace(/\\s+/g, ' ').trim();
@@ -2642,7 +3067,28 @@ class PlaywrightCdpEngine(Engine):
             }).filter(Boolean);
         }"""
         try:
-            return self._require_page().evaluate(script, self._FINGERPRINT_FN)
+            rows = self._require_page().evaluate(f"() => ({script})({self._FINGERPRINT_FN})")
+            # Do not silently drop a malformed row and turn an ambiguous
+            # suggestion into a unique one.
+            if not isinstance(rows, list) or len(rows) > 2000:
+                return []
+            for row in rows:
+                if (
+                    not isinstance(row, dict)
+                    or row.keys() != {"target", "fingerprint"}
+                    or not self._valid_fingerprint(row["fingerprint"])
+                ):
+                    return []
+                target = row["target"]
+                if (
+                    not isinstance(target, dict)
+                    or target.keys() != {"kind", "value", "name"}
+                    or target["kind"] not in ("testid", "role", "css", "text")
+                    or not isinstance(target["value"], str)
+                    or (target["name"] is not None and not isinstance(target["name"], str))
+                ):
+                    return []
+            return rows
         except Exception:  # noqa: BLE001 - browser evidence is best-effort
             return []
 

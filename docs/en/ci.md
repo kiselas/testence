@@ -206,3 +206,45 @@ prove`, `ci summary` and the receipt (`quality.negative_proof.controls`, `blunt:
 blunt for `proven` to say much ([ADR-0033](adr/0033-negative-proof.md#tripwire)); the
 warning does not change the exit code. Each control costs one more run, and some
 claims have no honest control, so `proven` is a stricter level for the claims that matter most, not the default.
+
+### Negative proof by variant
+
+With negative runs the summary shows both claims and variant-claim bindings.
+The default `proven` gate still accepts one proof per claim. Add
+`--require-variant-proof` to `ci evaluate` to require proof for each observed
+project, plan, case, variant and required claim. The matching test must fail
+a required assertion of that claim with the same assertion ID and unchanged
+test and plan digests. A single failure can prove a binding with multiple
+assertions. Repeated evidence counts once. Missing proof gives quality exit 10.
+
+A deleted variant can disappear from all logs. Keep a reviewed JSON file
+outside the test author's control to pin the complete set of bindings. This
+example assumes one binding in the project.
+
+```bash
+testence ci evaluate runs/green --run-id green --test-exit 0 \
+  --quality-mode proven --ui-plan plan.json --negative-run runs/drop-save \
+  --require-variant-proof --variant-inventory reviewed.json -o ci.json
+testence ci summary runs/green --negative-run runs/drop-save --variant-inventory reviewed.json
+```
+
+```json
+{
+  "schema": "testence/variant-inventory/1",
+  "project_id": "shop",
+  "bindings": [
+    {"plan_id": "checkout", "case_id": "save", "variant_id": "default",
+     "claim_id": "shop.persisted", "controls": ["drop-save"]}
+  ]
+}
+```
+
+`--variant-inventory` implies strict checking in `ci evaluate`. A missing or
+unexpected binding fails quality. A malformed inventory is a usage error.
+The optional nonempty `controls` list narrows the controls that may prove a
+binding to any one of the listed names. Every binding still needs proof.
+The full list, matching test IDs, credited `failed_assertion_ids`, controls
+outside the scope (`not_applicable`) and inventory digest are in
+`quality.negative_proof.variants`. The summary lists up to ten gaps and
+does not gate CI. Older validators of the closed v1 receipt schema should be
+updated before consuming new proven receipts.

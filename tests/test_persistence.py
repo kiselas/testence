@@ -1,0 +1,269 @@
+"""An HTTP call next to a comparison is not proof of persistence."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import jsonschema
+import pytest
+
+from testence.assurance import evaluate_attempt
+from testence.ci import evaluate_ci
+from testence.contracts import PlanSpec, load_plan
+from testence.contracts._validation import ContractError
+from testence.export import LoadedRun
+from testence.metrics import load_run
+from testence.persistence import PersistenceTracker, ReadGuard, Rule, persistence_rules
+from testence.ui_policy import ui_plan_errors
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _run(directory, group):
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "bench/persistence_proof.py"),
+            "--group",
+            group,
+            "--out",
+            str(directory),
+        ],
+        cwd=ROOT,
+        timeout=300,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return json.loads((directory / "result.json").read_text())
+
+
+@pytest.fixture(scope="module")
+def successful(tmp_path_factory):
+    directory = tmp_path_factory.mktemp("proof") / "valid"
+    data = _run(directory, "valid")
+    assert data["pytest"] == data["quality"] == 0
+    assert data["attempts"] == 4
+    return directory, load_run(directory / "runs" / data["id"])
+
+
+def _events(events, variant="reference"):
+    return [deepcopy(e) for e in events if str(e.get("test", "")).endswith(f"[{variant}]")]
+
+
+def test_green_shortcuts_fail_assurance_with_and_without_external_review(tmp_path):
+    folder = tmp_path / "gaps"
+    report = _run(folder, "gaps")
+    assert report["pytest"] == 0 and report["quality"] == 10
+    assert len(report["results"]) == 14 and set(report["results"].values()) == {"unverified"}
+    ci = evaluate_ci(run_dir=folder / "runs" / report["id"], run_id=report["id"], test_exit=0)
+    assert ci["quality"]["mode"] == "assurance" and ci["final_exit"] == 10
+    assert any("unverified persistence a.stored" in e for e in ci["quality"]["errors"])
+    details = json.loads((folder / "ci.json").read_text())["quality"]["errors"]
+    for variant in report["results"]:
+        assert any(
+            f"[{variant}]" in error and "unverified persistence" in error for error in details
+        )
+
+
+def test_one_api_event_or_two_even_when_polling(successful):
+    _, events = successful
+    for name in ("reference", "helper", "delayed", "stable"):
+        rows = _events(events, name)
+        attempt = next(e for e in rows if e["kind"] == "test.end")
+        assert attempt["assurance"] == "verified"
+        calls = [e for e in rows if e["kind"] == "api.request"]
+        writes = [e for e in rows if e["kind"] == "persistence.write"]
+        assert len(writes) == 1 and len(calls) == (2 if name in {"delayed", "stable"} else 1)
+        link = next(e for e in rows if e.get("assertion_id") == "a.stored")["persistence"]
+        assert link["read_id"] == calls[-1]["event_id"]
+        assert link["write_id"] == writes[0]["event_id"]
+        assert all(e["write_id"] == link["write_id"] for e in calls)
+        assert link["calls"] == calls[-1].get("attempts", 1)
+        if len(calls) == 2:
+            assert link["calls"] >= 3
+
+
+def test_declared_events_match_public_schema(successful):
+    _, events = successful
+    schema = ROOT / "src/testence/contracts/schemas/evidence.schema.json"
+    validator = jsonschema.Draft202012Validator(json.loads(schema.read_text()))
+    for row in _events(events):
+        validator.validate(row)
+        if row["kind"] == "persistence.write":
+            assert not validator.is_valid({**row, "status": 503})
+        if row["kind"] == "oracle":
+            assert not validator.is_valid({**row, "persistence": {}})
+
+
+def test_interleaved_diagnostic_does_not_change_explicit_links(successful):
+    _, events = successful
+    rows = _events(events)
+    at = next(i for i, e in enumerate(rows) if e.get("assertion_id") == "a.stored")
+    rows.insert(at, {**rows[at], "kind": "note", "event_id": "gw0:9999"})
+    assert evaluate_attempt(rows, rows[-1])["assurance"] == "verified"
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "missing-read",
+        "missing-write",
+        "changed-body",
+        "changed-path",
+        "other-attempt",
+        "other-worker",
+        "reused-id",
+        "swapped-order",
+        "not-get",
+        "fake-click",
+        "other-action",
+        "oracle-changed",
+        "another-plan",
+        "duplicate-id",
+        "missing-link",
+        "fake-status",
+        "mismatched-read",
+        "late-assertion",
+        "duplicate-oracle",
+    ],
+)
+def test_broken_persistence_chain_is_never_proof(successful, damage):
+    _, all_events = successful
+    events = _events(all_events)
+    end = next(e for e in events if e["kind"] == "test.end")
+    assert evaluate_attempt(events, end)["assurance"] == "verified"
+    read = next(e for e in events if e["kind"] == "api.request")
+    write = next(e for e in events if e["kind"] == "persistence.write")
+    oracle = next(e for e in events if e["kind"] == "oracle")
+    observation = next(e for e in events if e.get("assertion_id") == "a.stored")
+    if damage == "missing-read":
+        events.remove(read)
+    elif damage == "missing-write":
+        events.remove(write)
+    elif damage == "changed-body":
+        read["response"]["body"] = {"stored": False}
+    elif damage == "changed-path":
+        read["url"] += "/another"
+    elif damage == "other-attempt":
+        read["attempt_id"] = "different"
+    elif damage == "other-worker":
+        write["worker"] = "different"
+    elif damage == "reused-id":
+        observation["persistence"]["read_id"] = write["event_id"]
+    elif damage == "swapped-order":
+        events.remove(read)
+        events.insert(events.index(write), read)
+    elif damage == "not-get":
+        read["method"] = "POST"
+    elif damage == "fake-click":
+        next(e for e in events if e["kind"] == "step.end" and e.get("step") == write["step"])[
+            "operation"
+        ]["dispatch"] = "not_called"
+    elif damage == "other-action":
+        write["step"] = "s1"
+    elif damage == "oracle-changed":
+        oracle["actual"] = {"stored": False}
+    elif damage == "another-plan":
+        write["rule_digest"] = "0" * 64
+    elif damage == "duplicate-id":
+        events.insert(events.index(read), deepcopy(read))
+    elif damage == "missing-link":
+        del observation["persistence"]
+    elif damage == "fake-status":
+        write["status"] = 503
+    elif damage == "mismatched-read":
+        read["write_id"] = "unrelated"
+    elif damage == "late-assertion":
+        events.remove(observation)
+        events.append(observation)
+    elif damage == "duplicate-oracle":
+        events.insert(events.index(oracle), {**oracle, "event_id": "gw0:9999"})
+    result = evaluate_attempt(events, end)
+    assert result["assurance"] == "unverified"
+    assert result["observed_required_assertions"] == 1
+    assert any("unverified persistence a.stored" in r for r in result["assurance_reasons"])
+
+
+def test_reviewed_plan_requires_the_declaration_even_if_removed_from_evidence(successful):
+    root, events = successful
+    plan = load_plan(root / "plan.json")
+    changed = deepcopy(events)
+    for event in changed:
+        if event["kind"] == "test.start":
+            for row in event["assertions"]:
+                row.pop("persistence", None)
+    errors = ui_plan_errors(LoadedRun.from_events(changed), plan)
+    assert len([e for e in errors if "missing or changed persistence rule" in e]) == 4
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"ui": "unknown"},
+        {"method": "GET"},
+        {"read": "/state/{elsewhere}"},
+        {"read": "//other/{variant}"},
+        {"read": "/../state/{variant}"},
+        {"write": "/path?x={variant}"},
+        {"optional": True},
+        {"read": "/state/{variant.__class__}"},
+    ],
+)
+def test_invalid_rules_fail_before_execution(successful, change):
+    root, _ = successful
+    doc = json.loads((root / "plan.json").read_text())
+    doc["x-testence-persistence"]["a.stored"].update(change)
+    with pytest.raises(ContractError):
+        PlanSpec.from_dict(doc)
+
+
+def test_parameter_must_be_a_safe_segment_and_never_appears_in_declaration(successful):
+    root, _ = successful
+    plan = load_plan(root / "plan.json")
+    for value in (None, False, "", ".", "..", "a/b", "a%2fb", "x?y", "x#y"):
+        with pytest.raises(ContractError):
+            persistence_rules(plan, {"variant": value})
+    rule = persistence_rules(plan, {"variant": "synthetic-private-id"})["a.stored"]
+    assert rule.read == "/api/state/synthetic-private-id"
+    assert "synthetic-private-id" not in json.dumps(rule.declaration())
+
+
+def test_unapproved_origin_cannot_supply_a_fresh_read():
+    guard = ReadGuard("http://127.0.0.1:1234/state/7", "controller:1")
+    guard.capture({"method": "GET", "url": "http://127.0.0.1:4321/state/7"}, None)
+    assert "origin" in guard.evidence()["error"]
+
+
+@pytest.mark.parametrize("outcome", ["finished", "duplicate", "mocked", "timeout", "late"])
+def test_wait_only_for_the_original_pending_write(outcome):
+    base = "http://127.0.0.1:1234"
+    rule = Rule("a.visible", "button", "POST", "/save", "/state", "a" * 64)
+    tracker = PersistenceTracker({"a.stored": rule}, base)
+    tracker.clicked("s1", "button", 0, 0 if outcome == "late" else 1)
+    record = SimpleNamespace(
+        method="POST", url=base + "/save", mocked=outcome == "mocked", failure=None, status=None
+    )
+    log = [record]
+    engine, writer = Mock(), Mock()
+    engine.network_log.return_value = log
+
+    def finish(path, *, method, since, timeout_ms, predicate):
+        assert (path, method, since, timeout_ms) == ("/save", "POST", 0, 123)
+        assert predicate(record) and not predicate(deepcopy(record))
+        if outcome != "timeout":
+            record.status = 201
+        if outcome == "duplicate":
+            log.append(deepcopy(record))
+
+    engine.wait_for_response.side_effect = finish
+    guard = tracker.begin("a.stored", engine, writer, "test", pending_ms=123)
+    assert engine.wait_for_response.call_count == int(outcome not in {"mocked", "late"})
+    assert writer.emit.call_count == int(outcome == "finished")
+    assert bool(guard.error) == (outcome != "finished")

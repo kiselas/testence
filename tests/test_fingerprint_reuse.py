@@ -125,3 +125,141 @@ def test_an_unknown_policy_is_refused(tmp_path):
     )
     with pytest.raises(ValueError, match="every-green or once"):
         Settings.load(tmp_path).evidence_config()
+
+
+def test_fingerprint_and_diagnostic_scan_share_fresh_dom_data(browser):
+    page = browser._require_page()
+    page.goto("about:blank")
+    page.set_content("""<button id="real" data-testid="save">Save</button>""")
+    target = Target("testid", "save")
+    for label in ("Save", "Save 'quoted' {value}"):
+        page.locator("#real").evaluate("(el, text) => el.textContent = text", label)
+        fp = browser.element_fingerprint(target)
+        assert fp["id"] == "real" and fp["text"] == label
+        assert browser.candidate_elements() == [
+            {"target": {"kind": "testid", "value": "save", "name": None}, "fingerprint": fp}
+        ]
+    page.locator("#real").evaluate("el => el.remove()")
+    assert browser.element_fingerprint(target) == {}
+    assert browser.candidate_elements() == []
+
+
+def test_malformed_page_result_cannot_replace_the_stored_fingerprint(
+    browser, tmp_path, monkeypatch
+):
+    page = browser._require_page()
+    page.goto("about:blank")
+    page.set_content("""<button id="real" data-testid="save">Save</button>""")
+    target = Target("testid", "save")
+    store = FingerprintStore(tmp_path / "fingerprints.json")
+    with EvidenceWriter(tmp_path) as writer:
+        ex = Actions(browser, writer, "fp", store=store)
+        ex.expect_visible(target, "save is visible")
+        known = store.get("fp", "save is visible")
+        assert known and known["id"] == "real"
+        # Model the malformed result even on drivers that isolate page scripts.
+        bad = {"id": "obsolete", "testid": "other", "text": "Old"}
+        monkeypatch.setattr(type(page.locator("button")), "evaluate_all", lambda *args: bad)
+        monkeypatch.setattr(page, "evaluate", lambda *args: bad)
+        ex.expect_visible(target, "save is visible")
+        assert store.get("fp", "save is visible") == known
+        ends = [
+            event
+            for event in map(json.loads, writer.path.read_text(encoding="utf-8").splitlines())
+            if event["kind"] == "step.end"
+        ]
+        assert len(ends) == 2 and ends[1]["status"] == "ok"
+        assert not ends[1].get("fingerprint")
+
+
+def test_invalid_candidate_cannot_leave_one_apparently_unique_match(browser, monkeypatch):
+    page = browser._require_page()
+    page.goto("about:blank")
+    page.set_content("""<button id="real">Save</button>""")
+    (good,) = browser.candidate_elements()
+    bad_fp = {**good["fingerprint"], "classes": [False]}
+    for data in (
+        {"id": "obsolete"},
+        [good, {**good, "fingerprint": bad_fp}],
+        [good, {**good, "target": {"kind": "role"}}],
+    ):
+        monkeypatch.setattr(page, "evaluate", lambda *args, data=data: data)
+        assert browser.candidate_elements() == []
+
+
+def test_snapshot_matches_literal_test_ids_without_interpreting_css(browser):
+    page = browser._require_page()
+    page.goto("about:blank")
+    page.set_content("""<button id="decoy" data-testid="Save">Other</button>
+        <button id="real">Save</button>""")
+    # Opaque values must not turn into selectors or match an earlier button.
+    for key in ("save", "01-save_2", "сохранить", "a.b", 'x"], #decoy, [id="x', "a\\b"):
+        page.locator("#real").evaluate("(el, key) => el.dataset.testid = key", key)
+        expected = {
+            "tag": "button",
+            "id": "real",
+            "testid": key,
+            "role": "button",
+            "ariaLabel": None,
+            "text": "Save",
+            "classes": [],
+        }
+        assert browser.element_fingerprint(Target("testid", key)) == expected
+        page.locator("#real").evaluate("el => el.removeAttribute('data-testid')")
+        assert browser.element_fingerprint(Target("testid", key)) == {}
+
+
+def test_testid_snapshot_tracks_shadow_trees_and_respects_locator_scope(browser):
+    page = browser._require_page()
+    page.goto("about:blank")
+    page.set_content("""<main></main><button data-testid="save" id="first">Save</button>
+        <section><button data-testid="save" id="second">Other</button></section>
+        <iframe srcdoc="<button data-testid='save' id='inside'>Save</button>"></iframe>
+        <script>
+        const outer = document.querySelector("main").attachShadow({mode:"open"});
+        outer.innerHTML = '<div></div><button data-testid="save" id="outer">Shadow</button>';
+        outer.querySelector("div").attachShadow({mode:"open"}).innerHTML =
+            '<button data-testid="save" id="inner">Nested</button>';
+        </script>""")
+    save = Target("testid", "save")
+    assert browser.element_fingerprint(save)["id"] == "first"
+    assert browser.element_fingerprint(Target("testid", "save", nth=1))["id"] == "second"
+    scoped = Target("testid", "save", within=Target("css", "section"))
+    assert browser.element_fingerprint(scoped)["id"] == "second"
+    with browser.frame(Target("css", "iframe")):
+        assert browser.element_fingerprint(save)["id"] == "inside"
+    page.evaluate("() => document.querySelectorAll('button').forEach(el => el.remove())")
+    assert browser.element_fingerprint(save)["id"] == "outer"
+    page.locator("#outer").evaluate("el => el.remove()")
+    assert browser.element_fingerprint(save)["id"] == "inner"
+    page.locator("main").evaluate("el => el.remove()")
+    assert browser.element_fingerprint(save) == {}
+
+
+@pytest.mark.parametrize("traced", [False, True])
+def test_testid_snapshot_uses_one_read_even_for_absence(browser, monkeypatch, traced):
+    from testence.engine import playwright_cdp
+
+    page = browser._require_page()
+    page.goto("about:blank")
+    page.set_content("""<button id="real" data-testid="save">Save</button>""")
+    calls = []
+    evaluate = page.evaluate
+    locator_type = type(page.locator("button"))
+    evaluate_all = locator_type.evaluate_all
+
+    def direct(expression, value):
+        calls.append("page")
+        return evaluate(expression, value)
+
+    def batch(locator, expression):
+        calls.append("locator")
+        return evaluate_all(locator, expression)
+
+    monkeypatch.setattr(playwright_cdp, "is_default_test_id", lambda locator, value: True)
+    monkeypatch.setattr(browser, "_tracing", traced)
+    monkeypatch.setattr(page, "evaluate", direct)
+    monkeypatch.setattr(locator_type, "evaluate_all", batch)
+    assert browser.element_fingerprint(Target("testid", "save"))["id"] == "real"
+    assert browser.element_fingerprint(Target("testid", "missing")) == {}
+    assert calls == ["locator" if traced else "page"] * 2

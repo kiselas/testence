@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "testence"
-version = "0.1.0a4"
-description = "Agent-first browser test framework: agents author tests as code, a deterministic runner executes them and turns failures into evidence packs for agent triage."
+version = "0.1.0"
+description = "Browser testing with pytest and Playwright. Agent Skills and MCP tools help write tests and inspect failures. CI replay runs without an LLM."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
 authors = [{ name = "Testence contributors" }]
-keywords = ["testing", "e2e", "browser", "llm", "agents", "playwright", "cdp"]
+keywords = ["testing", "e2e", "browser", "pytest", "playwright", "cdp", "mcp", "agent-skills", "test-automation"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Framework :: Pytest",
     "Intended Audience :: Developers",
     "Operating System :: MacOS",
@@ -36,6 +36,8 @@ dependencies = [
 [project.urls]
 Homepage = "https://github.com/kiselas/testence"
 Documentation = "https://github.com/kiselas/testence/tree/main/docs/en"
+"Agent Skills" = "https://github.com/kiselas/testence/blob/main/docs/en/agent-skills.md"
+"MCP Server" = "https://github.com/kiselas/testence/blob/main/docs/en/mcp.md"
 Repository = "https://github.com/kiselas/testence.git"
 Issues = "https://github.com/kiselas/testence/issues"
 Changelog = "https://github.com/kiselas/testence/blob/main/docs/en/CHANGELOG.md"

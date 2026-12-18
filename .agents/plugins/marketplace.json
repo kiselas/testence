@@ -1,0 +1,11 @@
+{
+  "name": "testence",
+  "plugins": [
+    {
+      "name": "testence-skills",
+      "source": { "source": "local", "path": "./src/testence/agent" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Developer Tools"
+    }
+  ]
+}

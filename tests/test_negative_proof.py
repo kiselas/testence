@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -367,6 +368,7 @@ def _ledger(
     status: str = "passed",
     test_digest: str = "sha256:" + "b" * 64,
     claims: tuple[str, ...] = ("shop.persisted", "shop.listed"),
+    complete: bool = False,
 ) -> LoadedRun:
     base = {
         "v": "testence/2",
@@ -430,6 +432,17 @@ def _ledger(
             "status": status,
         }
     )
+    if complete:
+        documents.append(
+            {
+                **{key: base[key] for key in ("v", "run", "run_id", "project_id", "worker")},
+                "event_id": "controller:10",
+                "seq": 10,
+                "kind": "run.end",
+                "exit_code": int(bool(failed)),
+                "run_status": status,
+            }
+        )
     return LoadedRun.from_events(documents)
 
 
@@ -539,3 +552,203 @@ def test_summary_counts_a_claim_only_when_its_test_is_verified():
     assert "| Tests whose proof is not verified | 1 |" in text
     assert "- `tests/test_shop.py::test_shop (violated)`" in text
     assert summarize(_ledger("green", control=None), []).count("2 of 2") == 1
+
+
+def _two_plans(run_id, negative=False):
+    first = _ledger(
+        run_id,
+        control=_CONTROL if negative else None,
+        failed=("shop.persisted",) if negative else (),
+    )
+    second = _ledger(run_id, control=_CONTROL if negative else None)
+    events = list(first.events)
+    for event in deepcopy(second.events):
+        if event["kind"] in {"run.start", "run.end"}:
+            continue
+        # Deliberately retain the same canonical pytest node ID in both plans.
+        event.update(
+            test="test_other",
+            case_id="other",
+            proof_id="proof-other",
+            attempt_id="attempt-other",
+            seq=event["seq"] + 10,
+            event_id=f"controller:{event['seq'] + 10}",
+        )
+        if event["kind"] == "test.start":
+            event["plan"]["id"] = "other"
+        events.append(event)
+    return LoadedRun.from_events(events)
+
+
+def test_claim_proof_does_not_cover_a_different_plan_or_count_a_control_twice():
+    from testence.summary import summarize
+
+    green = _two_plans("green")
+    negative = _two_plans("negative", True)
+    report = evaluate_negative_proof(green, [negative, negative])
+    assert report["counts"]["proven"] == 1
+    bindings = report["variants"]["bindings"]
+    assert len(bindings) == 4
+    assert [
+        (row["plan_id"], row["outcome"], row["failed_assertion_ids"])
+        for row in bindings
+        if row["claim_id"] == "shop.persisted"
+    ] == [
+        ("other", "stayed_green", []),
+        ("shop", "proven", ["assert.shop.persisted"]),
+    ]
+    text = summarize(green, [negative])
+    assert "| Variant-claim bindings with negative proof | 1 of 4 |" in text
+    assert (
+        "shop/other/other/default/shop.persisted tests/test_shop.py::test_shop (stayed_green)"
+        in text
+    )
+
+
+@pytest.mark.parametrize("field", ["variant_id", "plan_id", "case_id", "project_id"])
+def test_same_node_and_digests_cannot_prove_another_binding(field):
+    green = _ledger("green", control=None)
+    negative = _ledger("negative", control=_CONTROL, failed=("shop.persisted",))
+    events = deepcopy(negative.events)
+    for event in events:
+        if field == "plan_id":
+            if event["kind"] == "test.start":
+                event["plan"]["id"] = "other"
+        elif field in event:
+            event[field] = "other"
+    report = evaluate_negative_proof(green, [LoadedRun.from_events(events)])
+    assert report["variants"]["counts"]["stale"] == 1
+    assert report["variants"]["counts"]["proven"] == 0
+
+
+def test_only_failed_required_assertion_ids_are_credited():
+    green = _ledger("green", control=None)
+    negative = _ledger("negative", control=_CONTROL, failed=("shop.persisted",))
+    for run in (green, negative):
+        start = next(e for e in run.events if e["kind"] == "test.start")
+        start["assertions"].append({**start["assertions"][0], "id": "assert.extra"})
+    report = evaluate_negative_proof(green, [negative])
+    assert report["variants"]["bindings"][1]["failed_assertion_ids"] == ["assert.shop.persisted"]
+    # An optional assertion of the same claim cannot stand in for the required one.
+    for run in (green, negative):
+        start = next(e for e in run.events if e["kind"] == "test.start")
+        start["assertions"][0]["required"] = False
+    report = evaluate_negative_proof(green, [negative])
+    assert report["variants"]["counts"]["wrong_reason"] == 1
+    assert report["variants"]["bindings"][1]["failed_assertion_ids"] == []
+
+
+def test_reviewed_inventory_restricts_controls_and_detects_replaced_variants(tmp_path):
+    from testence.variant_proof import load_inventory
+
+    green = _ledger("green", control=None)
+    negative = _ledger("neg", control=_CONTROL, failed=("shop.persisted",))
+    path = tmp_path / "inventory.json"
+    row = dict(plan_id="shop", case_id="shop", variant_id="default", claim_id="shop.persisted")
+    doc = dict(
+        schema="testence/variant-inventory/1",
+        project_id="shop",
+        bindings=[{**row, "controls": ["other"]}, {**row, "variant_id": "deleted"}],
+    )
+    path.write_text(json.dumps(doc))
+    inventory = load_inventory(path, "shop")
+    proof = evaluate_negative_proof(green, [negative], inventory=inventory)
+    variants = proof["variants"]
+    assert variants["inventory_digest"] == inventory.digest
+    assert [(r["outcome"], r["not_applicable"]) for r in variants["bindings"]] == [
+        ("unexpected", []),
+        ("no_control", ["drop-save"]),
+        ("missing", []),
+    ]
+    assert proof["counts"]["proven"] == 1
+    for invalid in (
+        {**doc, "project_id": "different"},
+        {**doc, "bindings": []},
+        {**doc, "bindings": [row, row]},
+        {**doc, "bindings": [{**row, "controls": []}]},
+        {**doc, "bindings": [{**row, "controls": None}]},
+        {**doc, "bindings": [{**row, "optional": True}]},
+        {**doc, "bindings": [{**row, "variant_id": ""}]},
+    ):
+        path.write_text(json.dumps(invalid))
+        with pytest.raises(ValueError):
+            load_inventory(path, "shop")
+
+
+def test_variant_gate_requires_proven_mode_and_valid_inventory(runs, tmp_path):
+    args = dict(run_dir=runs["green"], run_id=_run_id(runs["green"]), test_exit=0)
+    with pytest.raises(CIError, match="requires quality mode proven"):
+        evaluate_ci(**args, require_variant_proof=True)
+    with pytest.raises(CIError, match="invalid variant inventory"):
+        evaluate_ci(
+            **args,
+            quality_mode="proven",
+            negative_runs=[runs["negative"]],
+            variant_inventory=tmp_path / "absent.json",
+        )
+    receipt = evaluate_ci(
+        **args, quality_mode="proven", negative_runs=[runs["negative"]], require_variant_proof=True
+    )
+    assert receipt["final_exit"] == 10
+    assert receipt["quality"]["negative_proof"]["variants"]["required"]
+    assert sum(e.startswith("no variant proof:") for e in receipt["quality"]["errors"]) == 2
+
+
+def test_missing_expected_variant_alone_blocks_strict_cli(tmp_path):
+    claims = ("shop.persisted",)
+    for run in (
+        _ledger("green", control=None, claims=claims, complete=True),
+        _ledger(
+            "neg", control=_CONTROL, claims=claims, failed=claims, status="failed", complete=True
+        ),
+    ):
+        folder = tmp_path / run.run_id
+        folder.mkdir()
+        ledger = "".join(json.dumps(e) + "\n" for e in run.events).encode()
+        (folder / "run.jsonl").write_bytes(ledger)
+        manifest = {
+            "schema": "testence/run-manifest/2",
+            "run_id": run.run_id,
+            "project_id": run.project_id,
+            "status": "complete",
+            "ledgers": [
+                {
+                    "path": "run.jsonl",
+                    "bytes": len(ledger),
+                    "sha256": hashlib.sha256(ledger).hexdigest(),
+                }
+            ],
+        }
+        (folder / "manifest.json").write_text(json.dumps(manifest))
+    out = tmp_path / "proof.json"
+    args = [
+        "ci",
+        "evaluate",
+        str(tmp_path / "green"),
+        "--run-id",
+        "green",
+        "--test-exit",
+        "0",
+        "--quality-mode",
+        "proven",
+        "--negative-run",
+        str(tmp_path / "neg"),
+        "-o",
+        str(out),
+    ]
+    assert main([*args, "--require-variant-proof"]) == 0
+    binding = dict(plan_id="shop", case_id="shop", claim_id="shop.persisted", variant_id="default")
+    inventory = tmp_path / "inventory.json"
+    inventory.write_text(
+        json.dumps(
+            {
+                "schema": "testence/variant-inventory/1",
+                "project_id": "shop",
+                "bindings": [binding, {**binding, "variant_id": "deleted"}],
+            }
+        )
+    )
+    assert main([*args, "--variant-inventory", str(inventory)]) == 10
+    quality = json.loads(out.read_text())["quality"]
+    assert len(quality["errors"]) == 1 and "deleted" in quality["errors"][0]
+    assert quality["negative_proof"]["variants"]["counts"]["missing"] == 1

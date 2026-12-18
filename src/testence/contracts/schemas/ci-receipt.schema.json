@@ -18,6 +18,15 @@
         "mode": {"enum": ["execution", "assurance", "proven"]},
         "exit_code": {"type": "integer"},
         "errors": {"type": "array", "items": {"type": "string"}},
+        "ui_plan": {
+          "type": "object", "additionalProperties": false,
+          "required": ["id", "digest", "scenarios"],
+          "properties": {
+            "id": {"type": "string"},
+            "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+            "scenarios": {"type": "integer", "minimum": 1}
+          }
+        },
         "testplan_unresolved": {
           "type": "array",
           "items": {
@@ -71,6 +80,34 @@
               "collateral_claims": {"type": "array", "items": {"type": "string"}},
               "collateral_share": {"type": "number", "minimum": 0, "maximum": 1},
               "blunt": {"type": "boolean"}
+            }
+          }
+        },
+        "variants": {
+          "type": "object", "additionalProperties": false,
+          "required": ["counts", "bindings"],
+          "properties": {
+            "required": {"type": "boolean"},
+            "inventory_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+            "counts": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+            "bindings": {
+              "type": "array",
+              "items": {
+                "type": "object", "additionalProperties": false,
+                "required": ["project_id", "plan_id", "case_id", "variant_id", "claim_id",
+                             "tests", "outcome", "failed_assertion_ids", "not_applicable"],
+                "properties": {
+                  "project_id": {"type": "string"},
+                  "plan_id": {"type": "string"},
+                  "case_id": {"type": "string"},
+                  "variant_id": {"type": "string"},
+                  "claim_id": {"type": "string"},
+                  "tests": {"type": "array", "items": {"type": "string"}},
+                  "outcome": {"anyOf": [{"$ref": "#/$defs/proof_outcome"}, {"enum": ["missing", "unexpected"]}]},
+                  "failed_assertion_ids": {"type": "array", "items": {"type": "string"}},
+                  "not_applicable": {"type": "array", "items": {"type": "string"}}
+                }
+              }
             }
           }
         },

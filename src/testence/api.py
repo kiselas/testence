@@ -44,6 +44,7 @@ from testence.auth.base import AuthContext
 
 if TYPE_CHECKING:
     from testence.evidence import EvidenceWriter
+    from testence.persistence import ReadGuard
 
 _DEFAULT_TIMEOUT_S = 30.0
 
@@ -53,6 +54,7 @@ Recorder = Callable[..., None]
 
 @dataclass
 class _Poll:
+    guard: ReadGuard | None = None
     calls: int = 0
     last: tuple[Recorder, dict[str, Any]] | None = None
 
@@ -61,21 +63,23 @@ _POLL: ContextVar[_Poll | None] = ContextVar("testence_api_poll", default=None)
 
 
 @contextmanager
-def polling() -> Iterator[None]:
+def polling(guard: ReadGuard | None = None) -> Iterator[None]:
     """Record a polling loop's calls as its first and its last, with ``attempts``.
 
     The last call is recorded when the loop ends, carrying how many calls the loop
     made; a loop that called once records that one call only.
     """
-    poll = _Poll()
+    poll = _Poll(guard)
     token = _POLL.set(poll)
     try:
         yield
     finally:
-        _POLL.reset(token)
-        if poll.last is not None:
-            recorder, fields = poll.last
-            recorder(**fields, attempts=poll.calls)
+        try:
+            if poll.last is not None:
+                recorder, fields = poll.last
+                recorder(**fields, attempts=poll.calls)
+        finally:
+            _POLL.reset(token)
 
 
 #: Characters of one recorded body, after redaction. Enough to read an error answer
@@ -334,6 +338,7 @@ class Response:
     headers: list[tuple[str, str]]
     body: str
     cookies: dict[str, str] = field(default_factory=dict)
+    _redirected: bool = field(default=False, init=False, repr=False, compare=False)
 
     @property
     def json(self) -> Any:
@@ -404,7 +409,7 @@ def http_json(
     _origin(url)  # reject non-HTTP targets and URL userinfo before opening a socket
     connections = pool if pool is not None else _SHARED_POOL
     current_method, current_url = method.upper(), url
-    for _ in range(_MAX_REDIRECTS + 1):
+    for redirects in range(_MAX_REDIRECTS + 1):
         try:
             status, answer_headers, raw = connections.send(
                 current_method,
@@ -440,6 +445,7 @@ def http_json(
     else:
         raise RuntimeError(f"{method} {url}: more than {_MAX_REDIRECTS} redirects")
     response = Response(status, answer_headers, raw.decode("utf-8", "replace"))
+    response._redirected = redirects > 0
     response.cookies = parse_set_cookie(response.headers)
     return response
 
@@ -567,6 +573,8 @@ class ApiClient:
             fields["error"] = f"{type(error).__name__}: {error}"
         poll = _POLL.get()
         if poll is not None:
+            if poll.guard is not None:
+                poll.guard.capture(fields, response)
             poll.calls += 1
             if poll.calls > 1:
                 poll.last = (self.recorder, fields)
@@ -595,7 +603,11 @@ class ApiClient:
         """Make an authoritative read after a mutation, bypassing HTTP caches."""
         headers = dict(kw.pop("headers", None) or {})
         headers.update({"Cache-Control": "no-cache", "Pragma": "no-cache"})
-        return self.request("GET", path, headers=headers, **kw)
+        response = self.request("GET", path, headers=headers, **kw)
+        poll = _POLL.get()
+        if poll is not None and poll.guard is not None:
+            poll.guard.fresh(response)
+        return response
 
     def post(self, path: str, body: Any = None, **kw: Any) -> Response:
         return self.request("POST", path, body=body, **kw)
@@ -660,6 +672,9 @@ def evidence_recorder(writer: EvidenceWriter, test_id: str, *, role: str | None 
                 section["body"] = bounded(section["body"])
         if role:
             fields["role"] = role
-        writer.emit("api.request", test=test_id, **fields)
+        event = writer.emit("api.request", test=test_id, **fields)
+        poll = _POLL.get()
+        if poll is not None and poll.guard is not None:
+            poll.guard.recorded(f"{event.worker}:{event.seq}", event.payload)
 
     return record

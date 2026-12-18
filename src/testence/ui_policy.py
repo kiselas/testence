@@ -1,0 +1,314 @@
+"""Additional CI coverage checks against a separately reviewed UI plan."""
+
+from __future__ import annotations
+
+from bisect import bisect_left
+from collections import defaultdict
+from collections.abc import Mapping
+from typing import Any
+
+from .assurance import UI_CHECKS, ui_steps
+from .contracts._validation import known_fields, mapping, text
+from .contracts.plan import PlanSpec
+from .engine import BUILTIN_ENGINE_TYPES
+from .export import LoadedRun
+from .persistence import persistence_errors, persistence_rules
+
+
+def missing_ui_claims(plan: PlanSpec) -> set[str]:
+    covered = {a.claim_id for a in plan.assertions if a.required and a.oracle == "ui"}
+    return {c.id for c in plan.claims if c.required and "ui" in c.oracles} - covered
+
+
+def _validate_transition(
+    aid: str, previous: str, rules: Mapping[str, Any], expected: dict[str, Any]
+) -> None:
+    """A transition must be observable as two different, approved states."""
+    before = rules.get(previous)
+    after = rules[aid]
+    label = f"{aid}.transition_from"
+    if not isinstance(before, dict) or before.get("target") != after["target"]:
+        raise ValueError(f"{label} requires a rule for the same target")
+    pair = (before.get("check"), after["check"])
+    if pair == ("expect_text", "expect_text"):
+        first, last = expected[previous], expected[aid]
+        if not (
+            isinstance(first, str)
+            and first.strip()
+            and isinstance(last, str)
+            and last.strip()
+            and first.strip() != last.strip()
+        ):
+            raise ValueError(f"{label} requires distinct, non-empty exact text expectations")
+    elif pair not in (("expect_enabled", "expect_disabled"), ("expect_disabled", "expect_enabled")):
+        raise ValueError(f"{label} requires exact text or opposite enabled states")
+    else:
+        for key in (previous, aid):
+            desired = rules[key]["check"].removeprefix("expect_")
+            if expected[key] is not None and expected[key] != desired:
+                raise ValueError(f"{label} conflicts with the expected state of {key}")
+
+
+def ui_rules(plan: PlanSpec) -> dict[str, Any]:
+    """Optional exact action and result constraints, keyed by required UI assertion."""
+    rules = mapping((plan.extensions or {}).get("x-testence-ui", {}), "x-testence-ui")
+    required = {a.id: a.claim_id for a in plan.assertions if a.required and a.oracle == "ui"}
+    known_fields(rules, set(required), "x-testence-ui")
+    predecessors: dict[str, str] = {}
+    for aid, raw in rules.items():
+        spec = mapping(raw, aid)
+        known_fields(spec, {"check", "target", "actions", "actions_after", "transition_from"}, aid)
+        if text(spec, "check", aid) not in UI_CHECKS - {"expect_screenshot"}:
+            raise ValueError(f"{aid}: expected a DOM check")
+        text(spec, "target", aid)
+        actions = spec.get("actions", [])
+        if not isinstance(actions, list):
+            raise ValueError(f"{aid}.actions must be an array")
+        if "actions_after" in spec and "transition_from" in spec:
+            raise ValueError(f"{aid}: transition_from already sets the actions_after boundary")
+        field = "transition_from" if "transition_from" in spec else "actions_after"
+        if field in spec:
+            previous = text(spec, field, aid)
+            if not actions:
+                raise ValueError(f"{aid}.{field} requires actions")
+            if previous not in required or any(
+                required[aid] in case.claims and required[previous] not in case.claims
+                for case in plan.scenarios
+            ):
+                raise ValueError(
+                    f"{aid}.{field} must name a required UI assertion in the same scenario"
+                )
+            predecessors[aid] = previous
+        for action in actions:
+            item = mapping(action, aid)
+            known_fields(item, {"method", "target"}, aid)
+            if text(item, "method", aid) not in ("click", "fill"):
+                raise ValueError(f"{aid}: only click and fill can be required")
+            text(item, "target", aid)
+    expected = {a.id: a.expected for a in plan.assertions}
+    consumed: set[str] = set()
+    for aid, previous in predecessors.items():
+        if "transition_from" in rules[aid]:
+            _validate_transition(aid, previous, rules, expected)
+            if previous in consumed:
+                raise ValueError(f"{aid}.transition_from reuses the initial state {previous}")
+            consumed.add(previous)
+    checked: set[str] = set()
+    for aid in predecessors:
+        chain: set[str] = set()
+        while aid in predecessors and aid not in checked:
+            if aid in chain:
+                raise ValueError(f"{aid}: cycle in actions_after or transition_from")
+            chain.add(aid)
+            aid = predecessors[aid]
+        checked.update(chain)
+    return dict(rules)
+
+
+_ActionKey = tuple[str | None, str | None, str | None, str, str]
+_Span = tuple[int, int]
+
+
+def _action_index(
+    events: list[dict[str, Any]],
+) -> tuple[dict[int, _Span], dict[_ActionKey, list[_Span]]]:
+    """Pair steps once per attempt. Retain both ends to exclude straddling actions."""
+    spans: dict[int, _Span] = {}
+    actions: dict[_ActionKey, list[_Span]] = defaultdict(list)
+    opened = {}
+    for index, e in enumerate(events):
+        if e["kind"] not in ("step.start", "step.end") or not e.get("step"):
+            continue
+        key = (e.get("worker"), e.get("test"), e.get("attempt_id"), e["step"])
+        if e["kind"] == "step.start":
+            opened[key] = (index, e)
+        elif key in opened:
+            first, start = opened.pop(key)
+            spans[id(start)] = (first, index)
+            op = e.get("operation")
+            if not isinstance(op, dict) or op.get("method") not in ("fill", "click"):
+                continue
+            method = op["method"]
+            if (
+                start.get("operation") == {**op, "dispatch": "not_called"}
+                and op.get("producer") == f"testence.dsl.steps.Actions.{method}"
+                and op.get("dispatch") == "returned"
+                and isinstance(op.get("engine_type"), str)
+                and op["engine_type"] in BUILTIN_ENGINE_TYPES
+                and e.get("status") == "ok"
+                and isinstance(start.get("target"), str)
+                and start["target"]
+                and not start.get("weakenings")
+            ):
+                actions[
+                    e.get("worker"), e.get("test"), e.get("attempt_id"), method, start["target"]
+                ].append((first, index))
+    for entries in actions.values():
+        entries.sort()
+    return spans, actions
+
+
+def _action_error(
+    rule: dict[str, Any],
+    step: dict[str, Any],
+    steps: dict[str, dict[str, Any]],
+    seen: dict[str, dict[str, Any]],
+    spans: dict[int, _Span],
+    actions: dict[_ActionKey, list[_Span]],
+    events: list[dict[str, Any]],
+) -> str | None:
+    stop = spans.get(id(step))
+    if not stop:
+        return "missing UI check boundaries"
+    cursor = 0
+    transition = rule.get("transition_from")
+    previous = transition or rule.get("actions_after")
+    required_edges: list[int] = []
+    first = 0
+    if previous:
+        anchor = steps.get(previous)
+        boundary = spans.get(id(anchor))
+        if (
+            not anchor
+            or not boundary
+            or boundary[1] >= stop[0]
+            or seen.get(previous, {}).get("outcome") != "passed"
+            or any(anchor.get(k) != step.get(k) for k in ("worker", "test", "attempt_id"))
+        ):
+            prefix = "transition: " if transition else ""
+            return f"{prefix}missing earlier successful UI check {previous}"
+        cursor = boundary[1] + 1
+        first = cursor
+    for action in rule["actions"]:
+        entries = actions.get(
+            (
+                step.get("worker"),
+                step.get("test"),
+                step.get("attempt_id"),
+                action["method"],
+                action["target"],
+            ),
+            [],
+        )
+        pos = bisect_left(entries, (cursor, -1))
+        if pos == len(entries) or entries[pos][1] >= stop[0]:
+            window = f"after {previous} and before check" if previous else "before check"
+            prefix = "transition: " if transition else ""
+            return f"{prefix}missing ordered UI action {action['method']} {window}"
+        if transition:
+            required_edges.extend(entries[pos])
+        cursor = entries[pos][1] + 1
+    if transition:
+        # A previous screen or an earlier click cannot supply half of a change.
+        # Match both edges of every DSL step, including untyped navigation.
+        # API reads, notes and other non-step events are not UI gestures.
+        edges = iter(required_edges)
+        for pos in range(first, stop[0]):
+            event = events[pos]
+            if event["kind"] not in ("step.start", "step.end", "native.used"):
+                continue
+            if pos != next(edges, None):
+                sid = event.get("step")
+                label = (
+                    f" {sid}"
+                    if isinstance(sid, str)
+                    and sid.startswith("s")
+                    and sid[1:].isdecimal()
+                    and len(sid) <= 16
+                    else ""
+                )
+                return f"transition from {transition} contains an unexpected UI step{label}"
+        if next(edges, None) is not None:
+            return f"transition from {transition} has an incomplete UI step"
+    return None
+
+
+def ui_plan_errors(run: LoadedRun, plan: PlanSpec) -> list[str]:
+    rules = ui_rules(plan)
+    persistence = persistence_rules(plan)
+    errors = []
+    if run.project_id != plan.project_id:
+        return ["UI plan belongs to a different project"]
+    for cid in sorted(missing_ui_claims(plan)):
+        errors.append(f"{cid}: approved UI claim has no required UI assertion")
+    needs_actions = any(rule.get("actions") for rule in rules.values())
+    by_proof: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for event in run.events:
+        if event.get("proof_id"):
+            by_proof[event["proof_id"]].append(event)
+    for case in plan.scenarios:
+        specs = [a for a in plan.assertions if a.required and a.claim_id in case.claims]
+        if not any(a.oracle == "ui" for a in specs):
+            errors.append(f"{case.id}: approved scenario has no required UI assertion")
+        tests = [t for t in run.tests if t.case_id == case.id and t.plan_id == plan.id]
+        if not tests:
+            errors.append(f"{case.id}: missing approved UI scenario")
+        for test in tests:
+            events = by_proof.get(test.proof_id, [])
+            starts = [e for e in events if e["kind"] == "test.start"]
+            if len(starts) != 1 or starts[0].get("plan_digest") != plan.digest:
+                errors.append(f"{test.nodeid}: missing or changed approved UI plan")
+                continue
+            seen = {
+                e["assertion_id"]: e
+                for e in events
+                if e["kind"] == "assertion" and e.get("assertion_id")
+            }
+            steps = ui_steps(events)
+            if persistence:
+                complete = {
+                    a.id: persistence[a.id].declaration() for a in specs if a.id in persistence
+                }
+                if complete:
+                    declarations = {
+                        a["id"]: a.get("persistence")
+                        for a in starts[0].get("assertions", [])
+                        if isinstance(a, dict) and a.get("id")
+                    }
+                    for aid, declaration in complete.items():
+                        if declarations.get(aid) != declaration:
+                            errors.append(
+                                f"{test.nodeid} / {aid}: missing or changed persistence rule"
+                            )
+                    for aid, reason in persistence_errors(events, complete, steps).items():
+                        errors.append(f"{test.nodeid} / {aid}: unverified persistence: {reason}")
+            index = _action_index(events) if needs_actions else None
+            for spec in specs:
+                observation = seen.get(spec.id, {})
+                label = f"{test.nodeid} / {spec.id}"
+                if (
+                    observation.get("outcome") != "passed"
+                    or observation.get("claim_id") != spec.claim_id
+                    or observation.get("oracle_kind") != spec.oracle
+                ):
+                    errors.append(f"{label}: missing approved {spec.oracle} proof")
+                    continue
+                if spec.oracle != "ui":
+                    continue
+                step = steps.get(spec.id)
+                if not step or step["operation"]["engine_type"] not in BUILTIN_ENGINE_TYPES:
+                    errors.append(f"{label}: no bound UI check from an approved browser engine")
+                    continue
+                rule = rules.get(spec.id)
+                if not rule:
+                    continue
+                if step["operation"]["method"] != rule["check"] or step["target"] != rule["target"]:
+                    errors.append(f"{label}: UI check or target differs from the approved plan")
+                if rule["check"] == "expect_text":
+                    expected = observation["expected"]
+                    if expected.get("exact") is not True or (
+                        spec.expected is not None and expected.get("text") != spec.expected
+                    ):
+                        errors.append(f"{label}: expected exact plan text")
+                if rule["check"] in ("expect_enabled", "expect_disabled"):
+                    enabled = rule["check"] == "expect_enabled"
+                    if (
+                        observation["expected"].get("enabled") is not enabled
+                        or observation.get("actual") != observation["expected"]
+                    ):
+                        errors.append(f"{label}: missing matching enabled state")
+                if index and rule.get("actions"):
+                    error = _action_error(rule, step, steps, seen, *index, events)
+                    if error:
+                        errors.append(f"{label}: {error}")
+    return errors

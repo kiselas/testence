@@ -16,7 +16,7 @@ from testence.contracts.versions import CI_RECEIPT_SCHEMA, DELIVERY_RECEIPT_SCHE
 from testence.controls import evaluate_negative_proof, run_control
 from testence.export import LoadedRun
 from testence.managed_paths import is_shell_metadata
-from testence.metrics import load_run
+from testence.variant_proof import binding_label, load_inventory
 
 QUALITY_FAILURE_EXIT = 10
 DELIVERY_FAILURE_EXIT = 11
@@ -35,7 +35,7 @@ class DeliveryResult:
 def _load_run(run_dir: Path | str, *, run_id: str) -> LoadedRun:
     root = Path(run_dir)
     try:
-        run = LoadedRun.from_events(load_run(root), root)
+        run = LoadedRun.from_directory(root)
     except (OSError, ValueError) as exc:
         raise CIError(f"cannot read run {root}: {exc}") from exc
     if run.run_id != run_id:
@@ -46,7 +46,7 @@ def _load_run(run_dir: Path | str, *, run_id: str) -> LoadedRun:
 def _load_negative_run(run_dir: Path | str, *, project_id: str) -> LoadedRun:
     root = Path(run_dir)
     try:
-        run = LoadedRun.from_events(load_run(root), root)
+        run = LoadedRun.from_directory(root)
         control = run_control(run)
     except (OSError, ValueError) as exc:
         raise CIError(f"cannot read negative run {root}: {exc}") from exc
@@ -247,6 +247,7 @@ def evaluate_ci(
     run_id: str,
     test_exit: int,
     quality_mode: str = "assurance",
+    ui_plan: Path | str | None = None,
     delivery_receipt: Path | str | None = None,
     ctrf_path: Path | str | None = None,
     junit_path: Path | str | None = None,
@@ -254,6 +255,8 @@ def evaluate_ci(
     testplan_unresolved: str = "warn",
     flaky: str = "warn",
     negative_runs: list[Path | str] | tuple[Path | str, ...] = (),
+    require_variant_proof: bool = False,
+    variant_inventory: Path | str | None = None,
 ) -> dict[str, Any]:
     run = _load_run(run_dir, run_id=run_id)
     if flaky not in {"warn", "fail"}:
@@ -262,6 +265,10 @@ def evaluate_ci(
         raise CIError("quality mode must be execution, assurance or proven")
     if negative_runs and quality_mode != "proven":
         raise CIError("--negative-run is only read in quality mode proven")
+    if variant_inventory is not None:
+        require_variant_proof = True
+    if require_variant_proof and quality_mode != "proven":
+        raise CIError("variant proof requires quality mode proven")
     if quality_mode == "proven" and not negative_runs:
         raise CIError("quality mode proven needs at least one --negative-run")
     negatives = [_load_negative_run(path, project_id=run.project_id) for path in negative_runs]
@@ -297,9 +304,51 @@ def evaluate_ci(
         unverified = [test.nodeid for test in run.tests if test.assurance != "verified"]
         if unverified:
             quality_errors.append("unverified proof: " + ", ".join(unverified))
+            for test in run.tests:
+                for reason in test.assurance_reasons:
+                    if ui_plan is None and reason.startswith("unverified persistence "):
+                        quality_errors.append(f"{test.nodeid}: {reason}")
+                    if reason.startswith("missing bound UI check step"):
+                        quality_errors.append(
+                            f"{test.nodeid}: {reason}. Bind a browser check such as "
+                            "ex.expect_text. A dictionary comparison cannot prove UI state."
+                        )
+    reviewed = None
+    if ui_plan is not None:
+        from .contracts import load_plan
+        from .ui_policy import ui_plan_errors
+
+        if quality_mode == "execution":
+            raise CIError("--ui-plan requires assurance or proven")
+        try:
+            approved = load_plan(ui_plan)
+            quality_errors.extend(ui_plan_errors(run, approved))
+            reviewed = {
+                "id": approved.id,
+                "digest": approved.digest,
+                "scenarios": len(approved.scenarios),
+            }
+        except (OSError, ValueError) as exc:
+            raise CIError(f"invalid UI plan: {exc}") from exc
     negative_proof: dict[str, Any] | None = None
     if quality_mode == "proven":
-        negative_proof = evaluate_negative_proof(run, negatives)
+        try:
+            inventory = (
+                load_inventory(variant_inventory, run.project_id)
+                if variant_inventory is not None
+                else None
+            )
+        except (OSError, ValueError) as exc:
+            raise CIError(f"invalid variant inventory: {exc}") from exc
+        negative_proof = evaluate_negative_proof(run, negatives, inventory=inventory)
+        variants = negative_proof["variants"]
+        variants["required"] = require_variant_proof
+        if require_variant_proof:
+            if not variants["bindings"]:
+                quality_errors.append("no required variant bindings")
+            for binding in variants["bindings"]:
+                if binding["outcome"] != "proven":
+                    quality_errors.append("no variant proof: " + binding_label(binding))
         unproven = [
             f"{claim} ({entry['outcome']})"
             for claim, entry in negative_proof["claims"].items()
@@ -351,6 +400,7 @@ def evaluate_ci(
             "mode": quality_mode,
             "exit_code": quality_exit,
             "errors": quality_errors,
+            **({"ui_plan": reviewed} if reviewed is not None else {}),
             **({"testplan_unresolved": run.testplan_unresolved} if run.testplan_unresolved else {}),
             **({"flaky": flaky_tests} if flaky_tests else {}),
             **({"negative_proof": negative_proof} if negative_proof is not None else {}),

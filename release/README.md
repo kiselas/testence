@@ -1,5 +1,27 @@
 # Release evidence
 
+## Stable core from 0.1.0
+
+The `stable-core` profile covers isolated pytest replay on Playwright Chromium,
+local evidence, reviewed UI checks and CI assurance. The published support
+boundary is in [SUPPORT.md](../SUPPORT.md). Allure and TestOps integrations
+are experimental. No specific speed, flake rate or user adoption is guaranteed.
+
+Keep all 24 requirements and eight gates in the decision. Record missing
+evidence for R13, R14, R17, R23, G4 and G7. These six checks remain mandatory
+for the separate full R1 profile. A stable core requires all other checks,
+an exact final version and tag, a clean SHA, no exemptions, the candidate's
+`core_ci` receipt covering CORE-01 and the required checks, and explicit
+owner acceptance for that scope. An alpha decision cannot publish a final tag.
+
+The hosted receipt must cover all 17 CI jobs including dependency floors,
+installed wheels and visual simulations. Verify the reproducible build,
+attestations and both distributions before recording the owner decision.
+Use the protected publishing workflow, then verify both public distribution
+hashes and an installation in a clean environment. Never overwrite a release.
+
+## Historical candidates
+
 The [13 September engineering audit](../docs/audits/2026-09-13/README.md) records
 the consolidated source candidate, checks and remaining release acceptance work.
 

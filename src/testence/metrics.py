@@ -14,7 +14,9 @@ that had no children are a per-interaction latency.
 
 **Same code, or it is not a flake.** A test that goes fail -> pass while it is being
 written is not flaky, it is being written. Keying outcomes by (test, code hash)
-stops authoring changes from being reported as instability.
+stops authoring changes from being reported as instability. The legacy rate still
+mixes targets and retries. The separate stability projection requires comparable
+conditions and uses only first attempts.
 """
 
 from __future__ import annotations
@@ -34,6 +36,11 @@ def percentile(values: list[float], pct: float) -> float | None:
 
 
 def load_run(run_dir: Path) -> list[dict[str, Any]]:
+    """Read one logical run with reconciled outcomes and assurance."""
+    return reconcile_events(read_raw_run(run_dir))
+
+
+def read_raw_run(run_dir: Path) -> list[dict[str, Any]]:
     """Read a run's ledgers, merged in time order.
 
     A parallel run has one file per worker (see ``evidence.writer``); a serial run
@@ -49,7 +56,7 @@ def load_run(run_dir: Path) -> list[dict[str, Any]]:
         guess = Path("runs") / Path(run_dir)
         hint = f"; did you mean {guess}?" if guess.is_dir() else ""
         raise FileNotFoundError(f"{run_dir} is not a Testence run: no such run directory{hint}")
-    return reconcile_events(read_run_ledgers(run_dir))
+    return read_run_ledgers(run_dir)
 
 
 def _is_leaf(doc: dict[str, Any]) -> bool:
@@ -69,7 +76,10 @@ def _attempt_key(doc: dict[str, Any]) -> str:
     return "|".join(identity) if all(identity) else str(doc.get("nodeid") or doc.get("test"))
 
 
-def aggregate(run_dirs: list[Path]) -> dict[str, Any]:
+def aggregate(run_dirs: list[Path], *, series_manifest: Path | None = None) -> dict[str, Any]:
+    from testence.stability import Stability
+
+    stability = Stability(series_manifest)
     step_ms: list[float] = []
     case_s: list[float] = []
     suite_min: list[float] = []
@@ -83,6 +93,7 @@ def aggregate(run_dirs: list[Path]) -> dict[str, Any]:
     for run_dir in run_dirs:
         code_of: dict[str, str] = {}
         run_events = load_run(run_dir)
+        stability.add(run_events)
         final = next((doc for doc in reversed(run_events) if doc.get("kind") == "run.end"), {})
         if final.get("run_status") == "incomplete":
             incomplete_runs.append(str(final.get("run_id") or run_dir.name))
@@ -141,6 +152,7 @@ def aggregate(run_dirs: list[Path]) -> dict[str, Any]:
         "suite_duration_min": {"p50": percentile(suite_min, 50), "n": len(suite_min)},
         "interaction_flake_rate": (round(len(flaky) / len(tests), 4) if tests else None),
         "flaky_tests": flaky,
+        "stability": stability.report(),
         "evidence_pack_tokens": {
             "p95": percentile([float(t) for t in pack_tokens], 95),
             "n": len(pack_tokens),
@@ -148,7 +160,9 @@ def aggregate(run_dirs: list[Path]) -> dict[str, Any]:
     }
 
 
-def write_metrics(run_dirs: list[Path], out: Path) -> dict[str, Any]:
-    doc = aggregate(run_dirs)
+def write_metrics(
+    run_dirs: list[Path], out: Path, *, series_manifest: Path | None = None
+) -> dict[str, Any]:
+    doc = aggregate(run_dirs, series_manifest=series_manifest)
     out.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
     return doc

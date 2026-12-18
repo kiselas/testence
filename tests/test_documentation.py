@@ -108,10 +108,52 @@ def test_release_version_is_consistent_across_package_and_public_manifests() -> 
     )
 
     assert project_version is not None
-    assert project_version.group(1) == __version__ == support["version"] == "0.1.0a4"
+    assert project_version.group(1) == __version__ == support["version"] == "0.1.0"
     assert skill_pack["minimum_testence"] == __version__
-    assert support["status"] == "alpha"
-    assert '"Development Status :: 3 - Alpha"' in pyproject
+    assert support["status"] == "stable-core"
+    assert '"Development Status :: 5 - Production/Stable"' in pyproject
+
+
+def test_mcp_registry_matches_pypi_release_and_ownership_marker() -> None:
+    server = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert f"<!-- mcp-name: {server['name']} -->" in readme.splitlines()
+    (package,) = server["packages"]
+    assert package["registryType"] == "pypi"
+    assert package["identifier"] == "testence"
+    assert package["version"] == server["version"] == __version__
+    assert package["transport"]["type"] == "stdio"
+    assert package["packageArguments"][0] == {"type": "positional", "value": "mcp"}
+
+
+def test_skills_catalog_lists_each_bundled_skill_once() -> None:
+    catalog = json.loads((ROOT / "skills.sh.json").read_text(encoding="utf-8"))
+    agent = ROOT / "src/testence/agent"
+    pack = json.loads((agent / "skill-pack.json").read_text(encoding="utf-8"))
+    (directory,) = catalog["paths"]
+    listed = [name for group in catalog["groupings"] for name in group["skills"]]
+    assert sorted(listed) == sorted(skill["name"] for skill in pack["skills"])
+    for skill in pack["skills"]:
+        entry = ROOT / directory / skill["name"] / "SKILL.md"
+        assert entry == agent / skill["path"] / "SKILL.md"
+        assert entry.is_file()
+
+
+def test_repository_plugins_share_the_bundled_skill_pack() -> None:
+    agent = ROOT / "src/testence/agent"
+    pack = json.loads((agent / "skill-pack.json").read_text(encoding="utf-8"))
+    manifest = json.loads((agent / "plugin.json").read_text(encoding="utf-8"))
+    assert manifest["name"] == "testence-skills"
+    assert manifest["version"] == pack["version"]
+    for path in (".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"):
+        catalog = json.loads((ROOT / path).read_text(encoding="utf-8"))
+        assert catalog["name"] == "testence"
+        plugin = next(p for p in catalog["plugins"] if p["name"] == manifest["name"])
+        if path.startswith(".claude-plugin"):
+            assert ROOT / plugin["source"] == agent
+            assert plugin["version"] == pack["version"]
+        else:
+            assert plugin["source"] == {"source": "local", "path": "./src/testence/agent"}
 
 
 def test_publish_workflow_does_not_interpolate_manual_inputs_in_shell() -> None:

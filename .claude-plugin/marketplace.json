@@ -1,0 +1,15 @@
+{
+  "name": "testence",
+  "owner": { "name": "Testence contributors" },
+  "metadata": { "description": "Browser testing skills for pytest and Playwright projects." },
+  "plugins": [
+    {
+      "name": "testence-skills",
+      "source": "./src/testence/agent",
+      "description": "Plan and write pytest browser tests, investigate failures and propose fixes with Testence. Requires the Testence Python package.",
+      "version": "0.1.30",
+      "license": "Apache-2.0",
+      "strict": false
+    }
+  ]
+}

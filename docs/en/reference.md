@@ -33,6 +33,42 @@ Every step takes an `intent` (what the user does or sees) and records it.
 
 ## Synchronization
 
+Playwright `ex.expect_visible`, `ex.expect_hidden` and `ex.expect_text` check
+visibility on the same locator more often early in the wait. Hidden accepts
+a hidden or absent target. To prove disappearance, check that the target
+is visible before the action. All reads share the original timeout. One
+assertion produces one timing entry. The check never repeats the click or
+input. With tracing or a budget below 500 ms the initial visibility wait
+uses a single native call.
+
+Playwright `ex.expect_text` retains the text filter and checks the visible
+target again for laid-out text. A hidden message inside a visible container
+can no longer supply the expected words. This also applies with
+`exact=False`. See [UI review](ui-quality.md) for limits. For a multi-part
+update, bind the required final state separately.
+
+Playwright checks for hidden, value, count, enabled, disabled, checked,
+unchecked, attribute and URL require confirmation within the state timeout.
+A blocked page may delay the return of a native call. A late match fails
+the assertion even if the expected state is present when the page responds.
+
+`ex.expect_value`, `ex.expect_attribute` and `ex.expect_checked` use shorter
+intervals between strict reads early in the wait. The native expectation
+gets the remaining time. Tracing or a timeout below 500 ms keeps a single
+native expectation. A missing attribute cannot match an empty string, and
+a missing checkbox cannot satisfy `checked=False`. For an ARIA control with
+three states, assert `aria-checked` explicitly to distinguish `false` from
+`mixed`. Verify the visible outcome separately.
+
+`ex.expect_enabled` and `ex.expect_disabled` use strict native state
+reads with shorter intervals at the start of the state wait. The native
+expectation gets only the remaining time. Tracing and timeouts below
+500 ms keep one native expectation. Late replies cannot prove success.
+For a bound assertion the existing visibility wait comes first. Testence
+also checks visibility immediately after the state matches. A button
+hidden by the update cannot supply a visible result. These are separate
+observations and do not prove that the state remained stable.
+
 `ex.wait_for` takes `visible` by default, `hidden`, `enabled`, `disabled`,
 `text` with exact text or `count` with a match count. For a dynamic list wait for
 the data to arrive before checking absence.
@@ -118,6 +154,7 @@ document's light DOM.
 | `--testence-test-timeout S` | a deadline per test ([configuration](configuration.md#a-deadline-per-test)) |
 | `--testence-reruns N` | repeat a failed test, recorded as attempts |
 | `--testence-schedule longest-first` | slowest modules first under xdist |
+| `--testence-schedule balanced` | [balance the initial queue](configuration.md#balancing-the-initial-queue) using duration history, use `--dist loadgroup` for marked groups |
 | `--testence-control NAME` | a negative control |
 | `--testence-runs-root DIR` | where runs are written |
 | `--testence-allure-results DIR`, `--testence-empty-testplan`, `--testence-testplan-unresolved` | Allure and TestOps |
@@ -142,12 +179,132 @@ run or compare two runs with
 ```bash
 testence timing runs/r-1 --top 5
 testence timing runs/r-1 runs/r-2 --json
+testence timing runs/r-1 --aggregate > timing.json
 ```
+
+For two runs, look at `workload` before interpreting a change in wall time.
+The comparison reports p95 per attempt and p50/p95 for `page.create` inside
+tests. It excludes worker startup pages from these page measurements.
+`wall_change_pct` is negative for a faster second run. It is null if the
+recorded workloads differ or cannot be checked. Phase and test deltas remain
+available. Check `differences` and the two `issues` lists.
+
+The comparison checks collection against starts, worker count and completion,
+variant identities, plan, test and policy digests, assertion declarations,
+recorded checks and the sequence of recorded DSL and API methods per variant.
+For each completed DSL step, `operations` includes the target recorded at
+step start in its digest. A switch to a different recorded locator can
+therefore withhold the percentage even if method counts match. An unpaired
+start or end also prevents comparison. The report omits the locator text.
+When the engine emits `test.waits`, `operations` also compares per-variant
+counts of `expect_*`, clicks and fills, including the fast forms. This
+catches a switch from a count check to a URL check even when neither
+step carries a binding. Counts do not establish which method ran at each
+unbound step. Missing or identically masked targets, changed expected
+values and different elements behind the same locator can escape detection.
+These comparisons give no credit toward required assertions.
+The `polling` comparison also checks call counts inside folded API polls and
+the number of read attempts in each state observation. Two attempts and
+twenty attempts can both produce just two API events.
+It requires passing, verified attempts with required checks and no reruns.
+A match does not establish an identical build, test data, visual output or
+environment. Run the reviewed CI and negative controls for each configuration.
+The command is diagnostic and does not change the CI verdict.
+
+Single-run JSON exposes `polling` for the timed tests together and in each
+`by_test` row. For compatibility `api.calls` and `by_test[].api_calls`
+still count recorded events. Use `polling.api_calls` for the count
+including intermediate calls. Comparison JSON includes the two totals in
+`before.polling` and `after.polling`.
+
+Use `testence timing RUN --top 5` to find tests spending the most time
+waiting for a router before loading a document. Review `ex.goto` only for
+setup that needs a fresh document. Keep actions and checks on the UI.
+In JSON, `router_probes` splits the existing `open(navigate)` operation
+by outcome, with a count (`n`) and summed time (`ms`) in each group.
+
+- `fallback` measures the probe before a document load, excluding the load.
+  Initial and direct loads have no probe.
+- `mutation` means the DOM changed. A clock can trigger it. Check a
+  destination-specific value on screen.
+- `error` counts failed probes. `unknown` includes probes from older
+  ledgers that only recorded operation totals.
+
+Single-run JSON includes the split for the run and each `by_test` row.
+Comparison JSON includes both run totals. Aggregate JSON includes the
+split for the run and each worker. Incomplete runs or inconsistent
+breakdowns give null. These times overlap the existing waits and can
+span concurrent workers. Do not subtract them from wall time.
+
+Use `--aggregate` on a single existing run to share a numeric breakdown without
+test names, target URLs, worker names, paths, IDs or error text. It writes JSON
+with durations in milliseconds. Review the numbers before sharing.
+
+- `wall_ms` comes from the controller. `workers` lists observed processes by
+  local index, including repeated attempts in their costs. Each row gives phase
+  counts and times, median and p95, and first and last decile medians for at
+  least ten measurements. A different test mix can also explain drift.
+- Each worker's `attempt_order` separates its `first` attempt from all
+  `later` attempts, including retries in execution order. Each group reports
+  sample count, sum, median and p95 for whole attempts and separately for
+  each recorded phase. Missing phases contribute no samples. Check `n`
+  before comparing. Empty groups have null times. The split is null for
+  incomplete runs or ambiguous event boundaries. A slow first attempt can
+  include browser startup, fixtures and the test's own work.
+- `finished_before_last_ms` compares the last test ends using shard clocks.
+  Use synchronized clocks. `longest_minus_mean_ms` compares the largest sum
+  of attempt durations on one worker with the mean across workers. Neither
+  quantity guarantees savings from reordering.
+- `outside_attempt_ms` is wall time times worker count less the sum of attempt
+  durations. It includes startup, collection, scheduling and shutdown.
+  `attempt_overhead_ms` measures time inside attempts outside the three pytest
+  phases when all phase counts match. A null estimate or a nonempty `issues`
+  needs investigation. A crash or incomplete shard suppresses capacity estimates.
+- `api`, `operations` and `lifecycle` rank recorded totals. They overlap with
+  phases and each other. Unknown operation labels are grouped as `other`.
+  An empty group means no samples were recorded.
+- `polling` appears for the run and each worker. Compare `api_events`
+  (including untimed requests) with `api_calls` to see how many calls
+  the API client made. During a poll only the first and last calls are
+  logged. `folded_calls` counts the intervening calls. Their individual
+  durations are unavailable. The existing `api` table sums only timed
+  events. `invalid_polls` counts malformed or unpaired final markers.
+- Within `polling`, `observations` counts independent state checks that
+  reported an observation. `attempts` counts executions of their read
+  callbacks. A callback can make several requests. `elapsed_ms` includes
+  requests and time between reads. `repeated` counts checks requiring
+  multiple attempts and `repeated_ms` includes their entire observation
+  windows. These times overlap the API and test phase totals. Do not
+  add them together. Check `missing_duration` and `invalid_attempts`
+  for unusable samples. Missing measurements, invalid counts and incomplete
+  runs leave the affected totals null. These diagnostics do not evaluate
+  whether a read proves the claim.
+- `browser_close` summarizes recorded `browser.process_close` calls across
+  the run and on each worker with observations. Compare `min_ms`, `p50_ms`
+  and `max_ms` to spot a slow exit. `n` counts timed calls. `worker_exit_n`
+  and `worker_exit_ms` cover only calls nested in worker shutdown. A null
+  duration means no measurement. `failed` counts explicit failures,
+  `missing_duration` counts unusable samples and `deadline_exceeded`
+  counts watchdog notices for this operation. These counters may overlap.
+  The parent shutdown and the watchdog add no time to this group. Close
+  time can be part of the final attempt, so do not add it to the run total.
 
 `profile.slow_steps` ranks steps by `self_ms`, the elapsed time less the durations
 of direct children. `total_ms` includes the full subtree. `line` locates the call
 in the test module where available. Failed steps retain status `fail`. Check
 `unpaired_or_invalid` and `run_end_seen` before interpreting incomplete evidence.
+
+`profile.preparation` groups browser timings by `scope` (`test` or `worker`),
+`phase` and `nested_in`. For example, `page.create`, `page.emulation`,
+`motion.script`, `page.observers` and `trace.start` are already included in
+`context.configure`. Saving or discarding a trace (`trace.stop`) is part of
+`recording`. Compare each row separately. `ms` covers the `n` measured calls,
+including `failed` calls. Skipped and reused logins have separate counts.
+`navigation.first` measures the first engine `goto` on the main session
+through DOMContentLoaded, including a failed attempt. It can occur during
+`auth` before the test starts. Later navigations still appear in the wait
+ledger. An attached tab can have no creation event. Older logs can lack
+these details.
 
 `operations` lists measured engine operations by test with suggested checks.
 For a slow `settle` on a polling page, consider waiting for an explicit result
@@ -183,10 +340,12 @@ to three. [Access from MCP](mcp.md).
 | `testence timing RUN [OTHER]` | setup, call, teardown, API calls and waits; a comparison |
 | `testence cases [--run RUN]` | manual cases against tests and outcomes |
 | `testence export RUN --to allure\|ctrf\|junit` | an integration format |
-| `testence metrics RUN...` | aggregate metrics |
+| `testence metrics RUN... [--series-manifest FILE]` | aggregate metrics and [compare first attempts](reporting.md#stability-across-runs) |
 | `testence inventory RUN` | screen references from a run |
 | `testence oracle suggest RUN` | the API checks a run implies |
 | `testence plan validate\|prepare\|skeleton` | PlanSpec checks and test stubs from a case file |
+| `testence plan batch PLAN --group FILE [--previous REPORT] --json` | [Prepare cases on one screen](ui-quality.md) |
+| `testence ci evaluate RUN --ui-plan PLAN` | [Require reviewed UI coverage](ui-quality.md) |
 | `testence seed scaffold --openapi DOC` | cleanup fixtures from OpenAPI |
 | `testence verdict validate\|submit`, `testence repair validate` | agent verdicts and repairs |
 | `testence ci evaluate\|summary`, `testence delivery run` | CI receipts and uploads |

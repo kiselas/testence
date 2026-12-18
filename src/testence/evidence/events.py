@@ -46,6 +46,7 @@ KINDS = frozenset(
         "network.mocked",
         "websocket.gated",
         "api.request",
+        "persistence.write",
         "worker.crash",
         "test.start",
         "test.phase",

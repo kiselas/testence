@@ -95,6 +95,7 @@ def test_an_attached_browser_is_never_killed_even_when_the_close_hangs(tmp_path)
 
 def test_an_engine_that_opens_an_attached_session_adopts_only_the_driver(monkeypatch):
     seen = []
+    registrations = []
 
     class Recorder:
         def __init__(self, pid, *, descendants=True):
@@ -128,6 +129,11 @@ def test_an_engine_that_opens_an_attached_session_adopts_only_the_driver(monkeyp
 
         class selectors:
             @staticmethod
+            def register(name, script, *, content_script):
+                assert script
+                registrations.append((name, content_script))
+
+            @staticmethod
             def set_test_id_attribute(name):
                 pass
 
@@ -147,6 +153,8 @@ def test_an_engine_that_opens_an_attached_session_adopts_only_the_driver(monkeyp
     with pytest.raises(AttributeError):
         launched.start()  # the fake has no launch(); we only look at what was adopted
     assert seen == [(4242, False), (4242, True)]
+    # The failed CDP connection had no context to register against.
+    assert registrations == [("testence_rendered", True), ("testence_scan", True)]
 
 
 def test_a_healthy_close_leaves_the_tree_alone_and_records_nothing(tmp_path):

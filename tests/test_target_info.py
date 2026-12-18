@@ -23,7 +23,7 @@ from testence.application import inspect_run
 from testence.evidence import RUN_ID_ENV
 from testence.export import export_run
 from testence.loopback import LoopbackHTTPServer
-from testence.metrics import load_run
+from testence.metrics import aggregate, load_run
 from testence.summary import render_summary
 from tests.owned_pytest import run_pytest
 
@@ -126,6 +126,12 @@ def test_a_build_replaced_during_the_run_is_reported_everywhere(
         ("end", "bbb222"),
     ]
     assert events[1]["changed"] is True
+    run_events = load_run(run_dir)
+    start = next(e for e in run_events if e["kind"] == "run.start")
+    assert start["fingerprint"]["page_reuse"] == "test"
+    stability = aggregate([run_dir])["stability"]
+    assert stability["excluded_runs"]["target_changed"] == 1
+    assert stability["ordinary"]["rate"] is None
 
     inspected = inspect_run(run_dir)["target"]
     assert inspected["changed"] is True

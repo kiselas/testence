@@ -664,10 +664,15 @@ def _expect_lines(case: Case, index: int, text: str, ids: _Ids, words: _Words) -
     return lines
 
 
-def _function(case: Case, ids: _Ids, words: _Words) -> list[str]:
+def _function_name(case: Case) -> str:
     name = f"test_{case.number:02d}"
     if suffix := slug(case.title, separator="_", limit=48):
         name = f"{name}_{suffix}"
+    return name
+
+
+def _function(case: Case, ids: _Ids, words: _Words) -> list[str]:
+    name = _function_name(case)
     claims = [ids.claim(case, index) for index in range(1, len(case.all_expected) + 1)]
     marker_args = [
         "plan=PLAN",
@@ -947,6 +952,17 @@ def skeleton(
             "steps": len(case.steps),
             "claims": [ids.claim(case, i) for i in range(1, len(case.all_expected) + 1)],
             "test": str(targets[case.number]),
+            "batch_case": {
+                "case_id": ids.case(case),
+                "node": f"{_relative(targets[case.number], root_dir)}::{_function_name(case)}",
+                "precondition": case.precondition,
+                "cleanup": case.postcondition,
+                "actions": [
+                    {"role": action[0], "name": action[1]}
+                    for step in case.steps
+                    if (action := _named_action(step.text))
+                ],
+            },
         }
         if snapshot is not None:
             row["suggested_actions"] = [

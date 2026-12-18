@@ -3,6 +3,16 @@
 What changes for a suite written against the published `0.1.0a1`, and how to keep the
 old behaviour where that is possible. The full list is in the [changelog](CHANGELOG.md).
 
+## From 0.1.0a4 to the stable core
+
+Install `testence==0.1.0`, run `python -m playwright install chromium` and
+refresh [skill pack 0.1.30](agent-skills.md). Run your existing UI suite again
+before evaluating assurance. Review scenarios that previously used an API
+response as UI proof. Keep the visible result and the independent read
+separately bound. See the [UI checklist](ui-quality.md).
+For event consumers, join steps to `test.start` on `proof_id` for assertions.
+For rollback, follow [SUPPORT.md](../../SUPPORT.md).
+
 ## After 0.1.0a3
 
 Refresh the [installed skills](agent-skills.md) for pack `0.1.29`. MCP still

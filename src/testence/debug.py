@@ -100,6 +100,14 @@ def debug(
         "selected": [],
         "exit_code": 2,
     }
+    if workers > 1:
+        try:
+            version("pytest-xdist")
+        except Exception:
+            result.update(error="parallel requires pytest-xdist", elapsed_ms=0)
+            return result
+        # xdist resolves the actual scheduler even during local --collect-only.
+        common.extend(["-n", str(workers)])
     with tempfile.TemporaryDirectory(prefix="testence-debug-") as temporary:
         selection = Path(temporary) / "selection.json"
         command = [sys.executable, "-m", "testence.debug_worker", "--selection", str(selection)]
@@ -113,7 +121,13 @@ def debug(
         if collected.returncode != 0 or not selection.is_file():
             result.update(error="collection did not complete", timed_out=collected.timed_out)
         else:
-            nodes = json.loads(selection.read_text(encoding="utf-8"))["nodes"]
+            manifest = json.loads(selection.read_text(encoding="utf-8"))
+            nodes = manifest["nodes"]
+            dist = manifest["dist"]
+            result["dist"] = dist
+            result["distributed"] = manifest["distributed"]
+            groups = sorted({name for item in nodes for name in item["groups"]})
+            result["xdist_groups"] = groups
             result["selected"] = [item["nodeid"] for item in nodes]
             problem = ""
             if not nodes:
@@ -122,6 +136,15 @@ def debug(
                 problem = (
                     f"selected {len(nodes)} cases; choose one exact node or use --allow-multiple"
                 )
+            elif manifest["distributed"] and groups and dist != "loadgroup":
+                problem = (
+                    f"xdist_group {groups[0]!r} is ignored by --dist {dist}. "
+                    "Set --dist loadgroup in pytest addopts or run serially."
+                )
+            elif workers == 1 and manifest["distributed"]:
+                problem = "parallel pytest addopts require explicit debug --workers or serial -n0"
+            elif workers > 1 and not manifest["distributed"]:
+                problem = "parallel debug requires an active pytest-xdist scheduler"
             elif workers > 1:
                 policy = settings.extra.get("parallel", {})
                 if (
@@ -135,17 +158,10 @@ def debug(
                     item["parallel_declared"] and item["namespace_fixture"] for item in nodes
                 ):
                     problem = "parallel requires @pytest.mark.testence_parallel and testence_namespace for every selected case"
-                else:
-                    try:
-                        version("pytest-xdist")
-                    except Exception:
-                        problem = "parallel requires pytest-xdist"
             if problem:
                 result["error"] = problem
             else:
                 run_args = [*common, "--durations=10"]
-                if workers > 1:
-                    run_args.extend(["-n", str(workers)])
                 executed = run_owned(
                     [*command, "--verify", "--run-id", run_id, "--", node, *run_args],
                     cwd=project,
@@ -160,7 +176,10 @@ def debug(
                 if run_dir.is_dir():
                     try:
                         result["summary"] = inspect_run(run_dir)
-                        result["phases"] = phase_timings(read_run_ledgers(run_dir))
+                        events = read_run_ledgers(run_dir)
+                        result["phases"] = phase_timings(events)
+                        if groups:
+                            result["group_assignments"] = _group_assignments(nodes, events)
                     except Exception as exc:
                         result["summary"] = {"error": f"{type(exc).__name__}: {exc}"}
                     packs = []
@@ -189,6 +208,26 @@ def debug(
     return sanitize(
         result, secrets=settings.redaction_values(), policy=settings.redaction_policy(), limit=20000
     )
+
+
+def _group_assignments(
+    nodes: list[dict[str, Any]], events: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Keep actual workers distinct from intended groups, even on incomplete runs."""
+    started: dict[str, set[str]] = {}
+    for event in events:
+        if event.get("kind") == "test.start":
+            started.setdefault(event["nodeid"], set()).add(event.get("worker") or "controller")
+    return [
+        {
+            "nodeid": row["nodeid"],
+            "groups": row["groups"],
+            "group_key": row["group_key"],
+            "workers": sorted(started.get(row["nodeid"], set())),
+        }
+        for row in nodes
+        if row["groups"]
+    ]
 
 
 def phase_timings(events: list[dict[str, Any]]) -> dict[str, Any]:

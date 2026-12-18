@@ -47,6 +47,50 @@ def test_parse_ledger_rejects_malformed(backend):
         kernels.parse_ledger(b'{"v": "testence/1"}\n{not json}')
 
 
+def test_ledger_keeps_independent_records_across_repeated_claims(backend):
+    claims = ["a.visible", "a.visible", "a.stored"]
+    rows = [
+        {"v": "testence/2", "kind": "note", "claims": claims, "other": {"items": [i]}}
+        for i in range(2)
+    ]
+    rows += [
+        {"v": "testence/2", "claims": list(reversed(claims))},
+        {"v": "testence/2", "claims": ["a.visible", {"unknown": []}]},
+        {"v": "testence/2", "claims": ["a.visible", {"unknown": []}]},
+        {"v": "testence/2", "claims": []},
+        {"v": "testence/2", "claims": None},
+    ]
+    data = b"\n".join(json.dumps(row).encode() for row in rows)
+    events = kernels.parse_ledger(data)
+    assert events == rows
+    events[0]["claims"].clear()
+    events[0]["other"]["items"].append(42)
+    events[3]["claims"][1]["unknown"].append("x")
+    assert events[1] == rows[1] and events[4] == rows[4]
+
+
+def test_ledger_parses_each_complete_record_separately(backend):
+    first = b'{"v":"testence/2","text":"ok"}'
+    other = '{"v":"testence/2","text":"Я"}'.encode("utf-8-sig")
+    assert kernels.parse_ledger(first + b"\r\n" + other) == [json.loads(first), json.loads(other)]
+    for corrupt in (first + b"," + first, first + b"\n" + first[:-1], first + b'\n{"text":"\xff"}'):
+        with pytest.raises(ValueError):
+            kernels.parse_ledger(corrupt)
+
+
+def test_reference_pool_does_not_change_records_on_turnover():
+    rows = [
+        {"v": "testence/2", "id": str(i), "text": "test-" + str(i % 11), "claims": ["c.1", "c.2"]}
+        for i in range(4300)
+    ]
+    data = b"\n".join(json.dumps(row).encode() for row in rows)
+    events = reference.parse_ledger(data)
+    assert events == rows
+    assert events[0]["claims"] is not events[1]["claims"]
+    assert events[0]["claims"][0] is events[1]["claims"][0]
+    assert events[0]["text"] is events[11]["text"]
+
+
 def test_estimate_tokens_monotonic_and_positive(backend):
     assert kernels.estimate_tokens("") >= 1
     assert kernels.estimate_tokens("word " * 100) > kernels.estimate_tokens("word")

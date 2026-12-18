@@ -20,8 +20,8 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Mapping
-from contextlib import suppress
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -140,6 +140,42 @@ def _tail(stream: _Output, characters: int) -> str:
     return stream.read().decode("utf-8", errors="replace")[-characters:]
 
 
+@contextmanager
+def _gate_directory() -> Iterator[Path]:
+    """Allow a pending Windows deletion to finish without relaunching the command."""
+    temporary = tempfile.TemporaryDirectory(prefix="testence-gate-")
+    root = Path(temporary.name)
+    try:
+        yield root
+    finally:
+        try:
+            temporary.cleanup()
+        except OSError as error:
+            if (
+                getattr(error, "winerror", None) != 145
+                or not error.filename
+                or Path(error.filename) != root
+            ):
+                raise
+            # A just-unlinked readiness file can still make Windows report
+            # ERROR_DIR_NOT_EMPTY on the root. Only retry the empty-directory
+            # removal. Never traverse the directory again or mask a lasting error.
+            for delay in (0.01, 0.02, 0.04, 0.08):
+                time.sleep(delay)
+                try:
+                    # Use the same entry point as tempfile. Python 3.10's
+                    # Path.rmdir holds an early copy of os.rmdir.
+                    os.rmdir(root)
+                    break
+                except FileNotFoundError:
+                    break
+                except OSError as exc:
+                    if getattr(exc, "winerror", None) != 145:
+                        raise
+            else:
+                raise
+
+
 def run_owned(
     command: list[str],
     *,
@@ -160,10 +196,10 @@ def run_owned(
     with (
         tempfile.TemporaryFile() as stdout,
         tempfile.TemporaryFile() as stderr,
-        tempfile.TemporaryDirectory(prefix="testence-gate-") as gate_dir,
+        _gate_directory() as gate_dir,
     ):
         job = _WindowsJob() if os.name == "nt" else None
-        ready = Path(gate_dir) / "ready"
+        ready = gate_dir / "ready"
         try:
             options: dict[str, Any] = {}
             if job is not None:

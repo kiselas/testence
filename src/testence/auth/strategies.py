@@ -36,6 +36,8 @@ from testence.engine import Engine, Target
 from .base import AuthContext, Credentials, LoginFailed
 
 _RECHECK_MS = 300
+# The post-navigation observation itself can be delayed by a busy renderer.
+_RECHECK_BUDGET_MS = 1_000
 #: Session cache record format; 2 added the optional id and an optional role.
 _CACHE_VERSION = 2
 _DEFAULT_SUCCESS_TIMEOUT_MS = 15_000
@@ -250,6 +252,8 @@ class FormLoginAuth:
             signal = f"the URL never contained {self.success_url_contains!r}"
         else:
             signal = "the password field is still visible"
+        budget = self.timeout_ms
+        confirming_hidden = False
         try:
             if self.success_target is not None:
                 engine.expect_visible(self.success_target, timeout_ms=self.timeout_ms)
@@ -262,13 +266,42 @@ class FormLoginAuth:
                 # "Hidden" is also true for the instant a submit replaces the page and
                 # the form has not been drawn again: a wrong password read as a login
                 # on a slow runner. Let the navigation land, then look once more.
+                signal = "the login page did not settle"
                 engine.settle(self.timeout_ms)
-                engine.wait_while_visible(self.password_target, timeout_ms=_RECHECK_MS)
+                signal = "could not confirm that the password field stayed hidden"
+                budget = min(_RECHECK_BUDGET_MS, self.timeout_ms)
+                started = time.monotonic()
+                visible = engine.is_visible(self.password_target)
+                # Never give a reappearing form a longer grace period. A slow
+                # read of an absent field still needs the strict native check.
+                if visible:
+                    budget = min(budget, _RECHECK_MS)
+                now = time.monotonic()
+                deadline = min(started + budget / 1000, now + _RECHECK_MS / 1000)
+                remaining = math.ceil((deadline - now) * 1000)
+                if remaining <= 0:
+                    raise TimeoutError(signal)
+                confirming_hidden = True
+                engine.wait_while_visible(
+                    self.password_target, timeout_ms=min(remaining, _RECHECK_MS)
+                )
+                confirming_hidden = False
+                if time.monotonic() > deadline:
+                    raise TimeoutError(signal)
         except Exception as exc:  # noqa: BLE001 - each engine names its timeout differently
+            if confirming_hidden:
+                # The form may have reappeared during navigation. Diagnose
+                # the failed wait without using this read to accept a login.
+                try:
+                    if engine.is_visible(self.password_target):
+                        signal = "the password field is still visible after navigation"
+                except Exception:  # noqa: BLE001 - preserve the original failure
+                    pass
             page_errors, form_aria = self._what_the_page_says(engine)
             message = (
-                f"login at {self.login_path} did not complete within {self.timeout_ms} ms: "
-                f"{signal}. Check the credentials ({self.credentials.source}), or set "
+                f"login at {self.login_path} did not complete: "
+                f"{signal} (check budget {budget} ms). "
+                f"Check the credentials ({self.credentials.source}), or set "
                 "success_url_contains or a success target for this app"
             )
             if page_errors:

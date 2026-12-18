@@ -40,8 +40,15 @@ from testence.fingerprints import DEFAULT_STORE, FingerprintStore
 from testence.identity import TestIdentity, proof_id, source_case_id, variant_id
 from testence.isolation import TestNamespace
 from testence.oracle_suggest import net_digest
+from testence.persistence import PersistenceTracker, Rule, persistence_rules
 from testence.reruns import RERUNS_ENV, Reruns, rerun_count
-from testence.schedule import SCHEDULES, durations_from_history, longest_first
+from testence.schedule import (
+    SCHEDULES,
+    durations_from_history,
+    longest_first,
+    xdist_group_key,
+    xdist_groups,
+)
 from testence.testplan import (
     ALLURE_TESTPLAN_ENV,
     UNRESOLVED_POLICIES,
@@ -176,7 +183,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=os.environ.get("TESTENCE_SCHEDULE") or "default",
         help=(
             "order of tests under pytest-xdist: longest-first starts the slowest tests "
-            "(by test.end durations of earlier runs) first; --dist load or loadgroup; "
+            "(by earlier test.end durations) first; balanced also limits upfront work "
+            "under --dist load or balances the initial groups under --dist loadgroup; "
             "without history the order is unchanged (env TESTENCE_SCHEDULE)"
         ),
     )
@@ -251,20 +259,28 @@ _DURATIONS_KEY = pytest.StashKey[dict[str, float]]()
 
 
 def _plan_schedule(config: pytest.Config) -> None:
-    """Read the history for ``--testence-schedule longest-first`` on the controller."""
-    if config.getoption("--testence-schedule", default="default") != "longest-first":
+    """Read the history once on the controller and plan worker ordering."""
+    schedule = config.getoption("--testence-schedule", default="default")
+    if schedule not in ("longest-first", "balanced"):
         return
+    balanced = schedule == "balanced"
     workerinput = getattr(config, "workerinput", None)
     if isinstance(workerinput, dict):
         durations = workerinput.get("testence_durations")
-        if durations and not config.pluginmanager.has_plugin("testence-schedule"):
-            config.pluginmanager.register(_LongestFirst(durations), "testence-schedule")
+        if (durations or balanced) and not config.pluginmanager.has_plugin("testence-schedule"):
+            workers = int(workerinput.get("workercount", 0)) if balanced else 0
+            config.pluginmanager.register(
+                _LongestFirst(
+                    durations or {}, workers, workerinput.get("testence_dist") == "loadgroup"
+                ),
+                "testence-schedule",
+            )
         return  # the controller read the history (pytest_configure_node)
     dist = str(getattr(config.option, "dist", "no") or "no")
     if dist not in ("load", "loadgroup"):
         if dist != "no":
             raise pytest.UsageError(
-                "--testence-schedule longest-first works with --dist load or loadgroup"
+                f"--testence-schedule {schedule} works with --dist load or loadgroup"
             )
         return  # a serial run has no workers to balance
     try:
@@ -279,6 +295,10 @@ def _plan_schedule(config: pytest.Config) -> None:
         # xdist sorts groups by their number of tests unless told to keep the
         # collection order, which is the longest-first order the workers build.
         config.option.loadscopereorder = False
+    elif balanced and getattr(config.option, "maxschedchunk", None) is None:
+        # A default xdist load batch can pin the entire slow prefix on one
+        # worker. Keep xdist's minimum initial pair and refill on demand.
+        config.option.maxschedchunk = 1
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:
@@ -332,6 +352,8 @@ _RECORDING_OPTIONS = (
 def pytest_configure_node(node: Any) -> None:
     """Hand the controller's recording decision to an xdist worker."""
     node.workerinput["testence_record"] = node.config.stash.get(_RECORD_KEY, False)
+    # xdist resets the worker's own dist option to "no".
+    node.workerinput["testence_dist"] = node.config.option.dist
     durations = node.config.stash.get(_DURATIONS_KEY, None)
     if durations:
         node.workerinput["testence_durations"] = durations
@@ -351,6 +373,7 @@ class _TestContract:
     path: str
     claims: tuple[str, ...]
     case_id: str
+    persistence: dict[str, Rule]
 
     def ledger_context(self) -> dict[str, Any]:
         assertions = [
@@ -359,6 +382,11 @@ class _TestContract:
                 "claim_id": assertion.claim_id,
                 "oracle": assertion.oracle,
                 "required": assertion.required,
+                **(
+                    {"persistence": self.persistence[assertion.id].declaration()}
+                    if assertion.id in self.persistence
+                    else {}
+                ),
                 **({"expected": assertion.expected} if assertion.expected else {}),
             }
             for assertion in self.plan.assertions
@@ -606,14 +634,8 @@ def _resolve_contract(
         candidate.relative_to(root).as_posix(),
         claims,
         case_id,
+        persistence_rules(plan, getattr(getattr(item, "callspec", None), "params", {}), claims),
     )
-
-
-def _xdist_group(item: pytest.Item) -> str | None:
-    marker = item.get_closest_marker("xdist_group")
-    if marker is None:
-        return None
-    return str(marker.args[0] if marker.args else marker.kwargs.get("name", "default"))
 
 
 class _LongestFirst:
@@ -621,13 +643,41 @@ class _LongestFirst:
     plugin has filtered it. Every worker gets the same durations and sorts stably, so
     the collections xdist compares stay identical."""
 
-    def __init__(self, durations: dict[str, float]) -> None:
+    def __init__(
+        self, durations: dict[str, float], workers: int = 0, grouped: bool = False
+    ) -> None:
         self.durations = durations
+        self.workers = workers
+        self.grouped = grouped
 
     @pytest.hookimpl(wrapper=True)
     def pytest_collection_modifyitems(self, items: list[pytest.Item]) -> Iterator[None]:
         yield  # every other implementation, filters included, has run
-        items[:] = longest_first(items, self.durations, nodeid=_test_id, group=_xdist_group)
+        if self.workers > 1 and not self.grouped:
+            for item in items:
+                if not xdist_groups(item):
+                    continue
+                # Raising UsageError here still sends xdist a nonempty collection
+                # in pytest's finally block. Report a failed collection instead
+                # and give the controller no runnable items on any worker.
+                item.config.hook.pytest_collectreport(
+                    report=pytest.CollectReport(
+                        nodeid=item.nodeid,
+                        outcome="failed",
+                        longrepr="--testence-schedule balanced requires --dist loadgroup "
+                        f"for xdist_group tests. Aborted collection of {len(items)} items.",
+                        result=[],
+                    )
+                )
+                items.clear()
+                return
+        items[:] = longest_first(
+            items,
+            self.durations,
+            nodeid=_test_id,
+            group=xdist_group_key,
+            prefetch_workers=self.workers if self.grouped else 0,
+        )
 
 
 @pytest.hookimpl(trylast=True)
@@ -1009,7 +1059,7 @@ def _new_lifecycle(config: pytest.Config) -> _LifecycleState:
         control = resolve_control(settings.extra, config.getoption("--testence-control"))
     except ControlError as exc:
         raise pytest.UsageError(f"invalid Testence control: {exc}") from exc
-    _page_reuse(settings)  # a typo stops the session before any test runs
+    page_reuse = _page_reuse(settings)  # a typo stops the session before any test runs
     _session_deadline(config, settings)
     from testence import target_info
 
@@ -1054,6 +1104,7 @@ def _new_lifecycle(config: pytest.Config) -> _LifecycleState:
             "kernels": kernels.active_backend(),
             "worker": writer.worker or "(single)",
             "browser_reuse": _browser_reuse(config, settings),
+            "page_reuse": page_reuse,
             **settings.describe(),
         },
     )
@@ -1131,6 +1182,15 @@ def pytest_deselected(items: list[pytest.Item]) -> None:
     )
 
 
+@pytest.hookimpl(tryfirst=True, specname="pytest_collection_finish")
+def pytest_debug_worker_collection_finish(session: pytest.Session) -> None:
+    worker = getattr(session.config, "workerinput", {})
+    if path := worker.get("testence_debug_receipt"):
+        from testence.debug_worker import record_worker_selection
+
+        record_worker_selection(session, path)
+
+
 def pytest_collection_finish(session: pytest.Session) -> None:
     global _ACTIVE_STATE
     uses_testence = any(_uses_testence(item) for item in session.items)
@@ -1149,6 +1209,20 @@ def pytest_collection_finish(session: pytest.Session) -> None:
                 _ACTIVE_STATE = None
             return
         state.writer.activate()
+    worker = getattr(session.config, "workerinput", {})
+    if (
+        worker.get("workerid") == "gw0"
+        and worker.get("workercount", 0) > 1
+        and worker.get("testence_dist") != "loadgroup"
+        and any(item.get_closest_marker("xdist_group") is not None for item in session.items)
+    ):
+        warnings.warn(
+            pytest.PytestWarning(
+                f"xdist_group is ignored by --dist {worker.get('testence_dist')}. "
+                "Use --dist loadgroup to keep each group on one worker."
+            ),
+            stacklevel=1,
+        )
     if not state.writer.worker and not getattr(session.config.option, "numprocesses", None):
         from testence.profiling import Profiler
 
@@ -1200,8 +1274,8 @@ def _test_id(item: pytest.Item) -> str:
 
     The full node ID is the collision-free source identity until schema /2 introduces
     an explicit logical case_id; display names stay separate for reports. Under
-    ``--dist loadgroup`` xdist appends ``@`` and the sorted, ``_``-joined names of the
-    item's ``xdist_group`` markers to the node ID so its scheduler can keep a group on
+    ``--dist loadgroup`` xdist appends ``@`` and the installed version's group
+    key to the node ID so its scheduler can keep a group on
     one worker. That suffix names a scheduling choice, not the test: taken into the
     ledger it gave two variants of one test two case IDs, both different from the
     serial run. The suffix is rebuilt from the item's own markers and removed only
@@ -1209,16 +1283,9 @@ def _test_id(item: pytest.Item) -> str:
     Lifecycle bookkeeping keeps ``item.nodeid``: pytest reports that one to hooks.
     """
     nodeid = item.nodeid
-    names = sorted(
-        {
-            str(mark.args[0] if mark.args else mark.kwargs.get("name", "default"))
-            for mark in item.iter_markers()
-            if mark.name == "xdist_group"
-        }
-    )
-    suffix = "@" + "_".join(names)
-    if names and nodeid.endswith(suffix):
-        return nodeid[: -len(suffix)]
+    group = xdist_group_key(item)
+    if group is not None:
+        return nodeid.removesuffix("@" + group)
     return nodeid
 
 
@@ -1393,6 +1460,7 @@ def _start_test(item: pytest.Item, state: _LifecycleState) -> None:
             bound_identity[field] = context[field]
     state.writer.bind_test(
         test_id,
+        pytest_nodeid=item.nodeid,
         identity=bound_identity,
         plan=context.get("plan"),
         claims=context.get("claims", ()),
@@ -1839,6 +1907,12 @@ def _engine_phase_notes(
             "browser.persistent_launch",
             "context.create",
             "context.configure",
+            "trace.start",
+            "trace.stop",
+            "motion.script",
+            "page.create",
+            "page.emulation",
+            "page.observers",
             "context.close",
             "browser.process_close",
             "driver.stop",
@@ -1849,7 +1923,7 @@ def _engine_phase_notes(
                 text="engine lifecycle timing",
                 lifecycle_phase=entry["op"],
                 duration_ms=entry["ms"],
-                nested_in=parent,
+                nested_in=entry.get("nested_in", parent),
                 ok=entry["ok"],
             )
         elif entry.get("op") == "close.deadline_exceeded":
@@ -1863,6 +1937,28 @@ def _engine_phase_notes(
                 nested_in=parent,
                 ok=False,
             )
+
+
+def _first_navigation(
+    writer: EvidenceWriter, test: str, engine: Engine, *, auth_start: int | None = None
+) -> None:
+    """Keep the first measured goto, including a failed login, across ex.reset_taps()."""
+    state = getattr(engine, "_testence_state", None)
+    if not isinstance(state, dict) or state.get("navigation_reported"):
+        return
+    for index, entry in enumerate(_ledger(engine)):
+        if entry.get("op") == "goto":
+            state["navigation_reported"] = True
+            writer.emit(
+                "note",
+                test=test,
+                text="first engine navigation",
+                lifecycle_phase="navigation.first",
+                nested_in="auth" if auth_start is not None and index >= auth_start else "goto",
+                duration_ms=entry.get("ms"),
+                ok=entry.get("ok"),
+            )
+            break
 
 
 @pytest.fixture(scope="session")
@@ -1915,17 +2011,22 @@ def testence_engine(
         try:
             yield engine
         finally:
+            _first_navigation(testence_writer, test_id, engine)
             _release_page(request, testence_settings, testence_writer, engine, page_key)
         return
     if reuse:
         owner = request.getfixturevalue("_testence_browser_owner")
         if getattr(owner, "deadline_killed", False):
             # A test deadline killed the worker's browser: start it again, once.
-            with _lifecycle_phase(
-                testence_writer, _test_id(request.node), "browser.worker_restart"
-            ):
-                owner.stop()
-                owner.start()
+            mark = len(_ledger(owner))
+            try:
+                with _lifecycle_phase(testence_writer, test_id, "browser.worker_restart"):
+                    owner.stop()
+                    owner.start()
+            finally:
+                _engine_phase_notes(
+                    testence_writer, "", owner, "browser.worker_restart", start=mark
+                )
         with _lifecycle_phase(testence_writer, _test_id(request.node), "context.fresh"):
             engine = owner.sibling()
         mode = "reused"
@@ -1969,8 +2070,10 @@ def testence_engine(
     try:
         yield engine
     finally:
+        _first_navigation(testence_writer, test_id, engine)
         finish = getattr(engine, "finish_recording", None)
         if callable(finish):
+            mark = len(_ledger(engine))
             try:
                 with _lifecycle_phase(testence_writer, _test_id(request.node), "recording"):
                     state["recordings"] = [
@@ -1993,6 +2096,8 @@ def testence_engine(
                     text="trace/video could not be saved",
                     error=f"{type(exc).__name__}: {exc}",
                 )
+            finally:
+                _engine_phase_notes(testence_writer, test_id, engine, "recording", start=mark)
         if warm:
             _WARM_ENGINE_ANY_FAILED = _WARM_ENGINE_ANY_FAILED or state["any_failed"]
         elif page_key is not None and not state.get("recordings"):
@@ -2313,17 +2418,21 @@ def testence_auth(
         )
         testence_writer.emit("note", text="authenticated", auth=shared.describe(), reused=True)
         return shared
+    auth_start = len(_ledger(engine))
     started = time.perf_counter()
-    with _lifecycle_phase(testence_writer, _test_id(request.node), "auth"):
-        adapter = from_settings(testence_settings)
-        context = adapter.authenticate(engine)
-        spec = testence_settings.extra.get("api_auth_from_storage")
-        if spec and context.scheme != "none":
-            context.headers.update(
-                api_headers_from_storage(
-                    spec, engine, timeout_ms=min(testence_settings.timeout_ms, 10_000)
+    try:
+        with _lifecycle_phase(testence_writer, _test_id(request.node), "auth"):
+            adapter = from_settings(testence_settings)
+            context = adapter.authenticate(engine)
+            spec = testence_settings.extra.get("api_auth_from_storage")
+            if spec and context.scheme != "none":
+                context.headers.update(
+                    api_headers_from_storage(
+                        spec, engine, timeout_ms=min(testence_settings.timeout_ms, 10_000)
+                    )
                 )
-            )
+    finally:
+        _first_navigation(testence_writer, _test_id(request.node), engine, auth_start=auth_start)
     # A token, cookie or stored value produced at run time is masked like a
     # configured secret.
     for value in session_secrets(context):
@@ -2528,15 +2637,20 @@ def ex(
             skipped=True,
         )
     test_id = _test_id(request.node)
+    contract = request.node.stash.get(_CONTRACT_KEY, None)
     request.node.stash[_ACTIONS_KEY] = actions = Actions(
         testence_engine,
         testence_writer,
         test_id,
         store=testence_fingerprints,
+        persistence=PersistenceTracker(contract.persistence, testence_settings.base_url)
+        if contract and contract.persistence
+        else None,
         fingerprints=str(testence_settings.evidence_config().get("fingerprints", "every-green")),
     )
     request.node.stash[_ENGINE_KEY] = testence_engine
     request.node.stash[_FINGERPRINTS_KEY] = testence_fingerprints
+    _first_navigation(testence_writer, test_id, testence_engine)
     testence_engine.reset_taps()
     started = time.perf_counter()
     try:
@@ -2563,6 +2677,7 @@ def _emit_waits(
     writer: EvidenceWriter, test_id: str, ledger: list[dict[str, Any]], started: float
 ) -> None:
     """One ``test.waits`` event summarizing a test's wait ledger, if it has one."""
+    ledger = [entry for entry in ledger if not entry.get("nested_in")]
     if not ledger:
         return
     duration_ms = round((time.perf_counter() - started) * 1000, 1)
@@ -2573,6 +2688,11 @@ def _emit_waits(
         row = by_op.setdefault(entry["op"], {"ms": 0.0, "n": 0})
         row["ms"] = round(row["ms"] + entry["ms"], 1)
         row["n"] += 1
+    extra = {}
+    if "open(navigate)" in by_op:
+        from .timing_navigation import summarize_probes
+
+        extra["router_probes"] = summarize_probes(ledger)
     writer.emit(
         "test.waits",
         test=test_id,
@@ -2580,6 +2700,7 @@ def _emit_waits(
         ops=len(ledger),
         by_op=by_op,
         top=top,
+        **extra,
     )
     _RUN_WAITS.append(
         {

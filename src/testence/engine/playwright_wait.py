@@ -1,0 +1,58 @@
+"""Version checks for Playwright text waits and diagnostic snapshots."""
+
+from inspect import signature
+
+from playwright.sync_api import Locator
+
+try:
+    from playwright._repo_version import version as _driver_version
+except ImportError:
+    _driver_version = ""
+
+
+_VISIBLE_FILTER = "visible" in signature(Locator.filter).parameters
+
+
+def visible_only(locator: Locator) -> Locator:
+    """Filter the resolved element directly when the installed binding supports it."""
+    if _VISIBLE_FILTER and type(locator) is Locator:
+        return locator.filter(visible=True)
+    return locator.locator(":scope:visible")
+
+
+def wait_text_candidate(locator: Locator, timeout_ms: int) -> None:
+    """Match the JS locator's waitForSelector request without returning an unused node."""
+    # The Python 1.62 binding drops the handle, but the connection holds it
+    # until page close. Restrict this private wire option to the tested build.
+    # Choose the path *before* dispatch. Never replay a failed request.
+    if _driver_version == "1.62.0" and type(locator) is Locator:
+        impl = getattr(locator, "_impl_obj", None)
+        selector = getattr(impl, "_selector", None)
+        frame = getattr(impl, "_frame", None)
+        send = getattr(getattr(frame, "_channel", None), "send", None)
+        timeout = getattr(frame, "_timeout", None)
+        sync = getattr(locator, "_sync", None)
+        if isinstance(selector, str) and callable(send) and callable(timeout) and callable(sync):
+            sync(
+                send(
+                    "waitForSelector",
+                    timeout,
+                    {
+                        "selector": selector,
+                        "strict": True,
+                        "state": "visible",
+                        "timeout": timeout_ms,
+                        "omitReturnValue": True,
+                    },
+                )
+            )
+            return
+    locator.wait_for(state="visible", timeout=timeout_ms)
+
+
+def is_default_test_id(locator: Locator, value: str) -> bool:
+    """Only specialize an exact, unescaped data-testid on the audited driver."""
+    if _driver_version != "1.62.0" or type(locator) is not Locator:
+        return False
+    selector = getattr(getattr(locator, "_impl_obj", None), "_selector", None)
+    return selector == f'internal:testid=[data-testid="{value}"s]'

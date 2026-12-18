@@ -1,3 +1,5 @@
+<!-- mcp-name: io.github.kiselas/testence -->
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/kiselas/testence/main/docs/assets/testence-mark.svg" width="96" alt="Testence logo">
 </p>
@@ -14,12 +16,14 @@
   <a href="https://pypi.org/project/testence/"><img alt="PyPI" src="https://img.shields.io/pypi/v/testence?color=3775A9&amp;logo=pypi&amp;logoColor=white"></a>
   <img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&amp;logoColor=white">
   <a href="https://github.com/kiselas/testence/blob/main/LICENSE"><img alt="Apache 2.0" src="https://img.shields.io/badge/License-Apache--2.0-6C63FF"></a>
-  <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-F59E0B">
+  <img alt="Stable pytest and Chromium core" src="https://img.shields.io/badge/core-stable-15803D">
 </p>
 
 <p align="center">
   <a href="https://github.com/kiselas/testence/blob/main/docs/en/README.md">English docs</a> ·
   <a href="https://github.com/kiselas/testence/blob/main/docs/ru/README.md">Документация на русском</a> ·
+  <a href="https://github.com/kiselas/testence/blob/main/docs/en/agent-skills.md">Agent Skills</a> ·
+  <a href="https://github.com/kiselas/testence/blob/main/docs/en/mcp.md">MCP server</a> ·
   <a href="https://github.com/kiselas/testence/blob/main/docs/en/demo-spec.md">Demo contract</a> ·
   <a href="https://github.com/kiselas/testence/blob/main/docs/en/benchmark/launch-protocol.md">Benchmark protocol</a>
 </p>
@@ -272,6 +276,12 @@ The package ships portable skills for four bounded jobs:
 - `testence-triage` — classify failures from bounded evidence;
 - `testence-repair` — propose a reviewable change and prove it safely.
 
+Preview the skills on GitHub with `npx skills add kiselas/testence --list`.
+For a pack matched to your installed Testence release, run
+`testence agent install --project . --client codex` (or use `claude` or `opencode`).
+The optional [MCP server](https://github.com/kiselas/testence/blob/main/docs/en/mcp.md)
+exposes browser exploration, test execution and run inspection over stdio.
+
 The same versioned skill pack is designed for Codex/ChatGPT, Claude Code, OpenCode and
 other Agent Skills clients. Client adapters stay thin; the contracts remain portable.
 Start from [AGENTS.md](https://github.com/kiselas/testence/blob/main/AGENTS.md), the shared entry point for any coding agent.
@@ -322,8 +332,11 @@ environment and failure criteria is deliberately not treated as a product claim.
 
 ## Project status
 
-Testence is in **alpha**: the workflow is complete, and APIs may still change between
-releases. See the [changelog](https://github.com/kiselas/testence/blob/main/docs/en/CHANGELOG.md) and the
+**0.1.0 supports stable pytest replay with isolated Chromium**, including
+local evidence, reviewed UI checks and CI assurance. Allure and TestOps integrations
+remain experimental. External adoption and performance at a specific scale have
+no guarantee. See the [support policy](https://github.com/kiselas/testence/blob/main/SUPPORT.md),
+the [changelog](https://github.com/kiselas/testence/blob/main/docs/en/CHANGELOG.md) and the
 [roadmap](https://github.com/kiselas/testence/blob/main/docs/en/roadmap.md).
 
 Evidence is redacted before it is written and again when it is exported; screenshot

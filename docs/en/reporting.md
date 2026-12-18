@@ -11,6 +11,80 @@ records — so a call site cannot forget to report, and there is no second versi
 what happened. The reasoning, the alternatives and the tripwires are in
 [ADR-0013](adr/0013-reporting-as-export.md).
 
+## Stability across runs
+
+`testence metrics runs/r-a runs/r-b -o metrics.json` adds a `stability`
+section with schema `testence/stability/1`. Start with `stability.ordinary`.
+If one of ten comparable cases changed its first-attempt outcome, the result
+is `{"compared": 10, "different": 1, "rate": 0.1}`. With no comparable pairs
+the rate is `null`. Zero means the observations agreed. Two identical failures
+also give zero. Check execution and assurance separately.
+
+### Declaring conditions
+
+For new runs, configure the start and end reads of a target that exposes
+its build, fixture version and explicit experiment kind.
+
+```json
+{
+  "target_info": {
+    "path": "/api/info",
+    "fields": {
+      "build": "/revision",
+      "dataset": "/fixtures/version",
+      "stability_kind": "/experiment/kind"
+    }
+  }
+}
+```
+
+For saved runs, supply a `series.json` keyed by exact ledger run IDs.
+Use `ordinary` for normal runs, `defect` for a named negative control and
+`restored` for a restored target. Use public version identifiers. Keep
+environment values, raw datasets and private addresses out of the manifest.
+
+```json
+{
+  "schema": "testence/series/1",
+  "runs": {
+    "r-a": {"kind": "ordinary", "build": "rev-a", "dataset": "seed-4", "page_reuse": "test"},
+    "r-b": {"kind": "ordinary", "build": "rev-a", "dataset": "seed-4", "page_reuse": "test"},
+    "r-c": {"kind": "defect", "control": "drop-save", "build": "rev-a", "dataset": "seed-4", "page_reuse": "test"}
+  }
+}
+```
+
+```bash
+testence metrics runs/r-a runs/r-b runs/r-c --series-manifest series.json -o metrics.json
+```
+
+The manifest fills missing labels. When the ledger has `target.info`,
+both reads must agree. Changed builds, unreadable endpoints, conflicting
+labels and incomplete runs stay visible outside the calculation. A recorded
+`run.start.control` always denotes a defect. For older runs supply the actual
+`page_reuse` mode (`test` or `module`) if missing. A manifest cannot replace
+missing project, case or variant IDs or test, plan and policy digests.
+
+### Reading the report
+
+- `series` separates environments, worker counts, profiles, browser channels,
+  isolation settings, builds, dataset versions and controls. Each case variant
+  needs two completed observations with the same revisions. The ordinary
+  rate pools numerators and denominators across ordinary series. The same
+  case in two revisions can contribute twice.
+- `changes` lists differing first outcomes by case and run ID.
+  `single_observations` counts singletons. Diagnosing a cause requires
+  a separate review of the evidence.
+- `runs` separates final `execution` from `first_attempts`, retries, recovery,
+  infrastructure errors, missing cases relative to the series and exclusion
+  reasons. A run can contribute to multiple `excluded_runs` reasons.
+- Use one source per invocation. `duplicate_run_ids` counts repeated inputs.
+  Conflicting copies are excluded. Duplicate manifest keys or unknown run
+  IDs yield exit code 2.
+- Legacy `interaction_flake_rate` and `flaky_tests` still count status changes
+  at the same test code hash and passes after retries across conditions.
+  Use `stability` for comparisons within a build.
+
 ## Exporting a run
 
 ```bash

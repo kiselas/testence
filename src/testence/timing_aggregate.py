@@ -1,0 +1,370 @@
+"""Numeric-only diagnostics for long, parallel runs. No paths, labels or test IDs."""
+
+from __future__ import annotations
+
+import math
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from statistics import median
+from typing import Any
+
+from .evidence import read_run_ledgers
+from .evidence.reconcile import reconcile_events
+from .profiling import OP_HINTS, PREPARATION
+from .timing import PHASES
+from .timing_navigation import RouterProbes, probe_row
+from .timing_polling import Polling, measured_ms, polling_row
+
+_SCHEMA = "testence/timing-aggregate/1"
+# Only fixed names can appear in the report, even for custom engines.
+_OPERATIONS = frozenset(OP_HINTS) | {
+    "click",
+    "fill",
+    "goto",
+    "navigate(spa)",
+    "reload",
+    "type",
+    "check",
+    "uncheck",
+    "select_label",
+    "hover",
+    "drag",
+    "new_page",
+    "input_value",
+    "expect_settled",
+    "api.request",
+    "wait_until_rendered(skipped)",
+}
+_LIFECYCLE = PREPARATION | {
+    "driver.start",
+    "browser.start",
+    "browser.launch",
+    "browser.worker_start",
+    "browser.worker_close",
+    "browser.worker_restart",
+    "context.fresh",
+    "browser.process_close",
+    "context.close",
+    "page.reuse",
+    "recording",
+    "driver.stop",
+    "browser.close",
+}
+
+
+def _timestamp(value: Any) -> float | None:
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return dt.timestamp() if dt.tzinfo else None
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+@dataclass
+class _BrowserCloses:
+    """Only time the leaf process close, never its parent or watchdog twice."""
+
+    durations: list[float] = field(default_factory=list)
+    worker_exit_ms: float = 0
+    worker_exit_n: int = 0
+    failed: int = 0
+    deadline_exceeded: int = 0
+    missing_duration: int = 0
+
+    def observe(self, event: dict[str, Any], duration: float | None) -> None:
+        if event["lifecycle_phase"] == "close.deadline_exceeded":
+            self.deadline_exceeded += 1
+            return
+        if event.get("ok") is False:
+            self.failed += 1
+        if duration is None:
+            self.missing_duration += 1
+            return
+        self.durations.append(duration)
+        if event.get("nested_in") == "browser.worker_close":
+            self.worker_exit_n += 1
+            self.worker_exit_ms += duration
+
+    def row(self) -> dict[str, Any]:
+        values = self.durations
+        return {
+            "n": len(values),
+            "ms": round(sum(values), 1) if values else None,
+            "min_ms": min(values, default=None),
+            "p50_ms": round(median(values), 1) if values else None,
+            "max_ms": max(values, default=None),
+            "worker_exit_n": self.worker_exit_n,
+            "worker_exit_ms": round(self.worker_exit_ms, 1) if self.worker_exit_n else None,
+            "failed": self.failed,
+            "deadline_exceeded": self.deadline_exceeded,
+            "missing_duration": self.missing_duration,
+        }
+
+
+def _distribution(values: list[float]) -> dict[str, Any]:
+    n = len(values)
+    return {
+        "n": n,
+        "ms": round(sum(values), 1) if n else None,
+        "p50_ms": round(median(values), 1) if n else None,
+        "p95_ms": sorted(values)[math.ceil(n * 0.95) - 1] if n else None,
+    }
+
+
+@dataclass
+class _AttemptOrder:
+    """Keep local order. A missing first sample must never promote a later test."""
+
+    active: tuple[str, ...] | None = None
+    current: dict[str, float] = field(default_factory=dict)
+    first: dict[str, float] | None = None
+    later: dict[str, list[float]] = field(default_factory=lambda: defaultdict(list))
+    invalid: bool = False
+
+    def observe(self, event: dict[str, Any]) -> None:
+        identity = (
+            str(event.get("test") or event.get("nodeid") or ""),
+            str(event.get("attempt_id") or ""),
+            str(event.get("variant_id") or ""),
+        )
+        if event["kind"] == "test.start":
+            if self.active is not None or not identity[0]:
+                self.invalid = True
+            self.active = identity
+            self.current = {}
+        elif self.active != identity:
+            self.invalid = True
+        elif event["kind"] == "test.phase":
+            phase = event.get("phase")
+            value = measured_ms(event.get("duration_ms"))
+            if phase not in PHASES or phase in self.current or value is None:
+                self.invalid = True
+            else:
+                self.current[phase] = value
+        else:
+            if self.first is None:
+                self.first = self.current
+            else:
+                for phase, ms in self.current.items():
+                    self.later[phase].append(ms)
+            self.active = None
+
+    def row(self, durations: list[float]) -> dict[str, Any] | None:
+        if self.invalid or self.active is not None or self.first is None or not durations:
+            return None
+        return {
+            "first": {
+                **_distribution(durations[:1]),
+                "phases": {
+                    p: _distribution([self.first[p]] if p in self.first else []) for p in PHASES
+                },
+            },
+            "later": {
+                **_distribution(durations[1:]),
+                "phases": {p: _distribution(self.later[p]) for p in PHASES},
+            },
+        }
+
+
+@dataclass
+class _Worker:
+    order: _AttemptOrder = field(default_factory=_AttemptOrder)
+    durations: list[float] = field(default_factory=list)
+    phases: dict[str, float] = field(default_factory=lambda: defaultdict(float))
+    phase_samples: Counter[str] = field(default_factory=Counter)
+    last: float | None = None
+    started: int = 0
+    ended: int = 0
+    retries: int = 0
+    retry_ms: float = 0
+
+    def row(self, index: int, last: float | None) -> dict[str, Any]:
+        n = len(self.durations)
+        window = math.ceil(n / 10)
+        return {
+            "index": index,
+            "attempts": self.started,
+            "completed": self.ended,
+            "measured": n,
+            "repeated_attempts": self.retries,
+            "repeated_ms": round(self.retry_ms, 1),
+            "attempt_ms": round(sum(self.durations), 1),
+            "phases_ms": {p: round(self.phases[p], 1) for p in PHASES},
+            "phase_samples": {p: self.phase_samples[p] for p in PHASES},
+            "p50_ms": round(median(self.durations), 1) if n else None,
+            "p95_ms": sorted(self.durations)[math.ceil(n * 0.95) - 1] if n else None,
+            "first_decile_p50_ms": round(median(self.durations[:window]), 1) if n >= 10 else None,
+            "last_decile_p50_ms": round(median(self.durations[-window:]), 1) if n >= 10 else None,
+            "finished_before_last_ms": round(1000 * (last - self.last), 1)
+            if last is not None and self.last is not None
+            else None,
+        }
+
+
+def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Take raw, time-ordered shard events. Distinguish overlapping measurements."""
+    workers: dict[str, _Worker] = defaultdict(_Worker)
+    closes: dict[str, _BrowserCloses] = defaultdict(_BrowserCloses)
+    all_closes = _BrowserCloses()
+    polls: dict[str, Polling] = defaultdict(Polling)
+    probes: dict[str, RouterProbes] = defaultdict(RouterProbes)
+    starts: Counter[str] = Counter()
+    ends: Counter[str] = Counter()
+    issues: Counter[str] = Counter()
+    groups: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    counts: dict[str, Counter[str]] = defaultdict(Counter)
+    wall = None
+    for event in events:
+        worker = str(event.get("worker") or "controller")
+        kind = event.get("kind")
+        if kind == "run.start":
+            starts[worker] += 1
+            if worker != "controller":
+                workers[worker]
+        elif kind == "run.end":
+            ends[worker] += 1
+            if worker == "controller":
+                wall = measured_ms(event.get("duration_ms"))
+    for event in reconcile_events(events):
+        worker = str(event.get("worker") or "controller")
+        kind = event.get("kind")
+        if kind in ("test.start", "test.phase", "test.end") and not event.get("synthetic"):
+            workers[worker].order.observe(event)
+        if kind in ("ledger.damage", "worker.crash"):
+            issues[kind] += 1
+        elif kind == "test.start":
+            polls[worker].first = None
+            workers[worker].started += 1
+        elif kind == "test.end":
+            polls[worker].first = None
+            if event.get("synthetic"):
+                issues["missing_attempts"] += 1
+                continue
+            w = workers[worker]
+            w.ended += 1
+            w.last = _timestamp(event.get("ts"))
+            duration = measured_ms(event.get("duration_ms"))
+            if duration is None:
+                issues["missing_duration"] += 1
+                continue
+            w.durations.append(duration)
+            if event.get("rerun"):
+                w.retries += 1
+                w.retry_ms += duration
+        elif kind == "test.phase":
+            phase = event.get("phase")
+            duration = measured_ms(event.get("duration_ms"))
+            if phase in PHASES and duration is not None:
+                workers[worker].phases[phase] += duration
+                workers[worker].phase_samples[phase] += 1
+            else:
+                issues["invalid_phase"] += 1
+        elif kind == "test.waits":
+            probes[worker].observe(event)
+            if not isinstance(event.get("by_op"), dict):
+                continue
+            for op, values in event["by_op"].items():
+                if not isinstance(values, dict):
+                    continue
+                duration = measured_ms(values.get("ms"))
+                n = values.get("n")
+                if duration is not None and type(n) is int and n > 0:
+                    key = op if op in _OPERATIONS else "other"
+                    groups["operations"][key] += duration
+                    counts["operations"][key] += n
+        elif kind == "oracle" and "observation" in event:
+            polls[worker].observe(event["observation"])
+        elif kind == "api.request" or (kind == "note" and event.get("lifecycle_phase")):
+            if kind == "api.request":
+                polls[worker].request(event)
+            duration = measured_ms(event.get("duration_ms"))
+            phase = event.get("lifecycle_phase")
+            if kind == "note" and (
+                phase == "browser.process_close"
+                or (
+                    phase == "close.deadline_exceeded"
+                    and event.get("step") == "browser.process_close"
+                )
+            ):
+                closes[worker].observe(event, duration)
+                all_closes.observe(event, duration)
+            if duration is None:
+                continue
+            group = "api" if kind == "api.request" else "lifecycle"
+            key = (
+                "request"
+                if group == "api"
+                else phase
+                if isinstance(phase, str) and phase in _LIFECYCLE
+                else "other"
+            )
+            groups[group][key] += duration
+            counts[group][key] += 1
+    if not workers:
+        issues["no_workers"] += 1
+    for worker in {"controller", *workers, *starts, *ends}:
+        if starts[worker] != 1 or ends[worker] != 1:
+            issues["incomplete_shards"] += 1
+    if not wall or ends["controller"] != 1:
+        issues["missing_controller_duration"] += 1
+        wall = None
+    for w in workers.values():
+        if w.started != w.ended:
+            issues["unpaired_workers"] += 1
+        if wall and sum(w.durations) > wall + max(1, w.ended * 0.05):
+            issues["inconsistent_duration"] += 1
+        if sum(w.phases.values()) > sum(w.durations) + max(1, w.ended * 0.2):
+            issues["inconsistent_phases"] += 1
+    last = max((w.last for w in workers.values() if w.last is not None), default=None)
+    if issues or any(w.ended and w.last is None for w in workers.values()):
+        last = None
+    rows = [w.row(i, last) for i, w in enumerate(workers.values(), 1)]
+    for name, row in zip(workers, rows, strict=True):
+        w = workers[name]
+        row["attempt_order"] = None if issues else w.order.row(w.durations)
+        row["polling"] = polling_row([polls[name]], complete=not issues)
+        row["router_probes"] = probe_row([probes[name]], complete=not issues)
+        if name in closes:
+            row["browser_close"] = closes[name].row()
+    total = sum(row["attempt_ms"] for row in rows)
+    capacity = wall * len(rows) if wall and not issues else None
+    phase_total = sum(sum(w.phases.values()) for w in workers.values())
+    full_phases = all(w.phase_samples[p] == w.ended for w in workers.values() for p in PHASES)
+
+    def breakdown(group: str) -> list[dict[str, Any]]:
+        result = [
+            {"name": key, "ms": round(ms, 1), "n": counts[group][key]}
+            for key, ms in groups[group].items()
+        ]
+        return sorted(result, key=lambda r: -r["ms"])
+
+    return {
+        "schema": _SCHEMA,
+        "wall_ms": wall,
+        "issues": dict(issues),
+        "workers": rows,
+        "attempts": sum(w.started for w in workers.values()),
+        "attempt_ms": round(total, 1),
+        "phases_ms": {p: round(sum(w.phases[p] for w in workers.values()), 1) for p in PHASES},
+        "outside_attempt_ms": round(max(0, capacity - total), 1) if capacity else None,
+        "attempt_overhead_ms": round(max(0, total - phase_total), 1)
+        if capacity and full_phases and total
+        else None,
+        "longest_minus_mean_ms": round(max(r["attempt_ms"] for r in rows) - total / len(rows), 1)
+        if capacity
+        else None,
+        "operations": breakdown("operations"),
+        "router_probes": probe_row(probes.values(), complete=not issues),
+        "api": breakdown("api"),
+        "polling": polling_row(list(polls.values()), complete=not issues),
+        "lifecycle": breakdown("lifecycle"),
+        "browser_close": all_closes.row(),
+    }
+
+
+def load_aggregate(path: Path) -> dict[str, Any]:
+    if not path.is_dir():
+        raise ValueError("timing input must be a run directory")
+    return aggregate(read_run_ledgers(path))

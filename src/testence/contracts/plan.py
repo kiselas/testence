@@ -207,7 +207,7 @@ class PlanSpec:
                 raise ContractError(
                     "required claim(s) have no required assertion: " + ", ".join(missing_proof)
                 )
-        return cls(
+        plan = cls(
             schema=PLAN_SCHEMA,
             project_id=project_id,
             id=plan_id,
@@ -224,6 +224,21 @@ class PlanSpec:
             requirements=requirements,
             issues=issues,
         )
+        ui = doc.get("x-testence-ui")
+        if isinstance(ui, dict) and any(
+            isinstance(entry, dict) and "transition_from" in entry for entry in ui.values()
+        ):
+            from testence.ui_policy import ui_rules
+
+            try:
+                ui_rules(plan)
+            except ValueError as exc:
+                raise ContractError(str(exc)) from exc
+        if "x-testence-persistence" in doc:
+            from testence.persistence import persistence_rules
+
+            persistence_rules(plan)
+        return plan
 
 
 def _trace_links(value: Any, path: str) -> tuple[TraceLink, ...]:

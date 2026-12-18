@@ -5,6 +5,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -40,6 +41,64 @@ def test_gate_read_sharing_denial_preserves_deadline_and_ownership(
     else:
         assert result.returncode == 0 and not result.timed_out
         assert (tmp_path / "executed").read_text() == "once"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows directory deletion boundary")
+@pytest.mark.parametrize("mode", ["denied", "completed", "persistent", "different-error"])
+def test_gate_cleanup_does_not_replace_launch_errors_or_repeat_commands(
+    tmp_path, monkeypatch, mode
+):
+    """Keep the directory genuinely busy until the simulated owner releases it."""
+    original = os.rmdir
+    busy = []
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    def remove(path, *args, **kwargs):
+        gate = Path(path)
+        if gate.parent == tmp_path and gate.name.startswith("testence-gate-"):
+            busy.append(gate)
+            if mode == "different-error":
+                # ERROR_INVALID_NAME avoids tempfile's own PermissionError handling.
+                raise OSError(0, "synthetic directory cleanup failure", str(gate), 123)
+            held = gate / "held-by-test"
+            if len(busy) == 1:
+                held.touch(exist_ok=False)
+            if mode == "persistent" or len(busy) <= 3:
+                assert held.is_file(), "cleanup must never recursively delete new files"
+            if mode != "persistent" and len(busy) == 3:
+                held.unlink()
+        return original(path, *args, **kwargs)
+
+    def deny(*args):
+        raise OSError("synthetic assignment denied")
+
+    def launch():
+        return run_owned(
+            [sys.executable, "-c", "with open('executions', 'a') as f: f.write('X')"],
+            cwd=tmp_path,
+            timeout=10,
+        )
+
+    monkeypatch.setattr(os, "rmdir", remove)
+    if mode == "denied":
+        monkeypatch.setattr("testence._process._WindowsJob.assign", deny)
+        with pytest.raises(OSError, match="synthetic assignment denied"):
+            launch()
+        assert not (tmp_path / "executions").exists()
+    else:
+        if mode == "completed":
+            assert launch().returncode == 0
+        else:
+            with pytest.raises(OSError) as exc:
+                launch()
+            assert exc.value.winerror == (123 if mode == "different-error" else 145)
+            assert len(busy) == (1 if mode == "different-error" else 5)
+        assert (tmp_path / "executions").read_text() == "X"
+    assert len(set(busy)) == 1
+    if mode in {"completed", "denied"}:
+        assert 3 <= len(busy) <= 5 and not busy[0].exists()
+    elif mode == "persistent":
+        assert (busy[0] / "held-by-test").is_file()
 
 
 TREE = """

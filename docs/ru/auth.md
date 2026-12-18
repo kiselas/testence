@@ -161,15 +161,20 @@ FormLoginAuth(
 )
 ```
 
-Без явного сигнала успеха стратегия ждёт исчезновения поля пароля. Поэтому неверный
-пароль приводит к понятной ошибке *на шаге login*, а не к загадочному timeout через
-три шага.
+Без явного сигнала успеха стратегия ждёт исчезновения поля пароля и после
+ожидания навигации проверяет его снова. На заключительную проверку даётся
+до 1000 мс в пределах настроенного таймаута. Если поле снова видно, лимит
+остаётся 300 мс с учётом времени чтения. Отсутствие поля тоже нужно подтвердить
+строгим локатором за оставшееся время, максимум за 300 мс. Поздний ответ
+не подтверждает вход. Заблокированный браузер может задержать возврат из
+вызова. Если приложение убирает форму и при отказе, задайте явный признак
+успеха по элементу или адресу.
 
 Ошибка `LoginFailed` к тому же говорит, что сказала страница, и показывает форму:
 
 ```text
-LoginFailed: login at /login did not complete within 15000 ms: the password field is
-still visible. Check the credentials (env), or set success_url_contains or a success
+LoginFailed: login at /login did not complete: the password field is still
+visible (check budget 15000 ms). Check the credentials (env), or set success_url_contains or a success
 target for this app
 The page says:
   Invalid credentials

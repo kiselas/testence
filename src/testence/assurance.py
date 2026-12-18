@@ -11,19 +11,87 @@ ASSERTION_OUTCOMES = frozenset({"passed", "failed", "inconclusive"})
 ASSERTION_ORACLES = frozenset({"ui", "network", "api", "a11y", "visual", "custom"})
 ASSURANCE_POLICY_SCHEMA = "testence/assurance-policy/1"
 
-DEFAULT_POLICY = {
+_PREVIOUS_POLICY = {
     "schema": ASSURANCE_POLICY_SCHEMA,
     "required_assertions": "all",
     "duplicate_assertions": "unverified",
     "missing_assertions": "unverified",
     "optional_assertions_in_denominator": False,
 }
-POLICY_DIGEST = (
-    "sha256:"
-    + hashlib.sha256(
-        json.dumps(DEFAULT_POLICY, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+
+
+def _digest(policy: dict[str, Any]) -> str:
+    data = json.dumps(policy, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+_PREVIOUS_DIGEST = _digest(_PREVIOUS_POLICY)
+DEFAULT_POLICY = {**_PREVIOUS_POLICY, "ui_proof": "bound-check-step"}
+POLICY_DIGEST = _digest(DEFAULT_POLICY)
+
+UI_CHECKS = frozenset(
+    {"expect_text", "expect_visible", "expect_enabled", "expect_disabled", "expect_screenshot"}
 )
+
+
+def ui_steps(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Match one DSL check to one observation inside its own attempt and step."""
+    steps: dict[str, dict[str, Any]] = {}
+    stack: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    for event in events:
+        kind = event.get("kind")
+        if kind == "test.end":
+            break
+        if kind == "step.start":
+            stack.append((event, []))
+        elif kind == "assertion" and stack:
+            stack[-1][1].append(event)
+        elif kind == "step.end" and stack:
+            start, observations = stack.pop()
+            if len(observations) != 1:
+                continue
+            check = observations[0]
+            op = event.get("operation")
+            if not isinstance(op, dict) or not isinstance(op.get("method"), str):
+                continue
+            method = op["method"]
+            if (
+                method not in UI_CHECKS
+                or not start.get("step")
+                or check.get("oracle_kind") != "ui"
+                or any(
+                    start.get(k) != e.get(k)
+                    for e in (check, event)
+                    for k in ("step", "worker", "test", "proof_id", "case_id", "attempt")
+                )
+                or op.get("producer") != f"testence.dsl.steps.Actions.{method}"
+                or not isinstance(op.get("engine_type"), str)
+                or not op["engine_type"]
+                or start.get("operation") != {**op, "dispatch": "not_called"}
+            ):
+                continue
+            outcome = check.get("outcome")
+            if outcome not in ("passed", "failed", "inconclusive"):
+                continue
+            if event.get("status") != ("ok" if outcome == "passed" else "fail"):
+                continue
+            # A visual mismatch is returned by compare_baseline before the DSL raises.
+            dispatch = (
+                "returned"
+                if outcome == "passed" or (method == "expect_screenshot" and outcome == "failed")
+                else "raised"
+            )
+            if op.get("dispatch") != dispatch:
+                continue
+            expected = check.get("expected")
+            if method != "expect_screenshot" and (
+                not start.get("target")
+                or not isinstance(expected, dict)
+                or expected.get("target") != start["target"]
+            ):
+                continue
+            steps[str(check.get("assertion_id"))] = start
+    return steps
 
 
 def assertion_errors(event: dict[str, Any]) -> list[str]:
@@ -80,6 +148,17 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
             for event in assertion_events
         )
     )
+    ui = {key for key, spec in declared.items() if spec.get("oracle") == "ui"}
+    steps = ui_steps(events) if ui else {}
+    unsupported = sorted((ui & observed.keys()) - steps.keys())
+    persistence = {
+        key: spec["persistence"] for key, spec in inventory.items() if "persistence" in spec
+    }
+    read_errors: dict[str, str] = {}
+    if persistence:
+        from .persistence import persistence_errors
+
+        read_errors = persistence_errors(events, persistence, steps)
     raw_plan = start.get("plan")
     plan: dict[str, Any] = raw_plan if isinstance(raw_plan, dict) else {}
     digest_errors: list[str] = []
@@ -89,7 +168,9 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
         digest_errors.append("plan_digest")
     if len(test_digest) != 71 or not test_digest.startswith("sha256:"):
         digest_errors.append("test_digest")
-    if start.get("policy_digest") != POLICY_DIGEST:
+    if start.get("policy_digest") != POLICY_DIGEST and (
+        ui or start.get("policy_digest") != _PREVIOUS_DIGEST
+    ):
         digest_errors.append("policy_digest")
 
     reasons: list[str] = []
@@ -113,6 +194,10 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
         reasons.append("unknown assertions: " + ", ".join(sorted(set(unknown))))
     if binding_errors:
         reasons.append("assertion binding mismatch: " + ", ".join(binding_errors))
+    if unsupported:
+        reasons.append("missing bound UI check step: " + ", ".join(unsupported))
+    for aid, reason in sorted(read_errors.items()):
+        reasons.append(f"unverified persistence {aid}: {reason}")
     if digest_errors:
         reasons.append("missing or stale proof digests: " + ", ".join(digest_errors))
 
@@ -125,6 +210,8 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
     if execution_status in {"aborted", "not_run", "skipped"}:
         assurance = "inconclusive"
         reasons.append(f"execution ended as {execution_status}")
+    elif unsupported or read_errors:
+        assurance = "unverified"
     elif any(event.get("outcome") == "failed" for event in valid_events):
         if duplicates or unknown or binding_errors or digest_errors:
             assurance = "unverified"
@@ -151,6 +238,8 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
             for assertion_id, assertion_events in observed.items()
             if assertion_id in inventory
             and assertion_id not in binding_errors
+            and assertion_id not in unsupported
+            and assertion_id not in read_errors
             and len(assertion_events) == 1
             and assertion_events[0].get("outcome") == "passed"
         ),

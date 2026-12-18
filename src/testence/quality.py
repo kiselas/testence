@@ -32,7 +32,6 @@ from testence.managed_paths import (
     checked_member,
     is_shell_metadata,
 )
-from testence.metrics import load_run
 
 
 class QualityPackError(ValueError):
@@ -753,8 +752,7 @@ def quality_summary(
     projects: dict[str, dict[str, Any]] = {}
     actionable: list[dict[str, Any]] = []
     for run_dir in run_dirs:
-        run_path = Path(run_dir)
-        run = LoadedRun.from_events(load_run(run_path), run_path)
+        run = LoadedRun.from_directory(run_dir)
         if project and run.project_id != project:
             continue
         rollup = projects.setdefault(

@@ -16,7 +16,7 @@ import json
 import re
 import urllib.parse
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 REDACTED = "<redacted>"
 LEDGER_STRING_LIMIT = 16_384
@@ -220,6 +220,12 @@ DEFAULT_POLICY = RedactionPolicy()
 
 def is_sensitive_key(key: object, policy: RedactionPolicy = DEFAULT_POLICY) -> bool:
     """Whether a field or parameter name holds a credential."""
+    if not policy.keys and type(key) is str and key in _ORDINARY_FIELDS:
+        return False
+    return _sensitive_key(key, policy)
+
+
+def _sensitive_key(key: object, policy: RedactionPolicy) -> bool:
     normalized = _normalized_key(key)
     if not normalized or normalized in policy.allow_keys or normalized in _INTERNAL_KEYS:
         return False
@@ -233,6 +239,19 @@ def is_sensitive_key(key: object, policy: RedactionPolicy = DEFAULT_POLICY) -> b
     return any(
         second == "key" and first in _KEY_QUALIFIERS for first, second in zip(parts, parts[1:])
     )
+
+
+# Preclassify only fixed ledger keys. Never cache arbitrary caller data.
+_ORDINARY_FIELDS = frozenset(
+    key
+    for key in (
+        "project_id case_id variant_id attempt_id proof_id run_id parameters plan claims"
+        " assertions plan_digest test_digest policy_digest id digest claim_id oracle required"
+        " step intent target kind status duration_ms nodeid phase test name source_line depth"
+        " operation producer engine_type method dispatch children ok detail text"
+    ).split()
+    if not _sensitive_key(key, DEFAULT_POLICY)
+)
 
 
 def _is_sensitive_param(name: str, policy: RedactionPolicy) -> bool:
@@ -315,6 +334,50 @@ def _known_forms(secrets: Iterable[str]) -> set[str]:
     return {form for form in forms if len(form) >= 4}
 
 
+class _PreparedSecrets:
+    """One writer's snapshot. Never retain credentials in a process-wide cache."""
+
+    __slots__ = ("values", "forms", "prefixes")
+
+    def __init__(self, values: Iterable[str]) -> None:
+        self.values = tuple(values)
+        self.forms = tuple(sorted(_known_forms(self.values), key=len, reverse=True))
+        self.prefixes = (
+            frozenset(form[:4] for form in self.forms) if len(self.forms) >= 32 else None
+        )
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.values)
+
+    def mask(self, text: str) -> str:
+        if not self.forms or len(text) < len(self.forms[-1]):
+            return text
+        # A match must start with one of these four-character prefixes. For a
+        # short field and many sessions, rule out the entire set in one pass.
+        # On any possible match use the original longest-first replacement order.
+        if self.prefixes is not None and len(text) < len(self.forms):
+            last = len(text) - len(self.forms[-1])
+            for index in range(last + 1):
+                if text[index : index + 4] in self.prefixes:
+                    break
+            else:
+                return text
+        for secret in self.forms:
+            text = text.replace(secret, REDACTED)
+        return text
+
+
+_EMPTY_SECRETS = _PreparedSecrets(())
+
+
+def _prepare(secrets: Iterable[str]) -> _PreparedSecrets:
+    if isinstance(secrets, _PreparedSecrets):
+        return secrets
+    if isinstance(secrets, tuple) and not secrets:
+        return _EMPTY_SECRETS
+    return _PreparedSecrets(secrets)
+
+
 def _clip(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
@@ -329,9 +392,7 @@ def sanitize_text(
     policy: RedactionPolicy = DEFAULT_POLICY,
 ) -> str:
     """Redact credential forms, caller-known values and opted-in PII from free text."""
-    safe = text
-    for secret in sorted(_known_forms(secrets), key=len, reverse=True):
-        safe = safe.replace(secret, REDACTED)
+    safe = _prepare(secrets).mask(text)
     safe = _PEM_PRIVATE_KEY.sub(REDACTED, safe)
     safe = _URL_USERINFO.sub(lambda match: f"{match.group(1)}{REDACTED}@", safe)
     safe = _AUTHORIZATION_HEADER.sub(lambda match: f"{match.group(1)}{REDACTED}", safe)
@@ -347,7 +408,8 @@ def sanitize_text(
         ),
         safe,
     )
-    safe = _redact_assignments(safe, policy)
+    if ":" in safe or "=" in safe:
+        safe = _redact_assignments(safe, policy)
     safe = _CARD.sub(_card, safe)
     if "email" in policy.pii:
         safe = _EMAIL.sub(REDACTED, safe)
@@ -407,7 +469,7 @@ def sanitize(
     policy: RedactionPolicy = DEFAULT_POLICY,
 ) -> Any:
     """Return a JSON-safe copy with secrets removed and strings bounded."""
-    secrets = tuple(secrets)
+    secrets = _prepare(secrets)
     if is_sensitive_key(key, policy):
         return REDACTED
     if isinstance(value, dict):

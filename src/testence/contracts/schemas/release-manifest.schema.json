@@ -49,7 +49,8 @@
   },
   "properties": {
     "schema": {"const": "testence/release-manifest/2"},
-    "release_profile": {"enum": ["r1", "alpha"]},
+    "release_profile": {"enum": ["r1", "alpha", "stable-core"]},
+    "core_ci": {"$ref": "#/$defs/receiptReference"},
     "target_version": {"type": "string", "minLength": 1},
     "candidate": {
       "type": "object",

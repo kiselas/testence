@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from testence.contracts._validation import IDENTIFIER_RE
+from testence.variant_proof import Binding, VariantInventory
 
 if TYPE_CHECKING:
     from testence.export._model import LoadedRun, Test
@@ -124,6 +125,15 @@ class ProofAttempt:
     required_claims: frozenset[str]
     failed_claims: frozenset[str]
     repeated: bool
+    project_id: str
+    plan_id: str
+    case_id: str
+    variant_id: str
+    required_ids: dict[str, set[str]]
+    failed_ids: dict[str, set[str]]
+
+    def binding(self, claim: str) -> Binding:
+        return Binding(self.project_id, self.plan_id, self.case_id, self.variant_id, claim)
 
 
 _IDENTITY = ("project_id", "case_id", "variant_id", "attempt_id")
@@ -144,8 +154,13 @@ def _test_key(test: Test) -> str:
 
 
 def proof_attempts(run: LoadedRun) -> dict[str, ProofAttempt]:
+    """Compatibility view keyed by pytest node ID. Accounting uses all identities."""
+    return {row.nodeid: row for row in iter_proof_attempts(run)}
+
+
+def iter_proof_attempts(run: LoadedRun) -> Iterable[ProofAttempt]:
     starts: dict[str, dict[str, Any]] = {}
-    failed: dict[str, set[str]] = {}
+    failed: dict[str, dict[str, set[str]]] = {}
     aliases: dict[str, str] = {}
     for event in run.events:
         if not event.get("test"):
@@ -156,26 +171,34 @@ def proof_attempts(run: LoadedRun) -> dict[str, ProofAttempt]:
             starts[key] = event
         elif event.get("kind") == "assertion" and event.get("outcome") == "failed":
             key = _event_key(event, aliases)
-            failed.setdefault(key, set()).add(str(event.get("claim_id") or ""))
-    attempts: dict[str, ProofAttempt] = {}
+            if claim := event.get("claim_id"):
+                ids = failed.setdefault(key, {}).setdefault(str(claim), set())
+                if assertion_id := event.get("assertion_id"):
+                    ids.add(str(assertion_id))
     for test in run.tests:
         key = _test_key(test)
         start = starts.get(key, {})
-        required = frozenset(
-            str(item.get("claim_id"))
-            for item in start.get("assertions") or ()
-            if isinstance(item, Mapping) and item.get("required", True) and item.get("claim_id")
-        )
-        attempts[test.nodeid] = ProofAttempt(
+        required: dict[str, set[str]] = {}
+        for item in start.get("assertions") or ():
+            if isinstance(item, Mapping) and item.get("required", True) and item.get("claim_id"):
+                ids = required.setdefault(str(item["claim_id"]), set())
+                if item.get("id"):
+                    ids.add(str(item["id"]))
+        yield ProofAttempt(
             nodeid=test.nodeid,
             assurance=test.assurance,
             test_digest=str(start.get("test_digest") or ""),
             plan_digest=str(start.get("plan_digest") or ""),
-            required_claims=required,
-            failed_claims=frozenset(failed.get(key, set()) - {""}),
+            required_claims=frozenset(required),
+            failed_claims=frozenset(failed.get(key, {})),
             repeated=_repeated(test),
+            project_id=test.project_id,
+            plan_id=str(test.plan_id),
+            case_id=test.case_id,
+            variant_id=test.variant_id,
+            required_ids=required,
+            failed_ids=failed.get(key, {}),
         )
-    return attempts
 
 
 def _repeated(test: Test) -> bool:
@@ -208,8 +231,12 @@ def collateral_report(run: LoadedRun, control: Control) -> dict[str, Any]:
     The share is visible, never a gate: a blunt control still proves the claims it
     lists, and the warning tells a reviewer that ``proven`` says less than it seems to.
     """
+    return _collateral(iter_proof_attempts(run), control)
+
+
+def _collateral(attempts: Iterable[ProofAttempt], control: Control) -> dict[str, Any]:
     failed: set[str] = set()
-    for attempt in proof_attempts(run).values():
+    for attempt in attempts:
         failed |= attempt.failed_claims
     collateral = sorted(failed - set(control.claims))
     report: dict[str, Any] = {"failed_claims": len(failed)}
@@ -233,52 +260,145 @@ def blunt_warning(control_name: str, report: Mapping[str, Any]) -> str | None:
     )
 
 
-def evaluate_negative_proof(green: LoadedRun, negatives: Iterable[LoadedRun]) -> dict[str, Any]:
+def _best(observed: set[str]) -> str:
+    return next((outcome for outcome in OUTCOMES if outcome in observed), "no_control")
+
+
+def _variant_outcome(
+    claim: str, green: ProofAttempt, negative: ProofAttempt | None, outcome: str
+) -> str:
+    if (
+        negative is None
+        or not all(green.binding(claim))
+        or not green.test_digest
+        or not green.plan_digest
+    ):
+        return "inconclusive"
+    if negative.binding(claim) != green.binding(claim):
+        return "stale"
+    if outcome == "proven" and not (
+        green.required_ids[claim]
+        & negative.required_ids.get(claim, set())
+        & negative.failed_ids.get(claim, set())
+    ):
+        return "wrong_reason"
+    return outcome
+
+
+class _AttemptIndex:
+    def __init__(self, run: LoadedRun) -> None:
+        self.rows = list(iter_proof_attempts(run))
+        self.by_node: dict[str, list[ProofAttempt]] = {}
+        for row in self.rows:
+            self.by_node.setdefault(row.nodeid, []).append(row)
+
+    def match(self, green: ProofAttempt, claim: str) -> ProofAttempt | None:
+        candidates = self.by_node.get(green.nodeid, [])
+        if len(candidates) == 1:
+            return candidates[0]
+        # A node ID can occur in two plans. Never pick an arbitrary last
+        # attempt if more than one candidate still matches the binding.
+        matches = [row for row in candidates if row.binding(claim) == green.binding(claim)]
+        return matches[0] if len(matches) == 1 else None
+
+
+def evaluate_negative_proof(
+    green: LoadedRun, negatives: Iterable[LoadedRun], *, inventory: VariantInventory | None = None
+) -> dict[str, Any]:
     """Per required claim of ``green``: its negative-proof outcome and the evidence."""
-    green_attempts = proof_attempts(green)
-    runs = [(run, run_control(run), proof_attempts(run)) for run in negatives]
+    runs = [(run, run_control(run), _AttemptIndex(run)) for run in negatives]
+    # A single injected defect may target thousands of claims. Index them
+    # once, preserving the order of the supplied evidence for each claim.
+    by_claim: dict[str, list[tuple[str, Control, _AttemptIndex, set[str]]]] = {}
+    for run, control, attempts in runs:
+        if control is not None:
+            target_set = set(control.claims)
+            source = (run.run_id, control, attempts, target_set)
+            for claim in control.claims:
+                by_claim.setdefault(claim, []).append(source)
     claims: dict[str, dict[str, Any]] = {}
-    for attempt in green_attempts.values():
+    expected = inventory.bindings if inventory else {}
+    outcomes: dict[Binding, set[str]] = {}
+    tests: dict[Binding, set[str]] = {}
+    failed: dict[Binding, set[str]] = {}
+    excluded: dict[Binding, set[str]] = {}
+    for attempt in iter_proof_attempts(green):
         for claim in sorted(attempt.required_claims):
+            key = attempt.binding(claim)
+            tests.setdefault(key, set()).add(attempt.nodeid)
+            allowed = expected.get(key)
             evidence = claims.setdefault(claim, {"evidence": []})["evidence"]
-            for run, control, attempts in runs:
-                if control is None or not control.targets(claim):
-                    continue
-                negative = attempts.get(attempt.nodeid)
+            for run_id, active, attempts, targets in by_claim.get(claim, []):
+                negative = attempts.match(attempt, claim)
                 outcome, reason = _pair_outcome(claim, attempt, negative)
-                collateral = (
-                    sorted(negative.failed_claims - set(control.claims)) if negative else []
-                )
+                if allowed is not None and active.name not in allowed:
+                    excluded.setdefault(key, set()).add(active.name)
+                else:
+                    result = _variant_outcome(claim, attempt, negative, outcome)
+                    outcomes.setdefault(key, set()).add(result)
+                    if negative and result == "proven":
+                        failed.setdefault(key, set()).update(
+                            negative.failed_ids[claim]
+                            & attempt.required_ids[claim]
+                            & negative.required_ids[claim]
+                        )
+                collateral = sorted(negative.failed_claims - targets) if negative else []
                 evidence.append(
                     {
                         "outcome": outcome,
                         "reason": reason,
                         "test": attempt.nodeid,
-                        "run_id": run.run_id,
-                        "control": control.name,
+                        "run_id": run_id,
+                        "control": active.name,
                         **({"collateral_claims": collateral} if collateral else {}),
                     }
                 )
     for entry in claims.values():
         observed = {item["outcome"] for item in entry["evidence"]}
-        entry["outcome"] = next(
-            (outcome for outcome in OUTCOMES if outcome in observed), "no_control"
-        )
+        entry["outcome"] = _best(observed)
     counts = {outcome: 0 for outcome in OUTCOMES}
     for entry in claims.values():
         counts[entry["outcome"]] += 1
+    rows = []
+    variant_counts = dict.fromkeys((*OUTCOMES, "missing", "unexpected"), 0)
+    for key in sorted(tests.keys() | expected.keys()):
+        if key not in tests:
+            result = "missing"
+        elif inventory and key not in expected:
+            result = "unexpected"
+        else:
+            result = _best(outcomes.get(key, set()))
+        variant_counts[result] += 1
+        rows.append(
+            {
+                **key._asdict(),
+                "tests": sorted(tests.get(key, set())),
+                "outcome": result,
+                "failed_assertion_ids": sorted(failed.get(key, set())),
+                "not_applicable": sorted(excluded.get(key, set())),
+            }
+        )
     return {
         "runs": [
             {"run_id": run.run_id, "control": control.name if control else None}
             for run, control, _ in runs
         ],
         "controls": [
-            {"run_id": run.run_id, "control": control.name, **collateral_report(run, control)}
-            for run, control, _ in runs
+            {
+                "run_id": run.run_id,
+                "control": control.name,
+                **_collateral(attempts.rows, control),
+            }
+            for run, control, attempts in runs
             if control is not None
         ],
         "claims": dict(sorted(claims.items())),
         "counts": counts,
+        "variants": {
+            "bindings": rows,
+            "counts": variant_counts,
+            **({"inventory_digest": inventory.digest} if inventory else {}),
+        },
     }
 
 

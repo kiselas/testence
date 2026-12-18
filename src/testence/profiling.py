@@ -27,6 +27,7 @@ OP_HINTS = {
     "click": "Check disabled controls and overlays. Keep actionability checks enabled.",
     "fill": "Check hydration and controlled-input readiness. Keep the real input event.",
     "goto": "Inspect document navigation, redirects and startup.",
+    "open(navigate)": "Check router fallbacks in testence timing. Verify the destination on screen.",
     "expect_visible": "Check the target, active frame and loading state.",
     "expect_settled": "Check layout shifts and transitions before measuring geometry.",
     "expect_count": "Check placeholders and duplicate elements in the active list.",
@@ -46,6 +47,32 @@ OP_HINTS = {
 }
 REUSE_HINT = (
     "For isolated tests compare --testence-browser-reuse with fresh contexts. Check isolation."
+)
+PREPARATION = frozenset(
+    {
+        "context.create",
+        "context.configure",
+        "trace.start",
+        "trace.stop",
+        "motion.script",
+        "page.create",
+        "page.emulation",
+        "page.observers",
+        "auth",
+        "navigation.first",
+    }
+)
+PARENTS = frozenset(
+    {
+        "browser.start",
+        "browser.worker_start",
+        "browser.worker_restart",
+        "context.fresh",
+        "recording",
+        "context.configure",
+        "auth",
+        "goto",
+    }
 )
 
 
@@ -78,6 +105,7 @@ class Profiler:
         self.steps: list[dict[str, Any]] = []
         self.sites: dict[tuple[str, int, str], dict[str, Any]] = {}
         self.operations: dict[tuple[str, str], dict[str, Any]] = {}
+        self.preparation: dict[tuple[str, str, str | None], dict[str, Any]] = {}
         self.launches = 0
         self.launch_workers: set[str] = set()
         self.launch_ms = 0.0
@@ -94,6 +122,8 @@ class Profiler:
                 self.launches += 1
                 self.launch_workers.add(str(event.get("worker") or "controller"))
                 self.launch_ms += duration
+        elif kind == "note":
+            self._preparation(event)
         if kind not in ("step.start", "step.end", "test.waits", "test.start"):
             return
         test = str(event.get("test") or event.get("nodeid") or "")
@@ -204,6 +234,38 @@ class Profiler:
         self.steps.sort(key=lambda s: -s["self_ms"])
         del self.steps[self.limit :]
 
+    def _preparation(self, event: dict[str, Any]) -> None:
+        # Only known labels, never a URL, step detail or arbitrary payload.
+        phase = event.get("lifecycle_phase")
+        ms = _ms(event.get("duration_ms"))
+        if not isinstance(phase, str) or phase not in PREPARATION or ms is None:
+            return
+        parent = event.get("nested_in")
+        if not isinstance(parent, str) or parent not in PARENTS:
+            parent = None
+        scope = "test" if event.get("test") else "worker"
+        row = self.preparation.setdefault(
+            (scope, phase, parent),
+            {
+                "scope": scope,
+                "phase": phase,
+                "nested_in": parent,
+                "ms": 0.0,
+                "n": 0,
+                "failed": 0,
+                "skipped": 0,
+                "reused": 0,
+            },
+        )
+        if event.get("skipped") is True:
+            row["skipped"] += 1
+        elif event.get("reused") is True:
+            row["reused"] += 1
+        else:
+            row["n"] += 1
+            row["failed"] += int(event.get("ok") is False)
+            row["ms"] = round(row["ms"] + ms, 1)
+
     def result(self) -> dict[str, Any]:
         ops = sorted(self.operations.values(), key=lambda op: -op["ms"])
         candidates_sorted = sorted(
@@ -216,6 +278,7 @@ class Profiler:
             "steps": self.step_count,
             "unpaired_or_invalid": self.incomplete + sum(map(len, self.stacks.values())),
             "slow_steps": list(self.steps),
+            "preparation": sorted(self.preparation.values(), key=lambda row: -row["ms"]),
             "operation_groups": len(ops),
             "operations": ops[: self.limit],
             "source_candidates": len(self.sites),
@@ -250,6 +313,14 @@ def render(profile: dict[str, Any], *, top: int = 3) -> list[str]:
         lines.append(
             f"  browser.launch x{launches['n']}  {launches['ms']:.1f} ms  {launches['hint']}"
         )
+    for scope in ("test", "worker"):
+        parts = [
+            f"{r['phase']} x{r['n']} {r['ms']:.1f} ms"
+            for r in profile.get("preparation", [])
+            if r["scope"] == scope and r["n"] and r["phase"] != "context.configure"
+        ]
+        if parts:
+            lines.append(f"  {scope} lifecycle  " + ", ".join(parts[:top]))
     for op in profile["operations"][:top]:
         lines.append(f"  {op['op']} x{op['n']}  {op['ms']:.1f} ms  {op['test']}  {op['hint']}")
     for site in profile["wait_sites"][:top]:

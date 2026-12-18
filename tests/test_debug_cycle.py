@@ -9,13 +9,14 @@ from email.parser import BytesParser
 from email.policy import default
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from testence.debug import debug, phase_timings, project_status
 from testence.dsl import Actions
 from testence.dsl.steps import StepFailed
-from testence.engine import Target
+from testence.engine import Target, playwright_cdp
 from testence.engine.playwright_cdp import PlaywrightCdpEngine
 from testence.evidence import EvidenceWriter
 from testence.loopback import LoopbackHTTPServer
@@ -233,6 +234,132 @@ def test_parallel_debug_requires_opt_in_and_namespace(project):
     assert result["summary"]["execution"] == {"passed": 4}
 
 
+@pytest.fixture
+def grouped(project):
+    (project / "plan.json").write_text(
+        """{
+  "schema": "testence/planspec/2", "project_id": "groups",
+  "id": "groups.write", "title": "Write isolated records",
+  "claims": [{"id": "record.saved", "statement": "The stored record matches the seed.",
+              "oracles": ["custom"], "required": true}],
+  "assertions": [{"id": "check.record", "claim_id": "record.saved",
+                  "oracle": "custom", "required": true}],
+  "scenarios": [{"id": "write", "title": "Write a record",
+                 "claims": ["record.saved"], "risk": "wrong record"}]
+}""",
+        encoding="utf-8",
+    )
+    (project / "test_groups.py").write_text(
+        """from pathlib import Path
+import pytest
+from testence.oracle import verify
+
+pytestmark = pytest.mark.testence_parallel
+
+@pytest.mark.testence(plan="plan.json", case_id="write", claims=["record.saved"])
+@pytest.mark.xdist_group(name="shared")
+@pytest.mark.parametrize("i", range(6), ids=lambda i: f"{i}@shared")
+def test_shared(i, testence_namespace, worker_id, testence_writer, request):
+    path = Path(f"ran-{worker_id}-{i}")
+    with path.open("x") as f:
+        f.write(str(i))
+    verify(testence_writer, request.node.nodeid, "stored record",
+           {"i": i}, {"i": int(path.read_text())}, oracle_kind="custom",
+           assertion_id="check.record", claim_id="record.saved")
+
+@pytest.mark.xdist_group("second")
+@pytest.mark.xdist_group("other")
+def test_other(testence_namespace):
+    Path("ran-other").touch()
+""",
+        encoding="utf-8",
+    )
+    return project
+
+
+def test_parallel_debug_refuses_ignored_groups_before_execution(grouped, monkeypatch):
+    from testence.mcp import McpServer
+    from tests.test_mcp import _call, _payload
+
+    node = "test_groups.py::test_shared"
+    result = debug(grouped, node, workers=2, allow_multiple=True)
+    assert result["exit_code"] == 2 and not result["executed"]
+    assert result["dist"] == "load" and result["xdist_groups"] == ["shared"]
+    assert "shared" in result["error"] and "--dist loadgroup" in result["error"]
+    ini = grouped / "pytest.ini"
+    ini.write_text("[pytest]\naddopts = --dist loadgroup\n", encoding="utf-8")
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--dist loadfile")
+    options = {"node": node, "workers": 2, "allow_multiple": True}
+    blocked = _payload(_call(McpServer(grouped), "testence_debug", options))
+    assert blocked["exit_code"] == 2 and not blocked["executed"]
+    assert "--dist loadfile" in blocked["error"]
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-n 2")
+    implicit = debug(grouped, node, allow_multiple=True)
+    assert not implicit["executed"] and "--workers" in implicit["error"]
+    assert not list(grouped.glob("ran-*"))
+
+
+def test_parallel_debug_groups_preserve_serial_identity(grouped, monkeypatch):
+    from testence.metrics import load_run
+
+    def identities(result):
+        assert result["exit_code"] == 0, result["output_tail"]
+        assert result["summary"]["assurance"]["verified"] == 6, result["summary"]
+        assert not result["summary"]["integrity_errors"]
+        rows = [e for e in load_run(Path(result["run_dir"])) if e["kind"] == "test.start"]
+        assert len(rows) == 7
+        return {
+            e["nodeid"]: (e["case_id"], e["variant_id"], e["claims"], e["assertions"]) for e in rows
+        }
+
+    serial = debug(grouped, "test_groups.py", allow_multiple=True)
+    baseline = identities(serial)
+    assert len(baseline) == 7 and "test_groups.py::test_shared[0@shared]" in baseline
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--dist loadgroup")
+    result = debug(grouped, "test_groups.py", workers=2, allow_multiple=True)
+    assert identities(result) == baseline
+    assignments = result["group_assignments"]
+    assert [row["nodeid"] for row in assignments] == serial["selected"]
+    assert assignments[-1]["groups"] == ["other", "second"]
+    from importlib.metadata import version
+
+    nearest = version("pytest-xdist").startswith("3.6.")
+    assert assignments[-1]["group_key"] == ("other" if nearest else "other_second")
+    assert all(len(row["workers"]) == 1 for row in assignments)
+    assert len({row["workers"][0] for row in assignments[:6]}) == 1
+    assert len(list(grouped.glob("ran-gw*"))) == 6
+
+
+def test_grouped_writer_only_binds_the_exact_active_nodeid(tmp_path):
+    with EvidenceWriter(tmp_path) as writer:
+        test = "test_group.py::test_variant[example@shared]"
+        raw = test + "@shared"
+        writer.bind_test(test, pytest_nodeid=raw, identity={"case_id": "write"})
+        assert writer.context_for(raw)["case_id"] == "write"
+        assert writer.test_dir(raw) == writer.test_dir(test)
+        assert writer.emit("note", test=raw).test == test
+        assert writer.emit("note", test=test + "@other").test == test + "@other"
+        writer.unbind_test(test)
+        assert not writer.context_for(raw)
+        assert writer.emit("note", test=raw).test == raw
+
+
+def test_parallel_debug_detects_collection_drift_on_workers(grouped, monkeypatch):
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--dist loadgroup")
+    (grouped / "conftest.py").write_text(
+        """import pytest
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(config, items):
+    if hasattr(config, "workerinput"):
+        items[0].add_marker(pytest.mark.xdist_group("changed"))
+""",
+        encoding="utf-8",
+    )
+    result = debug(grouped, "test_groups.py", workers=2, allow_multiple=True)
+    assert result["exit_code"] != 0 and "collection changed" in result["output_tail"]
+    assert not list(grouped.glob("ran-*"))
+
+
 def test_status_locates_current_package_and_legacy_name(project):
     status = project_status(project)
     assert status["previous_name"] == "Exhibit"
@@ -268,6 +395,201 @@ def test_xhr_upload_and_context_reset_leave_no_adapter(ex, receiver, tmp_path):
     assert not ex.engine.network_log()[-1].mocked
 
 
+@pytest.mark.parametrize("delay", [0.399, 0.4, 0.401, 1.0])
+def test_outcome_deadline_covers_the_entire_result_scan(monkeypatch, delay):
+    engine = PlaywrightCdpEngine()
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(playwright_cdp, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    outcomes = {"saved": Target("css", "#ok"), "rejected": Target("css", "#error")}
+    reads = []
+    monkeypatch.setattr(engine, "_outcome_probe", lambda targets: object())
+    monkeypatch.setattr(engine, "_wait_for_visibility", lambda *args, outcome: None)
+
+    def scan(targets, *, deadline):
+        assert deadline == 0.4
+        reads.append(targets)
+        clock.now += delay
+        return ["saved"]
+
+    monkeypatch.setattr(engine, "visible_outcomes", scan)
+    if delay <= 0.4:
+        assert engine.wait_for_outcome(outcomes, 400) == "saved"
+    else:
+        with pytest.raises(AssertionError, match="outcome unobserved within 400 ms"):
+            engine.wait_for_outcome(outcomes, 400)
+    assert reads == [outcomes]
+    (wait,) = engine.wait_ledger()
+    assert wait["ok"] == (delay <= 0.4)
+
+
+def test_outcome_never_starts_another_scan_after_the_last_wait(monkeypatch):
+    engine = PlaywrightCdpEngine()
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(playwright_cdp, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    scans = []
+
+    def scan(targets, *, deadline):
+        assert deadline == 0.03
+        scans.append(clock.now)
+        return [] if len(scans) == 1 else ["saved"]
+
+    waits = []
+
+    def wait(signal, ms, state, *, outcome):
+        assert outcome
+        assert state == "attached" and ms == 30
+        waits.append(ms)
+        if len(waits) == 2:
+            clock.now += (ms + 5) / 1000
+
+    monkeypatch.setattr(engine, "visible_outcomes", scan)
+    monkeypatch.setattr(engine, "_outcome_probe", lambda targets: object())
+    monkeypatch.setattr(engine, "_wait_for_visibility", wait)
+    with pytest.raises(AssertionError, match="outcome unobserved within 30 ms"):
+        engine.wait_for_outcome({"saved": Target("css", "#ok")}, 30)
+    assert scans == [0]
+    assert waits == [30, 30]
+
+
+@pytest.mark.parametrize("traced", [False, True])
+def test_outcome_detects_short_conflict_after_long_wait(monkeypatch, traced):
+    engine = PlaywrightCdpEngine()
+    engine._tracing = traced
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(playwright_cdp, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    outcomes = {"saved": Target("css", "#ok"), "rejected": Target("css", "#error")}
+    windows = []
+
+    def wait(signal, ms, state, *, outcome):
+        assert outcome
+        assert not traced and state == "attached"
+        windows.append(ms)
+        if clock.now + ms / 1000 < 2.85:
+            clock.now += ms / 1000
+            raise playwright_cdp.PlaywrightTimeoutError("no response yet")
+        # A long native wait would first see the page after the conflict.
+        clock.now = 2.86 if ms <= 2000 else 3.25
+
+    def pause(ms):
+        assert traced and 0 < ms <= 50
+        clock.now += ms / 1000
+
+    def scan(targets, *, deadline):
+        assert deadline == 6.5
+        if clock.now < 2.85:
+            return []
+        return ["saved", "rejected"] if clock.now < 3.1 else ["saved"]
+
+    monkeypatch.setattr(engine, "_require_page", lambda: SimpleNamespace(wait_for_timeout=pause))
+    monkeypatch.setattr(engine, "_outcome_probe", lambda targets: object())
+    monkeypatch.setattr(engine, "_wait_for_visibility", wait)
+    monkeypatch.setattr(engine, "visible_outcomes", scan)
+    with pytest.raises(AssertionError, match="conflicting outcomes"):
+        engine.wait_for_outcome(outcomes, 6500)
+    assert windows == ([] if traced else [2000, 2000])
+
+
+def test_many_outcomes_block_a_hidden_duplicate_before_click(ex):
+    outcomes = {k: Target("testid", k) for k in "abcdef"}
+    page = ex.engine._require_page()
+    page.set_content("""<button>Save</button><main></main>
+        <span data-testid="f" hidden>First</span>
+        <output data-testid="a" hidden>Saved</output>
+        <script>
+        window.hits=0;
+        document.querySelector("main").attachShadow({mode:"open"}).innerHTML =
+            '<span data-testid="f" hidden>Second</span>';
+        document.querySelector("button").onclick = e=>{
+            if(!e.isTrusted)return;
+            ++hits;
+            document.querySelector("output").hidden=false;
+        };
+        </script>""")
+    button = Target("role", "button", name="Save")
+    with pytest.raises(StepFailed, match="outcome 'f' is ambiguous"):
+        with ex.expect_outcome(outcomes):
+            ex.click(button)
+    assert page.evaluate("hits") == 0
+    page.locator("main").evaluate("el=>el.remove()")
+    with ex.expect_outcome(outcomes, expected="a"):
+        ex.click(button)
+    ex.expect_text(outcomes["a"], "Saved", exact=True)
+    with pytest.raises(StepFailed, match="already visible"):
+        with ex.expect_outcome(outcomes):
+            ex.click(button)
+    assert page.evaluate("hits") == 1
+
+
+def test_precheck_rejects_a_signal_that_disappears(monkeypatch):
+    engine = PlaywrightCdpEngine()
+    engine._scope = engine._page = object()
+    outcomes = {k: Target("testid", k) for k in "abcdef"}
+    monkeypatch.setattr(engine, "_outcome_probe", lambda targets: SimpleNamespace(count=lambda: 1))
+    monkeypatch.setattr(engine, "visible_outcomes", lambda targets: [])
+    with pytest.raises(AssertionError, match="changed during the pre-action check"):
+        engine.preexisting_outcomes(outcomes)
+
+
+@pytest.mark.parametrize("reason", ["trace", "frame", "short", "within", "nth", "css"])
+def test_scoped_or_mixed_outcomes_keep_strict_reads(monkeypatch, reason):
+    engine = PlaywrightCdpEngine()
+    engine._page = object()
+    engine._scope = object() if reason == "frame" else engine._page
+    engine._tracing = reason == "trace"
+    outcomes = {k: Target("testid", k) for k in "abcdef"}
+    if reason == "short":
+        del outcomes["f"]
+    if reason == "within":
+        outcomes["f"] = Target("testid", "f", within=Target("css", "section"))
+    if reason == "nth":
+        outcomes["f"] = Target("testid", "f", nth=0)
+    if reason == "css":
+        outcomes["f"] = Target("css", "#f")
+    seen = []
+
+    def scan(targets):
+        seen.append(targets)
+        return ["a"]
+
+    monkeypatch.setattr(engine, "visible_outcomes", scan)
+    monkeypatch.setattr(
+        engine, "_outcome_probe", lambda targets: pytest.fail("unexpected combined probe")
+    )
+    assert engine.preexisting_outcomes(outcomes) == ["a"]
+    assert seen == [outcomes]
+
+
+def test_outcome_probe_cannot_hide_ambiguity_or_conflicting_names(ex):
+    states = {"saved": Target("css", "#late"), "error": Target("css", "#reply")}
+    with pytest.raises(StepFailed, match="outcome 'saved' is ambiguous"):
+        with ex.expect_outcome(states, timeout_ms=1000):
+            ex.engine.eval_js("() => late.after(late.cloneNode(true))")
+    # Both matches are hidden. The next action must be stopped before dispatch.
+    with pytest.raises(StepFailed, match="outcome 'saved' is ambiguous"):
+        with ex.expect_outcome(states):
+            pytest.fail("duplicate locator allowed another action")
+    ex.engine.eval_js("() => document.querySelectorAll('#late')[1].remove()")
+    with pytest.raises(StepFailed, match="conflicting outcomes"):
+        with ex.expect_outcome({"a": states["saved"], "b": states["saved"]}):
+            ex.engine.eval_js("() => late.hidden=false")
+
+
+def test_outcome_probe_resolves_all_alternatives_inside_the_frame(ex):
+    ex.engine.eval_js("""() => {
+        document.body.innerHTML='<div id="bad">Decoy</div><iframe></iframe>';
+        const doc=document.querySelector('iframe').contentDocument;
+        doc.body.innerHTML='<button>Save</button><span hidden id="ok">Saved</span>';
+        doc.querySelector("button").onclick=()=>doc.querySelector("#ok").hidden=false;
+    }""")
+    with ex.engine.frame(Target("css", "iframe")):
+        with ex.expect_outcome(
+            {"bad": Target("css", "#bad"), "saved": Target("css", "#ok")}, expected="saved"
+        ) as result:
+            ex.click(Target("role", "button", name="Save"))
+        assert result.name == "saved"
+        ex.expect_text(Target("css", "#ok"), "Saved")
+
+
 def test_conflicting_results_fail_explicitly(ex):
     with pytest.raises(StepFailed, match="conflicting outcomes"):
         with ex.expect_outcome(
@@ -287,6 +609,8 @@ def test_debug_timeout_keeps_incomplete_evidence(project):
 
 
 def test_debug_selection_drift_blocks_execution(project, tmp_path):
+    from types import SimpleNamespace
+
     from testence.debug_worker import Selection
 
     class Item:
@@ -297,7 +621,11 @@ def test_debug_selection_drift_blocks_execution(project, tmp_path):
         def get_closest_marker(self, _name):
             return None
 
+        def iter_markers(self):
+            return iter(())
+
     class Session:
+        config = SimpleNamespace(option=SimpleNamespace())
         items = [Item()]
 
     saved = tmp_path / "selection.json"

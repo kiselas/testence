@@ -143,6 +143,7 @@ def explore(
     headed: bool = False,
     limit: int = 60,
     components_only: bool = False,
+    probe: tuple[Target, ...] = (),
 ) -> dict[str, Any]:
     """One configured, read-only navigation and map. This is discovery, not test proof."""
     from testence.auth import from_settings
@@ -163,7 +164,17 @@ def explore(
         if str(settings.auth or "none").strip().lower() != "none":
             from_settings(settings).authenticate(engine)
         engine.goto(url)
-        return snapshot(engine, settings, limit=limit, rows=True, components_only=components_only)
+        result = snapshot(engine, settings, limit=limit, rows=True, components_only=components_only)
+        if probe:
+            # The map is bounded and may prefer a test ID over an accessible
+            # name. Check each requested address against the live page itself.
+            result["probes"] = []
+            for target in probe:
+                count = engine.count(target)
+                result["probes"].append(
+                    {"matches": count, "visible": count == 1 and engine.is_visible(target)}
+                )
+        return result
     except Exception as exc:
         raise ValueError(
             sanitize_text(
