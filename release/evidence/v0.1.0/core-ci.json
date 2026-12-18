@@ -1,0 +1,171 @@
+{
+  "schema": "testence/acceptance-receipt/1",
+  "task_ids": [
+    "S3-09"
+  ],
+  "source": {
+    "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d",
+    "dirty": false,
+    "materialized_digest": "sha256:05ceee999a9496edc69d4d747d3d11ed2879edd5609c45f4adef74483bbf7a12"
+  },
+  "subjects": [
+    {
+      "path": "dist/reproducible-build.json",
+      "bytes": 841,
+      "sha256": "adf44649be3adacd4e0b26f5cc9fb5d5b079cb130b48cba56461805e8250af5a"
+    },
+    {
+      "path": "dist/testence-0.1.0-py3-none-any.whl",
+      "bytes": 567029,
+      "sha256": "1d73eb18238b5672c052a20bcc4e90777dd0517baab307555fc15a7e19434d5a"
+    },
+    {
+      "path": "dist/testence-0.1.0.tar.gz",
+      "bytes": 817595,
+      "sha256": "81355e044720d88465400a07932d277a0d426906d5ed8ae1f9bacf9077303a3b"
+    }
+  ],
+  "status": "passed",
+  "skipped": [],
+  "check_ids": [
+    "CORE-01",
+    "G1",
+    "G2",
+    "G3",
+    "G5",
+    "G6",
+    "G8",
+    "R01",
+    "R02",
+    "R03",
+    "R04",
+    "R05",
+    "R06",
+    "R07",
+    "R08",
+    "R09",
+    "R10",
+    "R11",
+    "R12",
+    "R15",
+    "R16",
+    "R18",
+    "R19",
+    "R20",
+    "R21",
+    "R22",
+    "R24"
+  ],
+  "profile": "rc",
+  "evidence_kind": "hosted_ci",
+  "producer": {
+    "tool": "github-actions",
+    "version": "hosted",
+    "runner": "ubuntu/windows/macos hosted matrix"
+  },
+  "environment": {
+    "run_id": "50340717360",
+    "python": [
+      "3.10",
+      "3.12"
+    ],
+    "platforms": [
+      "ubuntu-latest",
+      "windows-latest",
+      "macos-latest"
+    ]
+  },
+  "command": {
+    "argv": [
+      "github-actions",
+      "ci.yml",
+      "50340717360"
+    ],
+    "cwd_profile": "fresh-checkout",
+    "started_at": "2026-12-18T16:40:55Z",
+    "finished_at": "2026-12-18T17:11:27Z",
+    "exit_code": 0
+  },
+  "expected": {
+    "all_jobs": "success",
+    "reproducible_build": true,
+    "installed_wheel_smoke": true
+  },
+  "observed": {
+    "job_results": {
+      "Quality and package": "success",
+      "Minimum dependencies / ubuntu-latest / Python 3.10": "success",
+      "ubuntu-latest / Python 3.12": "success",
+      "windows-latest / Python 3.12": "success",
+      "Minimum dependencies / windows-latest / Python 3.10": "success",
+      "macos-latest / Python 3.12": "success",
+      "Minimum dependencies / macos-latest / Python 3.10": "success",
+      "ubuntu-latest / Python 3.10": "success",
+      "windows-latest / Python 3.10": "success",
+      "macos-latest / Python 3.10": "success",
+      "Visual client simulation / windows-latest": "success",
+      "Visual client simulation / ubuntu-latest": "success",
+      "Visual client simulation / macos-latest": "success",
+      "Documented CI template": "success",
+      "Installed wheel / Windows browser": "success",
+      "Installed wheel / browser / release artifacts": "success",
+      "Installed wheel / macOS browser": "success"
+    },
+    "conclusion": "success",
+    "jobs": 17,
+    "run_url": "https://github.com/kiselas/testence/actions/runs/50340717360",
+    "reproducible_build": true,
+    "installed_wheel_smoke": true
+  },
+  "limitations": [
+    "Hosted stable-core checks cover synthetic targets. The release manifest lists outstanding R1 evidence."
+  ],
+  "artifacts": [
+    {
+      "path": "dist/reproducible-build.json",
+      "bytes": 841,
+      "sha256": "adf44649be3adacd4e0b26f5cc9fb5d5b079cb130b48cba56461805e8250af5a"
+    },
+    {
+      "path": "dist/testence-0.1.0-py3-none-any.whl",
+      "bytes": 567029,
+      "sha256": "1d73eb18238b5672c052a20bcc4e90777dd0517baab307555fc15a7e19434d5a"
+    },
+    {
+      "path": "dist/testence-0.1.0.tar.gz",
+      "bytes": 817595,
+      "sha256": "81355e044720d88465400a07932d277a0d426906d5ed8ae1f9bacf9077303a3b"
+    },
+    {
+      "path": "release-artifacts/checksums.sha256",
+      "bytes": 186,
+      "sha256": "27912c997485a9821a12d52e439c7d4123d0cf4fe67daf395809fd64e8d3946d"
+    },
+    {
+      "path": "release-artifacts/dependency-inventory.json",
+      "bytes": 2969,
+      "sha256": "bf8ce461ca93bdbb481cb4db0aba3a0fc5c7bae406ed9eb2f533cc6265e11d7f"
+    },
+    {
+      "path": "release-artifacts/installed-wheel-smoke.json",
+      "bytes": 1520,
+      "sha256": "44a5f5233622277ad3876cfa726dfbdcdec1a501eb152f45196085b423fce352"
+    },
+    {
+      "path": "release-artifacts/provenance.json",
+      "bytes": 2308,
+      "sha256": "cc5c1090ce9c03c39271daffb3befe8b2d1d0eef5b9c8ed608e7a59c52878cb3"
+    },
+    {
+      "path": "release-artifacts/sbom.json",
+      "bytes": 10205,
+      "sha256": "2195f56868eedc76d3e288100d72eb6ab12e9d38dd6c7267d9eb2b8e3195edb3"
+    },
+    {
+      "path": "release-artifacts/sdist-rebuild.json",
+      "bytes": 731,
+      "sha256": "5f6c44a69cc14c4e6d474cdeb3c1159b9de5db3e803b1f4d01f0cf091dafe2ef"
+    }
+  ],
+  "review": null
+}

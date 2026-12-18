@@ -1,0 +1,660 @@
+{
+  "schema": "testence/release-manifest/2",
+  "release_profile": "stable-core",
+  "core_ci": {
+    "path": "release/evidence/v0.1.0/core-ci.json",
+    "bytes": 4762,
+    "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+    "profile": "rc",
+    "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+  },
+  "target_version": "0.1.0",
+  "candidate": {
+    "base_sha": "e22cb13e518ebb46c625922c5e33afebafc5ff56",
+    "version": "0.1.0",
+    "rc_sha": "0ea0481200e64ef6e26387b329310907e015890d",
+    "tag": "v0.1.0",
+    "dirty_worktree": false
+  },
+  "environment": {
+    "python": [
+      "3.10",
+      "3.12"
+    ],
+    "platforms": [
+      "ubuntu-latest",
+      "windows-latest",
+      "macos-latest"
+    ],
+    "tools": {
+      "pytest": "9.1.1 locked matrix, 8.0.0 minimum",
+      "playwright": "1.62.0 locked matrix, 1.49.0 minimum",
+      "pip-audit": "pip-audit 2.10.1 local runtime lock, Windows Python 3.13"
+    }
+  },
+  "inputs": {
+    "dependency_inventory": {
+      "path": "release-artifacts/dependency-inventory.json",
+      "bytes": 2969,
+      "sha256": "bf8ce461ca93bdbb481cb4db0aba3a0fc5c7bae406ed9eb2f533cc6265e11d7f"
+    },
+    "corpus_registry": {
+      "path": "corpus/r1-correctness-v2.json",
+      "bytes": 15091,
+      "sha256": "dbf091eb94301fed6fa7926b81d8a1aa071611a4b90e48a16bafa9dd7238f9a0"
+    },
+    "corpus_digest": "sha256:8b25b39d09d26c639a77e2b3aa568df18c9ab09daac64f180940ba6f46dac4de"
+  },
+  "artifacts": [
+    {
+      "path": "dist/reproducible-build.json",
+      "bytes": 841,
+      "sha256": "adf44649be3adacd4e0b26f5cc9fb5d5b079cb130b48cba56461805e8250af5a"
+    },
+    {
+      "path": "dist/testence-0.1.0-py3-none-any.whl",
+      "bytes": 567029,
+      "sha256": "1d73eb18238b5672c052a20bcc4e90777dd0517baab307555fc15a7e19434d5a"
+    },
+    {
+      "path": "dist/testence-0.1.0.tar.gz",
+      "bytes": 817595,
+      "sha256": "81355e044720d88465400a07932d277a0d426906d5ed8ae1f9bacf9077303a3b"
+    },
+    {
+      "path": "release-artifacts/checksums.sha256",
+      "bytes": 186,
+      "sha256": "27912c997485a9821a12d52e439c7d4123d0cf4fe67daf395809fd64e8d3946d"
+    },
+    {
+      "path": "release-artifacts/dependency-inventory.json",
+      "bytes": 2969,
+      "sha256": "bf8ce461ca93bdbb481cb4db0aba3a0fc5c7bae406ed9eb2f533cc6265e11d7f"
+    },
+    {
+      "path": "release-artifacts/installed-wheel-smoke.json",
+      "bytes": 1520,
+      "sha256": "44a5f5233622277ad3876cfa726dfbdcdec1a501eb152f45196085b423fce352"
+    },
+    {
+      "path": "release-artifacts/provenance.json",
+      "bytes": 2308,
+      "sha256": "cc5c1090ce9c03c39271daffb3befe8b2d1d0eef5b9c8ed608e7a59c52878cb3"
+    },
+    {
+      "path": "release-artifacts/sbom.json",
+      "bytes": 10205,
+      "sha256": "2195f56868eedc76d3e288100d72eb6ab12e9d38dd6c7267d9eb2b8e3195edb3"
+    },
+    {
+      "path": "release-artifacts/sdist-rebuild.json",
+      "bytes": 731,
+      "sha256": "5f6c44a69cc14c4e6d474cdeb3c1159b9de5db3e803b1f4d01f0cf091dafe2ef"
+    }
+  ],
+  "requirements": [
+    {
+      "id": "R01",
+      "name": "lifecycle",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R02",
+      "name": "identity",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R03",
+      "name": "completeness",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R04",
+      "name": "claims",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R05",
+      "name": "oracle",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R06",
+      "name": "auth",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R07",
+      "name": "redaction and paths",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R08",
+      "name": "evidence budgets",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R09",
+      "name": "verdict and repair",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R10",
+      "name": "isolation",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R11",
+      "name": "browser primitives",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R12",
+      "name": "web surface",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R13",
+      "name": "Allure",
+      "status": "incomplete",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [],
+      "missing": [
+        "Allure requires broader R1 acceptance outside the stable pytest and Chromium core."
+      ]
+    },
+    {
+      "id": "R14",
+      "name": "TestOps",
+      "status": "incomplete",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [],
+      "missing": [
+        "TestOps requires broader R1 acceptance outside the stable pytest and Chromium core."
+      ]
+    },
+    {
+      "id": "R15",
+      "name": "CI and export",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R16",
+      "name": "agents",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R17",
+      "name": "multi-project quality",
+      "status": "incomplete",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [],
+      "missing": [
+        "multi-project quality requires broader R1 acceptance outside the stable pytest and Chromium core."
+      ]
+    },
+    {
+      "id": "R18",
+      "name": "correctness corpus",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R19",
+      "name": "performance",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R20",
+      "name": "supply chain",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R21",
+      "name": "quality pack integrity",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R22",
+      "name": "documentation",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R23",
+      "name": "adoption",
+      "status": "incomplete",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [],
+      "missing": [
+        "adoption requires broader R1 acceptance outside the stable pytest and Chromium core."
+      ]
+    },
+    {
+      "id": "R24",
+      "name": "OSS release",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    }
+  ],
+  "gates": [
+    {
+      "id": "G1",
+      "name": "Truth",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "G2",
+      "name": "Safety",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "G3",
+      "name": "Web reliability",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "G4",
+      "name": "Integrations",
+      "status": "incomplete",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [],
+      "missing": [
+        "Integrations requires broader R1 acceptance outside the stable pytest and Chromium core."
+      ]
+    },
+    {
+      "id": "G5",
+      "name": "Agent workflow",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "G6",
+      "name": "Measured quality",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "G7",
+      "name": "Adoption",
+      "status": "incomplete",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [],
+      "missing": [
+        "Adoption requires broader R1 acceptance outside the stable pytest and Chromium core."
+      ]
+    },
+    {
+      "id": "G8",
+      "name": "Distribution",
+      "status": "passed",
+      "required_profiles": [
+        "rc"
+      ],
+      "receipts": [
+        {
+          "path": "release/evidence/v0.1.0/core-ci.json",
+          "bytes": 4762,
+          "sha256": "9e933137fcb994777cec36bb8af8aaade9cff94fc07b341b70d2ae4021c737f6",
+          "profile": "rc",
+          "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+        }
+      ],
+      "missing": []
+    }
+  ],
+  "exemptions": [],
+  "limitations": [
+    "Stable scope covers isolated pytest and Chromium replay, local evidence and CI assurance. Allure and TestOps remain experimental. External adoption and comparative performance are unverified.",
+    "Timing measurements describe the documented scenarios and environments only. The hosted matrix exercises synthetic targets.",
+    "Publication requires the protected pypi environment and a clean-environment installation check after upload."
+  ],
+  "machine_readiness": true,
+  "owner_decision": {
+    "status": "go",
+    "owner": "kiselas",
+    "reason": "Owner authorized stable pytest and Chromium replay after verification. All hosted jobs succeeded and the distribution bytes match both candidate builds.",
+    "payload_digest": "sha256:6ea99f033deb6b5773e8137b1345b913f1ac079ef28a4ab268518c1b478ad333",
+    "receipt": {
+      "path": "release/evidence/v0.1.0/owner-go.json",
+      "bytes": 1991,
+      "sha256": "d27096506b2c18ef2c09a91340c5802951ad48aed38eb55ff2969dc2fb0ef6a7",
+      "profile": "external",
+      "candidate_sha": "0ea0481200e64ef6e26387b329310907e015890d"
+    }
+  },
+  "rollback": "Retain the immutable tag and provenance. If an unusable package reached PyPI, yank 0.1.0 and restore the prior pinned wheel and issue a new patch."
+}
