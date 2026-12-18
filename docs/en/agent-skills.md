@@ -2,7 +2,7 @@
 
 Testence ships one versioned skill pack inside the Python distribution. The pack is the workflow layer between a user's intent and Testence's deterministic contracts; it contains no model SDK, provider credentials, or client-specific business logic.
 
-Current pack: `testence/skill-pack/1`, version `0.1.29`.
+Current pack: `testence/skill-pack/1`, version `0.1.30`.
 
 ## The four phases
 
@@ -30,6 +30,55 @@ Client locations are installation adapters, not forks:
 | other clients | use an Agent Skills directory when supported, otherwise link to the public workflow docs and CLI |
 
 `agents/openai.yaml` adds optional Codex UI metadata. Other clients ignore it; workflow behavior remains in standard `SKILL.md` plus references.
+
+## Find a skill with the skills CLI
+
+List the four skills on GitHub, then optionally copy just the authoring skill
+into a new Codex project. Review the files before enabling the skill.
+
+```bash
+npx skills add kiselas/testence --list
+npx skills add kiselas/testence --skill testence-author --agent codex --copy
+```
+
+This installs instructions and references from the default branch. Install
+[Testence and a browser](first-test.md) separately. The branch may be ahead of
+PyPI. Check [minimum_testence](../../src/testence/agent/skill-pack.json) or use
+the bundled installer below for a matching release. Choose one installer per
+project adapter. The skills CLI writes its own lockfile and does not create
+`.testence/agents.json` for `testence agent verify`.
+
+To match a specific PyPI release using the skills CLI, use its Git tag.
+For example, for Testence `0.1.0a3` this selects the four skills from that release:
+
+```bash
+npx skills add https://github.com/kiselas/testence/tree/v0.1.0a3/src/testence/agent/skills --skill '*' --agent codex --copy
+```
+
+## Repository plugin catalogs
+
+Use one of these alternatives if you prefer the four skills as a plugin.
+Register the repository as a marketplace in your client. For a local checkout,
+replace `kiselas/testence` with its absolute path. Avoid installing duplicate
+copies in the same client.
+
+### Codex CLI
+
+```bash
+codex plugin marketplace add kiselas/testence
+codex plugin add testence-skills@testence
+```
+
+### Claude Code (current project)
+
+```bash
+claude plugin marketplace add kiselas/testence --scope local
+claude plugin install testence-skills@testence --scope local
+```
+
+The plugin uses the same skill files as the Python package. It does not install
+Python dependencies, start an MCP server or enable the separate runs pane.
+Check the pack's minimum Testence version before using it.
 
 ## Install and verify
 

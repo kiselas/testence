@@ -39,10 +39,39 @@ _FP_WEIGHTS = {
 
 def parse_ledger(data: bytes) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
+    # Each JSON line gets fresh keys, repeated IDs and claims. Reuse only
+    # immutable strings, scoped to this call. Never intern arbitrary ledger
+    # data in the interpreter or share mutable event fields.
+    pool: dict[str, str] = {}
+    share = pool.setdefault
+    last_claims: list[str] = []
+    decode = json.JSONDecoder().decode
     for raw in data.split(b"\n"):
         if not raw.strip():
             continue
-        events.append(json.loads(raw))
+        # Writer records start with an object key. Preserve json.loads'
+        # encoding detection for BOMs and noncanonical input.
+        event = (
+            decode(raw.decode("utf-8", "surrogatepass"))
+            if raw.startswith(b'{"')
+            else json.loads(raw)
+        )
+        if isinstance(event, dict) and len(event) <= 128:
+            if len(pool) >= 4096:
+                pool.clear()
+            event = {
+                (share(k, k) if len(k) <= 128 else k): (
+                    share(v, v) if isinstance(v, str) and len(v) <= 256 else v
+                )
+                for k, v in event.items()
+            }
+            claims = event.get("claims")
+            if isinstance(claims, list):
+                if claims == last_claims:
+                    event["claims"] = last_claims.copy()
+                elif all(isinstance(c, str) for c in claims):
+                    last_claims = claims
+        events.append(event)
     return events
 
 

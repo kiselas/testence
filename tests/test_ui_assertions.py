@@ -35,7 +35,9 @@ def visible_actions():
     writer = SimpleNamespace(emit=lambda kind, **data: events.append({"kind": kind, **data}))
     try:
         engine.start()
-        engine.goto("data:text/html,<button id=visible>Visible</button>")
+        engine.goto(
+            "data:text/html,<button id=visible>Visible</button><button id=hidden hidden disabled>Hidden</button>"
+        )
         # The short budget belongs to the intentionally missing assertion, not
         # browser startup/navigation on a slower hosted Windows runner.
         engine.timeout_ms = 1_000
@@ -82,3 +84,13 @@ def test_partial_binding_is_rejected_and_unbound_calls_remain_unverified(visible
     assert not events
     actions.expect_visible(Target("css", "#visible"))
     assert not any(event["kind"] == "assertion" for event in events)
+
+
+def test_bound_enabled_state_requires_visible_control(visible_actions):
+    actions, events = visible_actions
+    actions.expect_enabled(Target("css", "#visible"), assertion_id="a.enabled", claim_id="enabled")
+    with pytest.raises(StepFailed, match="target did not become visible"):
+        actions.expect_disabled(
+            Target("css", "#hidden"), assertion_id="a.disabled", claim_id="disabled"
+        )
+    assert [e["outcome"] for e in events if e["kind"] == "assertion"] == ["passed", "failed"]

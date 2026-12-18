@@ -171,6 +171,7 @@ def test_a_seed(ex):
  assert ex.engine.network_log()[-1].mocked
 
 def test_b_isolated(ex):
+ assert not ex.engine.network_log()
  clean(ex)
  assert ex.engine.eval_js("async () => await (await fetch('/api/probe')).json()") == {'source':'server','authorization':None}
  assert not ex.engine.network_log()[-1].mocked
@@ -221,6 +222,19 @@ def test_reuse_preserves_context_isolation_and_failure_trace(consumer, video):
     assert result["phases"]["lifecycle_ms"]["browser.worker_close"] >= 0
     assert result["phases"]["lifecycle_ms"]["driver.stop"] >= 0
     assert result["phases"]["lifecycle_ms"]["context.release"] >= 0
+    from testence.timing import load
+
+    profile = load(result["run_dir"])["profile"]
+    parts = {(r["scope"], r["phase"]): r for r in profile["preparation"]}
+    for phase in ("page.create", "page.emulation", "page.observers", "trace.start"):
+        assert parts["test", phase]["n"] == len(ALL_CASES)
+        assert parts["worker", phase]["n"] == 1
+        assert parts["test", phase]["nested_in"] == "context.configure"
+    assert parts["test", "auth"]["skipped"] == len(ALL_CASES)
+    assert parts["test", "trace.stop"]["n"] == len(ALL_CASES)
+    assert parts["test", "trace.stop"]["nested_in"] == "recording"
+    assert parts["test", "navigation.first"]["n"] == len(ALL_CASES)
+    assert parts["test", "navigation.first"]["nested_in"] == "goto"
 
 
 def test_parallel_reuse_has_one_browser_per_worker_and_exact_cleanup(consumer):
@@ -320,7 +334,10 @@ def test_failed_authentication_has_timing_without_running_the_case(consumer):
     (consumer / "conftest.py").write_text(
         """import testence.pytest_plugin as plugin
 class Adapter:
- def authenticate(self, engine): raise RuntimeError('synthetic auth rejection')
+ def authenticate(self, engine):
+  engine.goto('/login')
+  engine.goto('/redirect')
+  raise RuntimeError('synthetic auth rejection')
 plugin.from_settings=lambda settings: Adapter()
 """,
         encoding="utf-8",
@@ -340,6 +357,10 @@ plugin.from_settings=lambda settings: Adapter()
     timing = [e for e in events if e.get("lifecycle_phase") == "auth"]
     assert len(timing) == 1 and timing[0]["ok"] is False
     assert timing[0]["duration_ms"] >= 0
+    first = [e for e in events if e.get("lifecycle_phase") == "navigation.first"]
+    assert len(first) == 1 and first[0]["nested_in"] == "auth"
+    assert 0 < first[0]["duration_ms"] <= timing[0]["duration_ms"]
+    assert "/login" not in json.dumps(first)
     assert any(e.get("lifecycle_phase") == "browser.worker_close" for e in events)
 
 

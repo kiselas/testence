@@ -29,7 +29,6 @@ from testence.controls import (
 )
 from testence.export import LoadedRun
 from testence.managed_paths import ManagedPathError, atomic_write_bytes, checked_member
-from testence.metrics import load_run
 
 
 class ApplicationError(ValueError):
@@ -751,8 +750,7 @@ def inspect_run(run_dir: Path | str) -> dict[str, Any]:
 
     root = Path(run_dir)
     try:
-        events = load_run(root)
-        run = LoadedRun.from_events(events, root)
+        run = LoadedRun.from_directory(root)
     except (OSError, ValueError) as exc:
         raise ApplicationError(f"cannot inspect run {root}: {exc}") from exc
     assurance: dict[str, int] = {}
@@ -782,7 +780,7 @@ def inspect_run(run_dir: Path | str) -> dict[str, Any]:
         "execution": execution,
         "assurance": assurance,
         "integrity_errors": run.integrity_errors,
-        "profile": summarize(events, limit=3),
+        "profile": summarize(run.events, limit=3),
         "packs": [
             attempt.pack_dir
             for test in run.tests

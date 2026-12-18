@@ -7,6 +7,13 @@ without one ([ADR-0006](adr/0006-no-llm-in-runner.md)).
 
 ## Connect a client
 
+The [registry manifest](../../server.json) describes a local stdio server named
+`io.github.kiselas/testence`. Start the client in a trusted project containing
+`testence.json`. If its working directory differs, replace `.` after `--project`
+with the absolute project path. The server can execute project tests.
+For browser tools, [set up the browser](first-test.md) first. If your tests
+need project dependencies, use the project's Testence executable as shown below.
+
 Run it from the project (the directory with `testence.json`):
 
 Claude Code, `.mcp.json`:

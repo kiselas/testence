@@ -1,14 +1,20 @@
 # Support and compatibility
 
-Testence is in alpha. The supported development and CI matrix is Windows, Linux and
+Testence 0.1.0 supports isolated Chromium replay with pytest, local evidence,
+reviewed UI checks and CI assurance. The CI matrix covers Windows, Linux and
 macOS on Apple Silicon, Python 3.10 and 3.12, and the Playwright-bundled Chromium
 browser. `0.1.0a2` is the first release with macOS receipts. Intel macOS,
 Firefox, WebKit, mobile, hosted dashboards and production-data handling are outside the
 current support promise.
 
-During the alpha the latest `main` is the supported development line; published
-alphas receive no backported fixes. Upgrade notes: [upgrading](docs/en/upgrading.md).
-After `0.1.x`, the latest patch of the current minor receives bug and critical security
+Allure and TestOps integrations are experimental. Agent authoring, attached
+sessions, browser reuse and parallel scheduling remain opt-in workflows.
+The stable core makes no guarantee about performance on a specific machine,
+flake rates, external adoption or vendor interoperability. See the
+[release profile](release/README.md) and [migration guide](docs/en/upgrading.md).
+
+Published alphas receive no backported fixes. Starting with `0.1.x`, the
+latest patch of the current minor receives bug and critical security
 fixes until 90 days after the next minor release. `0.x` releases may change Python APIs,
 but a breaking change requires a changelog entry and migration instructions. Public
 JSON schemas keep explicit versions; readers either preserve a documented legacy
@@ -20,6 +26,7 @@ Security reports follow [SECURITY.md](SECURITY.md) and must never be posted as p
 issues. Response targets are seven days for acknowledgement and 30 days for a triage
 decision. Best-effort community support has no guaranteed response time.
 
-Every release candidate must include a rollback instruction. Until a stable package is
-published, rollback means installing the previously recorded wheel digest and reverting
-repo-owned schema/quality/agent locks to their recorded revisions.
+For rollback to the preceding alpha, pin `testence==0.1.0a4` using the
+[recorded wheel digest](release/manifest-v0.1.0a4.json) and restore the project's
+previous plan, quality configuration and agent locks together. Keep the original
+evidence. Re-run the suite before comparing assurance across versions.

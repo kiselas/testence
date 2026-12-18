@@ -128,3 +128,19 @@ def test_open_loads_when_the_page_ignores_popstate(ex, browser):
     ex.goto("/s/a")
     assert ex.open("/s/b") == "goto"
     ex.expect_text(ROOT, "static /s/b")
+
+
+def test_router_probes_separate_fallback_from_initial_and_client_routes(ex, browser):
+    assert ex.open("/s/invoice-1") == "goto"
+    ex.expect_text(ROOT, "static /s/invoice-1")
+    assert ex.open("/r/invoice-2") == "goto"
+    ex.expect_text(ROOT, "route /r/invoice-2")
+    assert ex.open("/r/invoice-3") == "navigate"
+    ex.expect_text(ROOT, "route /r/invoice-3")
+    waits = [w for w in browser.wait_ledger() if w["op"] in ("goto", "open(navigate)")]
+    assert [(w["op"], w.get("router_probe")) for w in waits] == [
+        ("goto", None),
+        ("open(navigate)", "fallback"),
+        ("goto", None),
+        ("open(navigate)", "mutation"),
+    ]

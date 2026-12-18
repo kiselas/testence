@@ -1,5 +1,27 @@
 # Authoring and proof gates
 
+## UI checklist
+
+1. List each case, precondition, user gesture, visible change and any durable
+   effect. Assign separate required assertion IDs to UI and backend observations.
+2. Set up isolated data. Confirm the result is distinguishable from the initial
+   state. Use the actual control in the correct region. Avoid `nth` to guess
+   between duplicates. Stop if the address or expectation is ambiguous.
+3. Perform the action through `ex`. Never replace it with an HTTP call, JS
+   mutation, preloaded success state or a click on an unrelated element.
+4. Bind the precise result with `assertion_id` and `claim_id` on
+   `ex.expect_text`, `ex.expect_visible`, `ex.expect_enabled` or
+   `ex.expect_disabled`. Check the changed entity. A heading visible before
+   Save cannot prove Save. `verify(..., oracle_kind="ui")` cannot prove UI.
+5. For persistence, read the specific entity afresh using an independent
+   client. Acknowledgements alone are insufficient. Clean up even on failure.
+6. Break the visible outcome while keeping the API successful. Check the
+   failed assertion ID. For storage claims, also break storage with the UI
+   intact. Restore and run cleanly. Report any untested direction explicitly.
+7. Respect the CI owner's `ci evaluate --ui-plan` and `x-testence-ui` rules.
+   Never edit these to accept your implementation. Report missing scenarios,
+   missing controls and weak or uncertain coverage separately from pytest status.
+
 ## Contract binding
 
 Start from a validated `testence/planspec/2` and bind only declared claim IDs:
@@ -89,6 +111,18 @@ For every bound claim, record:
 | How does the test fail? | Expected assertion and evidence signal on the negative control |
 
 ## Proof sequence
+
+For a reviewed `x-testence-persistence` rule, perform the named click,
+bind the visible result and use `ex.verify_state` with a callback returning
+the original `testence_api.get_fresh(path)` response on every poll.
+Use the reviewed entity parameter in both paths. Keep setup and cleanup
+outside the observation. Report a missing write, read or UI result as a gap.
+Never replace the read with a dictionary, a prior answer or the write response.
+
+With `transition_from`, bind the initial and final states on the same
+target. Perform exactly the reviewed UI steps in between. Keep a separate
+fresh read for persistence. Check the CI quality receipt against the
+protected UI plan even if each individual assertion passed.
 
 1. Validate the PlanSpec.
 2. Run the exact test against the healthy target.

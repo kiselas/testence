@@ -379,7 +379,7 @@ policy. See [ADR-0023](adr/0023-visual-baseline-proof.md) and the
 uses one scripted actor across two adapter layouts; actual independent client trials
 remain a separate acceptance requirement.
 
-| Capability | Current alpha-candidate state |
+| Capability | Agent workflow status |
 |---|---|
 | deterministic pytest/Playwright execution | implemented |
 | intent-bearing steps and element fingerprints | implemented |
@@ -396,7 +396,7 @@ remain a separate acceptance requirement.
 | managed discovery service | future work; host-agent path available |
 | redaction and permission policy | implemented controls; independent security acceptance pending |
 
-The public alpha is not agent-native until one supported agent can complete the entire
+Full agent-native acceptance requires that one supported agent can complete the entire
 golden path from feature request through evidence-backed result using this contract.
 
 ## Why this shape is portable

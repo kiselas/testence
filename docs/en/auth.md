@@ -160,14 +160,19 @@ FormLoginAuth(
 ```
 
 Without an explicit success signal the strategy waits for the password field to
-disappear — so a wrong password fails *at the login step* with a readable error
-rather than as a mysterious timeout three steps later.
+disappear, lets navigation settle and checks the field again. This final
+check has a separate budget of up to 1000 ms, capped by the configured timeout.
+If the field is visible again, the limit remains 300 ms including the read.
+Even an absent field needs a strict confirmation within the remaining time
+and at most 300 ms. A late reply cannot confirm login. A blocked browser can
+still delay the return of a call. For applications that remove the form on
+both success and failure, set an explicit success target or URL.
 
 The error, `LoginFailed`, also says what the page said and shows the form:
 
 ```text
-LoginFailed: login at /login did not complete within 15000 ms: the password field is
-still visible. Check the credentials (env), or set success_url_contains or a success
+LoginFailed: login at /login did not complete: the password field is still
+visible (check budget 15000 ms). Check the credentials (env), or set success_url_contains or a success
 target for this app
 The page says:
   Invalid credentials

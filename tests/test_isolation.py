@@ -142,7 +142,11 @@ def test_failed_start_releases_the_driver_it_already_created(monkeypatch):
 
     class _Playwright:
         chromium = _Chromium()
-        selectors = None
+
+        class selectors:
+            @staticmethod
+            def register(name: str, script: str, *, content_script: bool) -> None:
+                assert name in {"testence_rendered", "testence_scan"} and script and content_script
 
         def stop(self) -> None:
             stopped.append("driver")

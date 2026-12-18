@@ -245,6 +245,9 @@ def main(argv: list[str] | None = None) -> int:
     p_metrics = sub.add_parser("metrics", help="aggregate metrics.json from run dirs")
     p_metrics.add_argument("run_dirs", nargs="+", type=Path)
     p_metrics.add_argument("-o", "--out", type=Path, default=Path("metrics.json"))
+    p_metrics.add_argument(
+        "--series-manifest", type=Path, help="explicit run conditions for stability comparisons"
+    )
 
     p_timing = sub.add_parser(
         "timing", help="where a run's time went: setup, call, teardown, API calls, waits"
@@ -255,6 +258,11 @@ def main(argv: list[str] | None = None) -> int:
         "--top", type=int, default=15, help="tests and profile entries per section (default 15)"
     )
     p_timing.add_argument("--json", dest="json_output", action="store_true")
+    p_timing.add_argument(
+        "--aggregate",
+        action="store_true",
+        help="numeric JSON summary of a single run without paths, names or test IDs",
+    )
 
     p_report = sub.add_parser("report", help="render a self-contained HTML report")
     p_report.add_argument("run_dir", type=Path, help="run directory to render")
@@ -362,6 +370,13 @@ def main(argv: list[str] | None = None) -> int:
         help="run explicitly configured argv fix recipes, then recheck",
     )
     p_plan_prepare.add_argument("--json", dest="json_output", action="store_true")
+    p_batch = plan_sub.add_parser("batch", help="prepare several cases with one fresh screen map")
+    p_batch.add_argument("path", type=Path, help="approved PlanSpec")
+    p_batch.add_argument("--group", type=Path, required=True, help="screen and case bindings JSON")
+    p_batch.add_argument("--project", type=Path, default=Path("."))
+    p_batch.add_argument("--profile", default="")
+    p_batch.add_argument("--previous", type=Path, help="compare files against a saved batch report")
+    p_batch.add_argument("--json", dest="json_output", action="store_true")
 
     p_seed = sub.add_parser("seed", help="generate seed and cleanup code for test data")
     seed_sub = p_seed.add_subparsers(dest="seed_command", required=True)
@@ -424,6 +439,9 @@ def main(argv: list[str] | None = None) -> int:
     p_ci_evaluate.add_argument("--run-id", required=True)
     p_ci_evaluate.add_argument("--test-exit", type=int, required=True)
     p_ci_evaluate.add_argument(
+        "--ui-plan", type=Path, help="require full coverage of a reviewed UI plan"
+    )
+    p_ci_evaluate.add_argument(
         "--quality-mode",
         choices=("execution", "assurance", "proven"),
         default="assurance",
@@ -435,6 +453,11 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         default=[],
         help="a run made with --control; repeat for each control (needed by proven)",
+    )
+    p_ci_evaluate.add_argument(
+        "--require-variant-proof",
+        action="store_true",
+        help="in proven mode also require a negative proof per variant and claim",
     )
     p_ci_evaluate.add_argument("--delivery-receipt", type=Path, default=None)
     p_ci_evaluate.add_argument("--ctrf", type=Path, default=None)
@@ -467,6 +490,12 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="a run made with --control; adds claims with a negative proof (ADR-0033)",
     )
+    for ci_parser in (p_ci_evaluate, p_ci_summary):
+        ci_parser.add_argument(
+            "--variant-inventory",
+            type=Path,
+            help="reviewed JSON bindings and applicable controls (implies strict variant proof in evaluate)",
+        )
 
     p_delivery = sub.add_parser("delivery", help="run an idempotent result delivery")
     delivery_sub = p_delivery.add_subparsers(dest="delivery_command", required=True)
@@ -725,6 +754,7 @@ def main(argv: list[str] | None = None) -> int:
             "testence export runs/r-local --to ctrf -o build/ctrf --attachments minimal",
         ],
         p_plan_prepare: ["testence plan prepare specs/checkout.md --project ."],
+        p_batch: ["testence plan batch specs/login.json --group login-group.json --json"],
         p_plan_skeleton: [
             "testence plan skeleton cases/login.md --plan specs/login.json --tests tests_e2e",
             "testence plan skeleton cases/login.md --plan specs/login.md --tests tests_e2e "
@@ -748,10 +778,20 @@ def main(argv: list[str] | None = None) -> int:
         from . import timing
 
         try:
-            document = timing.load(args.run_dir, profile_limit=max(1, args.top))
+            if args.aggregate:
+                from .timing_aggregate import load_aggregate
+
+                if args.other is not None:
+                    raise ValueError("--aggregate takes one run")
+                print(json.dumps(load_aggregate(args.run_dir), separators=(",", ":")))
+                return 0
+            limit = max(1, args.top)
+            document = timing.load(
+                args.run_dir, profile_limit=limit, include_workload=args.other is not None
+            )
             if args.other is not None:
                 document = timing.compare(
-                    document, timing.load(args.other, profile_limit=max(1, args.top))
+                    document, timing.load(args.other, profile_limit=limit, include_workload=True)
                 )
         except (OSError, ValueError) as exc:
             print(f"timing failed: {exc}", file=sys.stderr)
@@ -764,7 +804,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "metrics":
         try:
-            doc = write_metrics(args.run_dirs, args.out)
+            doc = write_metrics(args.run_dirs, args.out, series_manifest=args.series_manifest)
         except (OSError, ValueError) as exc:
             print(f"metrics failed: {exc}", file=sys.stderr)
             return 2
@@ -1285,6 +1325,25 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "plan":
+        if args.plan_command == "batch":
+            from .authoring_batch import batch
+
+            try:
+                batch_report = batch(
+                    args.path,
+                    args.group,
+                    args.project,
+                    profile=args.profile,
+                    previous=args.previous,
+                )
+            except (ValueError, OSError) as exc:
+                print(f"plan batch failed: {exc}", file=sys.stderr)
+                return 2
+            print(
+                json.dumps(batch_report, ensure_ascii=True, indent=None if args.json_output else 2)
+            )
+            return 0 if batch_report["status"] == "ready_to_author" else 3
+
         if args.plan_command == "skeleton":
             from .skeleton import SkeletonError, skeleton
 
@@ -1478,7 +1537,9 @@ def main(argv: list[str] | None = None) -> int:
         from .summary import render_summary
 
         try:
-            text = render_summary(args.run_dir, args.negative_run)
+            text = render_summary(
+                args.run_dir, args.negative_run, variant_inventory=args.variant_inventory
+            )
         except (OSError, ValueError, ControlError) as exc:
             print(f"ci summary failed: {exc}", file=sys.stderr)
             return 2
@@ -1494,6 +1555,7 @@ def main(argv: list[str] | None = None) -> int:
                 run_id=args.run_id,
                 test_exit=args.test_exit,
                 quality_mode=args.quality_mode,
+                ui_plan=args.ui_plan,
                 delivery_receipt=args.delivery_receipt,
                 ctrf_path=args.ctrf,
                 junit_path=args.junit,
@@ -1501,6 +1563,8 @@ def main(argv: list[str] | None = None) -> int:
                 testplan_unresolved=args.testplan_unresolved,
                 flaky=args.flaky,
                 negative_runs=args.negative_run,
+                require_variant_proof=args.require_variant_proof,
+                variant_inventory=args.variant_inventory,
             )
             write_ci_receipt(args.out, receipt)
         except CIError as exc:

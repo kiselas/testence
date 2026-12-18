@@ -43,6 +43,40 @@
     {
       "if": {"properties": {"kind": {"const": "api.request"}}, "required": ["kind"]},
       "then": {"$ref": "#/$defs/api_request"}
+    },
+    {
+      "if": {"properties": {"kind": {"const": "persistence.write"}}, "required": ["kind"]},
+      "then": {
+        "required": ["test", "step", "assertion_ref", "method", "status", "rule_digest"],
+        "properties": {
+          "step": {"type": "string", "minLength": 1},
+          "assertion_ref": {"$ref": "#/$defs/id"},
+          "method": {"enum": ["POST", "PUT", "PATCH", "DELETE"]},
+          "status": {"type": "integer", "minimum": 200, "maximum": 299},
+          "rule_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"kind": {"enum": ["oracle", "assertion"]}}, "required": ["kind", "persistence"]},
+      "then": {
+        "properties": {
+          "persistence": {
+            "type": "object",
+            "oneOf": [
+              {"required": ["error"]},
+              {"required": ["write_id", "read_id", "read_digest", "calls"]}
+            ],
+            "properties": {
+              "error": {"type": "string", "minLength": 1},
+              "write_id": {"type": "string", "minLength": 3},
+              "read_id": {"type": "string", "minLength": 3},
+              "read_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+              "calls": {"type": "integer", "minimum": 1}
+            }
+          }
+        }
+      }
     }
   ],
   "$defs": {
@@ -60,6 +94,7 @@
         "error": {"type": "string", "minLength": 1},
         "role": {"type": "string", "minLength": 1},
         "attempts": {"type": "integer", "minimum": 2},
+        "write_id": {"type": "string"},
         "request": {
           "type": "object", "additionalProperties": false, "required": ["body"],
           "properties": {"body": true}
@@ -82,7 +117,7 @@
       "properties": {
         "producer": {"type": "string", "minLength": 1},
         "engine_type": {"type": "string", "minLength": 1},
-        "method": {"enum": ["click", "fill"]},
+        "method": {"enum": ["click", "fill", "expect_visible", "expect_text", "expect_enabled", "expect_disabled", "expect_screenshot"]},
         "dispatch": {"enum": ["not_called", "raised", "returned"]}
       }
     },

@@ -22,6 +22,7 @@ from .protocol import Box, Engine, NetRecord, Target, dump_net
 #: Registered implementations. A new backend registers a name here and becomes
 #: selectable by configuration, with no change above this layer.
 BACKENDS = ("playwright-cdp",)
+BUILTIN_ENGINE_TYPES = frozenset({"testence.engine.playwright_cdp.PlaywrightCdpEngine"})
 
 #: Ephemeral: the engine picks a free port at launch (see ``Settings.debug_port``).
 _DEFAULT_DEBUG_PORT = 0

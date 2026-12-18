@@ -12,6 +12,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -43,6 +44,47 @@ def test_durations_are_the_median_of_recent_runs(tmp_path):
     _history(tmp_path, "current", {"t.py::b": 9_999})
     durations = durations_from_history(tmp_path, exclude_run="current")
     assert durations == {"t.py::a": 200.0, "t.py::b": 10.0}
+
+
+def test_history_streams_over_torn_utf8_and_invalid_durations(tmp_path, monkeypatch):
+    _history(
+        tmp_path,
+        "r1",
+        {
+            "valid": 33,
+            "negative": -1,
+            "boolean": True,
+            "infinite": float("inf"),
+            "nan": float("nan"),
+        },
+    )
+    ledger = tmp_path / "r1" / "run.jsonl"
+    with ledger.open("ab") as stream:
+        stream.write(b'{"kind":"note","text":"test.end"}\n')
+        stream.write(b'{"kind":"test.end","nodeid":"broken-\xe2')
+    monkeypatch.setattr(
+        Path, "read_text", lambda *_a, **_k: pytest.fail("do not materialize ledgers")
+    )
+    assert durations_from_history(tmp_path) == {"valid": 33.0}
+
+
+def test_prefetch_fits_followup_to_the_lightest_queue_without_splitting_groups():
+    # xdist does not request another scope up front for groups larger than two.
+    groups = {"a1": "a", "a2": "a", "b1": "b", "b2": "b", "b3": "b"}
+    costs = {"a1": 50, "a2": 50, "b1": 25, "b2": 25, "b3": 25, "c": 45, "d": 32, "e": 20, "f": 2}
+    items = list(reversed(costs))
+    result = longest_first(items, costs, nodeid=str, group=groups.get, prefetch_workers=3)
+    assert result == ["a2", "a1", "b3", "b2", "b1", "c", "f", "d", "e"]
+    assert items == list(reversed(costs))
+    assert longest_first(items, {}, nodeid=str, group=groups.get, prefetch_workers=3) == items
+
+
+def test_prefetch_preserves_unmarked_module_order_and_equal_cost_ties():
+    items = ["a::one", "a::two", "b", "c", "d", "e", "f"]
+    costs = dict(zip(items, [40, 40, 60, 55, 40, 12, 10], strict=True))
+    assert longest_first(items, costs, nodeid=str, prefetch_workers=2) == items
+    ties = ["a", "b", "c", "d", "e", "f"]
+    assert longest_first(ties, dict.fromkeys(ties, 10), nodeid=str, prefetch_workers=2) == ties
 
 
 def test_longest_first_orders_modules_and_groups_keeping_their_tests_together():
@@ -247,3 +289,100 @@ def test_another_dist_mode_is_refused(tmp_path):
     )
     assert result.returncode != 0
     assert "works with --dist load or loadgroup" in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("with_history", [True, False])
+def test_balanced_rejects_split_groups_before_any_body(tmp_path, with_history):
+    project = _project(tmp_path)
+    (project / "conftest.py").write_text(
+        'from pathlib import Path\ndef pytest_runtest_setup(item):\n    Path("started").touch()\n'
+    )
+    if with_history:
+        _history(project / "runs", "earlier", {"test_sched.py::test_e_pair": 300})
+    result = run_pytest(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "testence.pytest_plugin",
+            "-p",
+            "xdist.plugin",
+            "--rootdir",
+            str(project),
+            "-q",
+            "-n",
+            "2",
+            "--dist",
+            "load",
+            "--testence-schedule",
+            "balanced",
+        ],
+        cwd=project,
+        env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHONPATH": str(ROOT / "src")},
+        timeout=120,
+    )
+    output = result.stdout + result.stderr
+    assert (
+        result.returncode != 0
+        and "requires --dist loadgroup" in output
+        and "INTERNALERROR" not in output
+    )
+    assert not (project / "started").exists()
+
+
+@pytest.mark.parametrize(
+    "schedule,history,chunk,expected",
+    [
+        ("balanced", True, None, 1),
+        ("balanced", True, 7, 7),
+        ("balanced", False, None, None),
+        ("longest-first", True, None, None),
+        ("default", True, None, None),
+    ],
+)
+def test_load_cap_is_opt_in_and_respects_user_configuration(
+    tmp_path, monkeypatch, schedule, history, chunk, expected
+):
+    from testence import pytest_plugin
+
+    if history:
+        _history(tmp_path, "prior", {"some.py::test_slow": 100})
+    config = SimpleNamespace(
+        option=SimpleNamespace(dist="load", maxschedchunk=chunk),
+        stash={},
+        getoption=lambda *a, **kw: schedule,
+    )
+    monkeypatch.setattr(
+        pytest_plugin, "_settings_from_config", lambda _: SimpleNamespace(runs_root=tmp_path)
+    )
+    pytest_plugin._plan_schedule(config)
+    assert config.option.maxschedchunk == expected
+
+
+def test_balanced_live_groups_are_whole_and_ordered(tmp_path):
+    project = _project(tmp_path)
+    _history(
+        project / "runs",
+        "earlier",
+        {
+            "test_sched.py::test_e_pair": 1000,
+            "test_sched.py::test_f_pair": 1000,
+            "test_zslow.py::test_d_slow": 100,
+            "test_sched.py::test_a_quick": 5,
+            "test_sched.py::test_b_quick": 5,
+            "test_sched.py::test_c_quick": 5,
+        },
+    )
+    result, events = _run(
+        project, "-n", "2", "--dist", "loadgroup", "--testence-schedule", "balanced"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    started = [e for e in events if e["kind"] == "test.start"]
+    pair = [e for e in started if e["nodeid"].endswith("_pair")]
+    assert len({e["worker"] for e in pair}) == 1
+    assert [e["nodeid"] for e in pair] == [
+        "test_sched.py::test_e_pair",
+        "test_sched.py::test_f_pair",
+    ]
+    assert len(started) == len({e["nodeid"] for e in started}) == 7

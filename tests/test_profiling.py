@@ -119,6 +119,66 @@ def test_one_launch_per_xdist_worker_does_not_suggest_browser_reuse():
     assert summarize([*rows, rows[0]])["browser_launches"]["hint"]
 
 
+def test_preparation_preserves_inclusive_boundaries_and_ignores_unknown_fields(tmp_path):
+    profile = Profiler()
+    with EvidenceWriter(tmp_path, run_id="prep", worker="") as writer:
+        writer.observe_timings(profile.feed)
+        writer.emit("run.start")
+        for phase, ms, parent, flags in [
+            ("context.configure", 110, "context.fresh", {}),
+            ("page.create", 104, "context.configure", {"ok": False}),
+            ("auth", 0, None, {"reused": True}),
+            ("auth", 0, None, {"skipped": True}),
+            ("auth", 20, None, {"ok": True}),
+            ("navigation.first", 16, "auth", {}),
+            ("navigation.first", 7, "goto", {}),
+            ("synthetic-private", 90, "synthetic-private", {}),
+            ("page.observers", -1, None, {}),
+        ]:
+            writer.emit(
+                "note",
+                test="test_x.py::test_a",
+                lifecycle_phase=phase,
+                duration_ms=ms,
+                nested_in=parent,
+                detail="synthetic-private",
+                **flags,
+            )
+        writer.emit("run.end", duration_ms=135)
+    doc = profile.result()
+    assert doc == timing.load(writer.run_dir)["profile"]
+    assert "synthetic-private" not in json.dumps(doc)
+    rows = doc["preparation"]
+    assert [r["ms"] for r in rows] == [110, 104, 20, 16, 7]
+    assert rows[1]["failed"] == 1
+    assert rows[2]["n"] == rows[2]["skipped"] == rows[2]["reused"] == 1
+    assert [r["nested_in"] for r in rows[-2:]] == ["auth", "goto"]
+    assert "page.create x1 104.0 ms" in " ".join(render(doc))
+    assert not summarize([])["preparation"]
+
+
+def test_nested_setup_does_not_extend_wait_budget(tmp_path, monkeypatch):
+    import time
+
+    from testence.metrics import load_run
+    from testence.pytest_plugin import _emit_waits
+
+    monkeypatch.setattr("testence.pytest_plugin._RUN_WAITS", [])
+    with EvidenceWriter(tmp_path, run_id="waits", worker="") as writer:
+        _emit_waits(
+            writer,
+            "test_a",
+            [
+                {"op": "page.create", "ms": 80, "nested_in": "context.configure"},
+                {"op": "context.configure", "ms": 100, "detail": "", "ok": True},
+            ],
+            time.perf_counter(),
+        )
+    waits = next(e for e in load_run(writer.run_dir) if e["kind"] == "test.waits")
+    assert waits["waited_ms"] == 100
+    assert waits["ops"] == 1 and set(waits["by_op"]) == {"context.configure"}
+
+
 def test_source_index_matches_decorators_excludes_helpers_and_invalidates_by_digest(tmp_path):
     module = tmp_path / "case.py"
     source = """import time as t

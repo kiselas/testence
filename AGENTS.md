@@ -42,7 +42,13 @@ To obtain green, also never:
 - rewrite an `expected` value, in the plan or the test, to match current behaviour
   without a person's decision;
 - replace an independent oracle with a UI check, or a fresh read with a cached one;
+- substitute an API call for the user action under test or relabel data as UI evidence;
+- count a click, an existing heading or a response code as the visible result of a change;
 - lower `ci evaluate` from `--quality assurance` to `execution`.
+
+For UI scenarios follow [the UI review checklist](docs/en/ui-quality.md). Bind
+the visible result and any required independent read separately. Preserve the
+reviewed UI plan and CI settings. Record missing coverage as a gap.
 
 Expected values come from the PlanSpec or the test's own seed, not from what the
 running product showed. When an outcome is ambiguous, stop and ask; do not guess.

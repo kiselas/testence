@@ -164,7 +164,7 @@ UI and the API see the same thing.
 | `TESTENCE_RUN_ID` | names the run directory; set by the plugin so every xdist worker shares one ([ADR-0012](adr/0012-parallel-execution.md)) |
 | `ALLURE_TESTPLAN_PATH` | standard Allure `version: 1.0` selective plan; invalid plans fail, unresolved entries are reported ([reporting](reporting.md#selecting-tests-from-a-testops-plan)) |
 | `TESTENCE_TESTPLAN_UNRESOLVED` | `warn` (default) or `fail` for plan entries that match no collected test |
-| `TESTENCE_SCHEDULE` | `default` or `longest-first`: order tests under pytest-xdist by earlier durations (`--testence-schedule`, [running in parallel](#slowest-tests-first)) |
+| `TESTENCE_SCHEDULE` | `default`, `longest-first` or `balanced` under pytest-xdist (`--testence-schedule`, [running in parallel](#slowest-tests-first)) |
 | `TESTENCE_RERUNS` | repeat a failed test up to N times, 0–5 (`--testence-reruns`); every attempt is recorded ([reporting](reporting.md#reruns-and-flaky-tests)) |
 | `TESTENCE_ALLURE_RESULTS` | stream Allure results into this directory as tests end (`--testence-allure-results`) |
 | `TESTENCE_FULL_TRACE` | `1` keeps the frames of Testence and Playwright below the test in failure tracebacks (`--testence-full-trace`; pytest's `--full-trace` does the same) |
@@ -557,3 +557,64 @@ unit of their own (under `--dist loadgroup` xdist keeps that order). A test with
 history counts as the median test. Without history nothing changes; other `--dist`
 modes are refused. Under `--dist load` xdist still hands a module's tests out in
 chunks, so a long module can be split between workers as before.
+
+### Balancing the initial queue
+
+If a few expensive tests accumulate on one worker, compare these options on
+the same inventory and history. Use the first command for independent tests,
+the second for suites with `xdist_group`.
+
+```bash
+pytest tests_e2e/ -q -n 4 --dist load --testence-schedule balanced
+pytest tests_e2e/ -q -n 4 --dist loadgroup --testence-schedule balanced
+```
+
+`balanced` uses the same duration history and preserves order inside a
+module or marked group in the collection. Without history it keeps the
+original order and batch size. Test IDs must match the history, including
+the project-relative path. For a useful comparison keep the root directory
+and selected tests fixed.
+
+- Under `load` the controller defaults to `--maxschedchunk=1` when it finds
+  history. An explicit chunk size takes precedence. xdist can still queue
+  two items initially. Smaller batches may spread module fixtures over more
+  workers. With multiple workers a marked group fails collection in this mode.
+- Under `loadgroup` xdist assigns intact groups. For the second batch,
+  Testence considers how much work is already queued and prefers a group
+  that fits in the remaining time up to the mean worker load. This ordering
+  targets xdist 3.8's initial assignment. If an unmarked module contains
+  multiple selected tests, the collection keeps longest-first order.
+
+Compare process time and worker finish gaps with `testence timing RUN --aggregate`.
+The default can be faster on uniform suites or when the slowest tests are
+already spread evenly. A smaller finish gap alone does not establish a speedup.
+
+### Measuring page creation cost
+
+If `page.create` dominates setup, compare the two bundled headless builds
+on the same tests. Keep the project's isolation policy and all other flags
+fixed. With both builds installed, start each run in a fresh process.
+
+```bash
+pytest tests_e2e/ -q -n 4 --testence-headless --testence-browser-channel chromium
+pytest tests_e2e/ -q -n 4 --testence-headless --testence-browser-channel chromium-headless-shell
+testence timing runs/FIRST runs/SECOND
+```
+
+Replace FIRST and SECOND with the run IDs. Alternate order for at least
+three pairs. Compare wall time, attempt p95 and test page creation p95.
+Page time is already part of setup. Its sum across workers can exceed wall
+time. Keep the required browser for release and visual checks. Headless
+Shell is a separate build. Before adopting it for a suite, check the same
+reviewed plan, negative controls, permissions, session isolation and
+recordings. Keep visual baselines separate. The default remains `chromium`.
+
+For long scenarios on one page, measure immediate and delayed writes
+separately. An earlier UI confirmation can move the first independent
+read ahead of the write becoming visible. Run
+`testence timing RUN --aggregate` for both runs in each pair. Compare
+`polling.api_calls`, `polling.attempts` and `polling.elapsed_ms` alongside
+process time. If `differences` includes `polling`, the counts or sequence
+of polls differ. Report both timings and the server load separately.
+Keep the UI assertion and the fresh state check even when the first
+read matches.

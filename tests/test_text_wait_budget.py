@@ -1,0 +1,379 @@
+"""One text or visibility assertion, one deadline, no replay of product interactions."""
+
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
+import pytest
+from playwright.sync_api import Error
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+from testence.engine import Target, playwright_cdp
+from testence.engine.playwright_cdp import PlaywrightCdpEngine
+
+
+class Probe:
+    def __init__(self, monkeypatch, *, ready=None, overhead=0, failure=None):
+        self.now = 0
+        self.ready = ready
+        self.overhead = overhead
+        self.failure = failure
+        self.budgets = []
+        self.filters = []
+        self.confirmations = []
+        monkeypatch.setattr(
+            playwright_cdp, "time", SimpleNamespace(monotonic=lambda: self.now / 1000)
+        )
+        self.engine = PlaywrightCdpEngine()
+        self.target = Target("testid", "state")
+        monkeypatch.setattr(self.engine, "_locate", lambda target: self)
+
+    def filter(self, *, has_text):
+        self.filters.append(has_text)
+        return self
+
+    def wait_for(self, *, state, timeout):
+        assert state == "visible"
+        self.budgets.append(timeout)
+        if self.failure:
+            raise self.failure
+        if self.ready is not None and self.now <= self.ready <= self.now + timeout:
+            self.now = self.ready
+            return
+        self.now += timeout + self.overhead
+        raise PlaywrightTimeout("text still absent")
+
+    def locator(self, selector):
+        return self
+
+    def get_attribute(self, name, *, timeout):
+        assert name == ""
+        self.confirmations.append(timeout)
+
+    def check(self, timeout=1000):
+        self.engine.expect_text(self.target, "4", timeout_ms=timeout)
+
+
+@pytest.mark.parametrize("ready", [0, 110, 382, 610, 997])
+def test_one_exact_filter_and_one_observation(monkeypatch, ready):
+    p = Probe(monkeypatch, ready=ready)
+    p.check()
+    assert p.now == ready
+    assert len(p.confirmations) == 1 and 0 < p.confirmations[0] <= 1001 - ready
+    assert len(p.filters) == 1
+    assert p.filters[0].fullmatch("  4 ") and not p.filters[0].fullmatch("48")
+    assert len(p.engine._waits) == 1
+    assert p.engine._waits[0]["ok"] and p.engine._waits[0]["ms"] == ready
+
+
+@pytest.mark.parametrize("kind", ["text", "visible"])
+def test_overhead_consumes_deadline(monkeypatch, kind):
+    p = Probe(monkeypatch, overhead=18, ready=1020)
+    message = "expected text" if kind == "text" else "target did not become visible"
+    with pytest.raises(AssertionError, match=message) as exc:
+        if kind == "text":
+            p.check()
+        else:
+            p.engine.expect_visible(p.target, timeout_ms=1000)
+    assert isinstance(exc.value.__cause__, PlaywrightTimeout)
+    if kind == "text":
+        assert p.budgets[:-1] == [15, 85, 100, 100, 250, 250] and p.budgets[-1] in (92, 93)
+    else:
+        assert p.budgets[:-1] == [100, 100, 100, 250, 250] and p.budgets[-1] in (110, 111)
+    assert not p.confirmations
+    assert len(p.engine._waits) == 1 and not p.engine._waits[0]["ok"]
+
+
+@pytest.mark.parametrize("trace,budget", [(True, 1200), (False, 320)])
+def test_rendered_confirmation_keeps_single_read_in_trace_or_short_budget(
+    monkeypatch, trace, budget
+):
+    p = Probe(monkeypatch, ready=10)
+    p.engine._tracing = trace
+    p.check(budget)
+    assert len(p.confirmations) == 1
+    assert budget - 10 <= p.confirmations[0] <= budget - 9
+
+
+def test_hidden_text_rechecks_only_rendering_under_the_original_deadline(monkeypatch):
+    p = Probe(monkeypatch, ready=80)
+
+    def delayed(name, *, timeout):
+        assert name == ""
+        p.confirmations.append(timeout)
+        if p.now + timeout >= 475:
+            p.now = 475
+            return
+        p.now += timeout
+        raise PlaywrightTimeout("layout pending")
+
+    monkeypatch.setattr(p, "get_attribute", delayed)
+    p.check()
+    assert p.budgets == [15, 85]
+    assert p.confirmations == [100, 100, 100, 250]
+    assert len(p.filters) == len(p.engine._waits) == 1
+    assert p.engine._waits[0]["ms"] == 475
+
+
+@pytest.mark.parametrize("result", ["timeout", "late", "ambiguous"])
+def test_render_confirmation_rejects_late_or_ambiguous_result(monkeypatch, result):
+    p = Probe(monkeypatch, ready=220)
+
+    def pending(name, *, timeout):
+        p.confirmations.append(timeout)
+        if result == "ambiguous":
+            raise Error("strict mode violation")
+        p.now += timeout + 8
+        if result == "late" and p.now > 1000:
+            return
+        raise PlaywrightTimeout("layout pending")
+
+    monkeypatch.setattr(p, "get_attribute", pending)
+    if result == "ambiguous":
+        with pytest.raises(Error, match="strict mode violation"):
+            p.check()
+        assert p.confirmations == [100]
+    else:
+        with pytest.raises(AssertionError, match="expected text"):
+            p.check()
+        assert p.confirmations[:-1] == [100, 100, 100, 250]
+        assert p.confirmations[-1] in (198, 199)
+        assert 1000 < p.now <= 1010
+    assert len(p.filters) == len(p.engine._waits) == 1
+    assert not p.engine._waits[0]["ok"]
+
+
+def test_overrun_never_disables_timeout(monkeypatch):
+    p = Probe(monkeypatch, overhead=950)
+    with pytest.raises(AssertionError, match="expected text"):
+        p.check()
+    assert p.budgets in ([15, 35], [15, 36])
+    assert not p.confirmations
+    p = Probe(monkeypatch, overhead=990)
+    with pytest.raises(AssertionError, match="expected text"):
+        p.check()
+    assert p.budgets == [15] and not p.confirmations
+
+
+@pytest.mark.parametrize("trace,timeout", [(True, 5000), (False, 200)])
+@pytest.mark.parametrize("kind", ["text", "visible"])
+def test_trace_or_short_budget_keeps_single_native_wait(monkeypatch, trace, timeout, kind):
+    p = Probe(monkeypatch)
+    p.engine._tracing = trace
+    with pytest.raises(AssertionError):
+        if kind == "text":
+            p.check(timeout)
+        else:
+            p.engine.expect_visible(p.target, timeout_ms=timeout)
+    assert p.budgets == [timeout]
+
+
+@pytest.mark.parametrize("message", ["strict mode violation", "Target page has been closed"])
+@pytest.mark.parametrize("kind", ["text", "visible"])
+def test_dispatch_errors_are_terminal(monkeypatch, message, kind):
+    p = Probe(monkeypatch, failure=Error(message))
+    with pytest.raises(Error, match=message):
+        if kind == "text":
+            p.check()
+        else:
+            p.engine.expect_visible(p.target, timeout_ms=1000)
+    assert len(p.budgets) == 1
+
+
+def test_visible_keeps_a_single_observation_for_a_late_result(monkeypatch):
+    p = Probe(monkeypatch, ready=1975)
+    p.engine.expect_visible(p.target, timeout_ms=2000)
+    assert p.now == 1975 and len(p.budgets) == 10 and not p.filters
+    assert len(p.engine._waits) == 1 and p.engine._waits[0]["ok"]
+
+
+def test_live_visibility_wait_stays_inside_frame_and_reports_ambiguity():
+    engine = PlaywrightCdpEngine(headed=False, debug_port=0)
+    output = Target("testid", "state")
+    engine.start()
+    try:
+        engine.eval_js("""() => {
+            document.body.innerHTML='<output data-testid="state">Decoy</output><iframe></iframe>'
+        }""")
+        with engine.frame(Target("css", "iframe")):
+            engine.eval_js("""() => {
+                document.body.innerHTML='<output hidden data-testid="state">Saved</output>'
+            }""")
+            with pytest.raises(AssertionError, match="target did not become visible"):
+                engine.expect_visible(output, timeout_ms=550)
+            engine.eval_js("""() => {
+                setTimeout(()=>document.querySelector("output").hidden=false,350)
+            }""")
+            engine.expect_visible(output, timeout_ms=3000)
+            engine.eval_js("""() => {
+                const el = document.querySelector("output")
+                document.body.append(el.cloneNode(true))
+            }""")
+            with pytest.raises(Error, match="strict mode violation"):
+                engine.expect_visible(output, timeout_ms=1000)
+        engine.expect_text(output, "Decoy")
+    finally:
+        engine.stop()
+
+
+def test_live_text_must_be_visible_exact_and_unambiguous():
+    engine = PlaywrightCdpEngine(headed=False, debug_port=0)
+    output = Target("testid", "state")
+    engine.start()
+    try:
+        engine.eval_js("""() => {
+            document.body.innerHTML='<output data-testid="state">45</output><output hidden data-testid="state">4</output>'
+        }""")
+        with pytest.raises(AssertionError, match="expected text"):
+            engine.expect_text(output, "4", timeout_ms=550)
+        engine.eval_js("""() => {
+            document.querySelectorAll("output").forEach(el=>{el.hidden=false;el.textContent="4"})
+        }""")
+        with pytest.raises(Error, match="strict mode violation"):
+            engine.expect_text(output, "4", timeout_ms=1000)
+        engine.eval_js("""() => {
+            document.body.innerHTML='<output data-testid="state">45</output>';
+            setTimeout(()=>document.querySelector("output").textContent="4", 350)
+        }""")
+        engine.expect_text(output, "4", timeout_ms=3000)
+        engine.expect_text(output, "4", exact=False)
+    finally:
+        engine.stop()
+
+
+def test_rendered_text_confirmation_has_only_the_original_budget(monkeypatch):
+    p = Probe(monkeypatch, ready=985)
+
+    def delayed(name, *, timeout):
+        assert 14 <= timeout <= 16
+        p.now += 20
+
+    monkeypatch.setattr(p, "get_attribute", delayed)
+    with pytest.raises(AssertionError, match="expected text"):
+        p.check()
+    assert len(p.engine._waits) == 1 and not p.engine._waits[0]["ok"]
+
+
+def test_live_visible_container_cannot_prove_hidden_text():
+    engine = PlaywrightCdpEngine(headed=False, debug_port=0)
+    target = Target("testid", "state")
+    engine.start()
+    try:
+        page = engine._require_page()
+        page.set_content("""
+            <output data-testid="state">Saved</output><iframe></iframe>
+        """)
+        with engine.frame(Target("css", "iframe")):
+            engine.eval_js("""() => {
+                document.body.innerHTML = '<div data-testid="state" style="min-height:24px">'
+                    + '<span hidden>Saved</span></div>'
+            }""")
+            engine.expect_visible(target)
+            with pytest.raises(AssertionError, match="expected text"):
+                engine.expect_text(target, "Saved", timeout_ms=550)
+            engine.eval_js("""() => {
+                const child = document.querySelector("span");
+                child.hidden = false;
+                child.style.visibility = "hidden";
+                child.insertAdjacentText("beforebegin", "Pending ");
+            }""")
+            with pytest.raises(AssertionError, match="expected text"):
+                engine.expect_text(target, "Saved", exact=False, timeout_ms=300)
+            engine.expect_text(target, "pending", exact=False)
+            engine.eval_js("""() => {
+                const child = document.querySelector("span");
+                child.style.cssText = "opacity:0";
+                child.parentElement.firstChild.remove();
+            }""")
+            with pytest.raises(AssertionError, match="expected text"):
+                engine.expect_text(target, "Saved", timeout_ms=300)
+            engine.eval_js("""() => {
+                setTimeout(() => document.querySelector("span").style.opacity = "1", 180)
+            }""")
+            engine.expect_text(target, "Saved", timeout_ms=2000)
+            assert engine.eval_js('()=>document.querySelector("span").style.opacity') == "1"
+    finally:
+        engine.stop()
+
+
+def test_live_text_keeps_visible_fragments_and_treats_the_expected_value_as_data():
+    engine = PlaywrightCdpEngine(headed=False, debug_port=0)
+    engine.start()
+    try:
+        page = engine._require_page()
+        page.set_content("""
+            <div id="state"><span>Sa</span>ved</div>
+            <input id="button" type="submit" value="Saved">
+            <svg><text id="svg" y="12">Saved</text></svg>
+            <div id="host"></div>
+        """)
+        page.evaluate("""() => {
+            document.querySelector("#host").attachShadow({mode:"open"}).innerHTML="<b>Saved</b>"
+        }""")
+        for selector in ("#state", "#button", "#svg", "#host"):
+            engine.expect_text(Target("css", selector), "Saved", timeout_ms=1500)
+        literal = 'OK >> "test" [1] (.*)'
+        page.locator("#state").evaluate("(el,text)=>el.textContent=text", literal)
+        engine.expect_text(Target("css", "#state"), literal, timeout_ms=1500)
+    finally:
+        engine.stop()
+
+
+def test_existing_cdp_page_gets_the_rendered_text_selector_without_reloading():
+    state = Target("css", "#state")
+
+    def check_attached(endpoint):
+        attached = PlaywrightCdpEngine(cdp_url=endpoint)
+        attached.start()
+        try:
+            attached.expect_visible(state)
+            with pytest.raises(AssertionError, match="expected text"):
+                attached.expect_text(state, "Saved", timeout_ms=550)
+            attached.eval_js("()=>document.querySelector('span').hidden=false")
+            attached.expect_text(state, "Saved", timeout_ms=1500)
+        finally:
+            attached.stop()
+
+    owner = PlaywrightCdpEngine(headed=False, debug_port=0)
+    owner.start()
+    try:
+        page = owner._require_page()
+        page.set_content('<div id="state" style="min-height:24px"><span hidden>Saved</span></div>')
+        # Each synchronous Playwright driver needs its own event loop.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(check_attached, owner.browser_manifest()["cdp_endpoint"]).result()
+        assert page.context.pages == [page]
+        owner.expect_text(state, "Saved", timeout_ms=1500)
+    finally:
+        owner.stop()
+
+
+def test_substring_checks_rendered_fragments_and_keeps_contextual_case():
+    engine = PlaywrightCdpEngine(headed=False, debug_port=0)
+    target = Target("testid", "state")
+    engine.start()
+    try:
+        page = engine._require_page()
+        page.set_content("""
+            <section data-testid="state">
+                <span hidden>Order saved</span><span>Pending</span>
+            </section>
+        """)
+        with pytest.raises(AssertionError, match="expected text"):
+            engine.expect_text(target, "order saved", exact=False, timeout_ms=300)
+        page.set_content("""
+            <section data-testid="state">
+                <b>ORDER</b>   <span>saved</span><i> today</i>
+            </section>
+        """)
+        engine.expect_text(target, "order saved", exact=False, timeout_ms=1500)
+        engine.expect_text(target, "TODAY", exact=False, timeout_ms=1500)
+        with pytest.raises(AssertionError, match="expected text"):
+            engine.expect_text(target, "today", timeout_ms=300)
+
+        # Hidden punctuation makes the capital sigma word-final only in the
+        # unfiltered DOM. Rendered next to another letter, it is medial.
+        page.set_content('<section data-testid="state">ΟΣ<i hidden>!</i>Α</section>')
+        with pytest.raises(AssertionError, match="expected text"):
+            engine.expect_text(target, "ος", exact=False, timeout_ms=300)
+    finally:
+        engine.stop()

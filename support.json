@@ -1,7 +1,7 @@
 {
   "schema": "testence/support/1",
-  "version": "0.1.0a4",
-  "status": "alpha",
+  "version": "0.1.0",
+  "status": "stable-core",
   "python": {
     "requires": ">=3.10",
     "ci": ["3.10", "3.12"],
@@ -22,6 +22,8 @@
   "support_policy": "SUPPORT.md",
   "security_policy": "SECURITY.md",
   "limitations": [
+    "Stable core covers isolated pytest/Chromium replay, local evidence and CI assurance.",
+    "Allure and TestOps are experimental. Performance and adoption guarantees are outside this profile.",
     "Only the hosted matrix of an exact clean candidate establishes release support.",
     "Attached and warm browser modes are authoring surfaces; release evidence uses isolated mode.",
     "macOS joined the CI matrix after 0.1.0a1, which was published without macOS receipts."

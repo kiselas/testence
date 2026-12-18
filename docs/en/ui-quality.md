@@ -1,0 +1,254 @@
+# Reviewing a UI test
+
+Write down the actor, initial state, gesture, visible change and any durable
+effect. Give each required check a separate assertion ID. For Save, review
+the following evidence.
+
+| Requirement | Check | Common false positive |
+|---|---|---|
+| A new record | Unique seed and initial fresh GET returning 404 | An existing row with the same name |
+| A user saves | Fill the form and click Save in its region | Calling POST from the test, clicking another button |
+| The result is visible | Pending changes to exactly Saved on that form | A static heading, HTTP 201, comparing two dictionaries |
+| Data persists | Fresh independent read of that entity against the seed | POST body, cache or screenshot |
+| Checks detect defects | Break display and storage separately, inspect failed IDs, restore | Counting an unrelated browser timeout |
+
+A person approves the expected results. Ask about ambiguous outcomes. For a denial,
+check both the message and any required absence of side effects. Keep seeds isolated,
+clean up on failure and never repeat an interaction after an error.
+
+For a text result, target the smallest stable region that displays the
+message. In Playwright, `expect_text` also checks text layout and rejects
+hidden text or text under a fully transparent ancestor. It still matches
+the underlying text before CSS case transformations. It does not establish
+viewport position, contrast, clipping or freedom from overlays. If those
+matter, add an appropriate visual check. Replay older text checks to obtain
+this evidence. Reopening an old report cannot inspect the original page.
+
+## Bind the result
+
+This fragment follows form entry. The test has reserved a unique `path` and
+checked that the record and Saved message are absent. For server-assigned IDs
+bind the read to the save response, for example via `save_and_verify_state`.
+
+```python
+ex.click(Target("role", "button", name="Save"))
+ex.expect_text(Target("testid", "message"), "Saved",
+               assertion_id="a.visible", claim_id="visible")
+ex.verify_state("persisted note", lambda: testence_api.get_fresh(path),
+                ExpectedState.fields("note", {"name": seed.name}),
+                assertion_id="a.stored", claim_id="stored")
+```
+
+Declare required PlanSpec assertions with `oracle` set to `ui` and `api` respectively.
+Set the first `expected` to `Saved`. The second value comes from the test seed.
+Supply both `claim_id` and `assertion_id`.
+
+Testence matches a UI observation to its DSL step in the same attempt. Supported
+checks are `expect_text`, `expect_visible`, `expect_enabled`, `expect_disabled` and
+`expect_screenshot` with an accepted baseline. Bound button state checks also
+require visibility. With `verify(..., oracle_kind="ui")`, pytest may pass while
+assurance is `unverified` and quality exits 10. Replay old UI runs to produce
+fresh evidence. Standalone API tests can still run without a browser.
+
+## Require coverage in CI
+
+Protect the reviewed plan and CI command separately. The test binds a copy
+in its project. Pass the file from a protected revision as `REVIEWED`.
+Evaluate the entire UI plan in one run with the actual pytest exit code.
+
+```bash
+testence ci evaluate "$RUN" --run-id "$ID" --test-exit "$EXIT" --quality-mode assurance --ui-plan "$REVIEWED" -o receipt.json --json
+```
+
+With this flag, `assurance` and `proven` require a matching project and plan
+digest, every scenario, a required UI check per scenario and every required
+assertion per executed variant. UI proof requires a built-in engine. Omitting
+a scenario or replacing UI with API fails quality. The receipt includes
+`quality.ui_plan`. The `proven` mode still needs negative controls.
+
+To catch a check on an unrelated element, add a rule for each important result
+at the PlanSpec root. Here the click must precede the text check.
+
+```json
+{
+  "x-testence-ui": {
+    "a.visible": {
+      "check": "expect_text",
+      "target": "testid='message'",
+      "actions": [{"method": "click", "target": "role='button' name='Save'"}]
+    }
+  }
+}
+```
+
+Use `Target.describe()` strings. Actions support ordered `fill` and `click`
+with intervening steps allowed. The four DOM checks above are supported.
+Text must be exact and match the plan's `expected` when supplied. Without
+a rule the gate checks coverage and provenance, leaving target choice to review.
+
+For repeated edits, require another action after the previous result.
+For example, add this entry beside `a.visible` in the reviewed rules when the
+plan requires a second save and a second visible confirmation.
+
+```json
+{
+  "a.second": {
+    "check": "expect_text",
+    "target": "testid='message'",
+    "actions_after": "a.visible",
+    "actions": [
+      {"method": "fill", "target": "role='textbox' name='Order'"},
+      {"method": "click", "target": "role='button' name='Save'"}
+    ]
+  }
+}
+```
+
+`actions_after` names a required UI assertion in the same scenario.
+Its successful check must finish before the first listed action starts.
+Every action must finish before the next one and before the result check,
+all within the same attempt. An empty action list, a cycle or an API
+assertion as a boundary is invalid. Without a boundary one action can
+support several results, such as a changed row and a changed total.
+Changing a reviewed plan requires approval and fresh evidence.
+
+This catches omissions and substitutions in a trusted runner. It cannot prove
+causality, seed provenance or absence of other requests. Code with write access
+to the interpreter or ledger can forge events. Review fixtures and protect CI.
+
+## Prove a save
+
+Keep the `a.visible` rule above. Add this sibling at the plan root for a
+required API assertion `a.stored` in the same scenario. Use a protected
+`--ui-plan` so removing the declaration also fails CI.
+
+```json
+{
+  "x-testence-persistence": {
+    "a.stored": {
+      "ui": "a.visible", "method": "POST",
+      "write": "/api/save/{variant}", "read": "/api/state/{variant}"
+    }
+  }
+}
+```
+
+```python
+from testence.oracle import ExpectedState
+
+ex.click(Target("role", "button", name="Save"))
+ex.expect_text(Target("testid", "message"), "Saved",
+               assertion_id="a.visible", claim_id="visible")
+ex.verify_state(
+    "stored", lambda: testence_api.get_fresh(f"/api/state/{variant}"),
+    ExpectedState.fields("persisted", {"stored": True}),
+    assertion_id="a.stored", claim_id="stored",
+)
+```
+
+Set `api_prefix` to cover the browser request. Exactly one successful,
+unmocked POST, PUT, PATCH or DELETE on the reviewed path must start during
+the final click. Each poll must return its own original, unmodified
+`get_fresh` response without redirects. A copied or cached response leaves
+the assertion unverified even if the test passes.
+
+Use fixed paths or the same named pytest parameters in both paths.
+Use plain integer or string segments on the configured base URL. Query
+strings, generated IDs and deferred writes outside the click are unsupported.
+This checks provenance. Keep negative controls for wrong values and UI
+messages that were already visible before the click.
+
+## Require a visible change
+
+To rule out a pre-existing success message, require both UI claims
+`ready` and `visible` on the same scenario. Set the exact plan expectations
+for `a.ready` and `a.visible` to `Pending` and `Saved`. Use this sequence
+for the UI part of the save above. Keep the independent read after it.
+
+```json
+{
+  "x-testence-ui": {
+    "a.ready": {"check": "expect_text", "target": "testid='message'"},
+    "a.visible": {
+      "check": "expect_text", "target": "testid='message'",
+      "transition_from": "a.ready",
+      "actions": [{"method": "click", "target": "role='button' name='Save'"}]
+    }
+  }
+}
+```
+
+```python
+message = Target("testid", "message")
+ex.expect_text(message, "Pending", assertion_id="a.ready", claim_id="ready")
+ex.click(Target("role", "button", name="Save"))
+ex.expect_text(message, "Saved", assertion_id="a.visible", claim_id="visible")
+```
+
+With a protected `--ui-plan`, CI requires the listed steps in order with
+no additional UI step in the interval. A second click, navigation, a
+nested custom step or native interaction breaks the transition. API reads
+and notes can occur between steps. Errors name the variant, final assertion
+and unexpected step ID when available. Check the CI quality exit code even
+when the attempt is verified.
+
+Both checks must target the same locator. Use distinct exact texts or
+opposite `expect_enabled` and `expect_disabled` states. For the latter the
+optional plan expectations are `enabled` and `disabled`. The initial check
+needs no action of its own. Use a fresh initial assertion per transition.
+Choose one of `actions_after` and `transition_from` per rule. The former
+allows intervening steps. Neither proves causality or continuous DOM identity.
+
+## Prepare cases on the same screen
+
+Use `batch_case` rows from `plan skeleton` for `group.json`. Configure scenario
+checks in `extra.readiness` and the needed `oracle_adapters` first. Use
+`seed_assertions` only for assertion IDs whose values come from the test seed
+and have no `expected` in the plan.
+
+```json
+{
+  "screen": "/login", "role": "guest", "state": "empty", "build": "demo-1",
+  "marker": "login-form",
+  "cases": [
+    {"case_id": "allow", "node": "tests/test_login.py::test_allow",
+     "precondition": "active account", "cleanup": "remove account",
+     "actions": [{"role": "button", "name": "Enter"}]},
+    {"case_id": "deny", "node": "tests/test_login.py::test_deny",
+     "precondition": "locked account", "cleanup": "remove account",
+     "actions": [{"role": "button", "name": "Enter"}]}
+  ]
+}
+```
+
+```bash
+testence plan batch login.json --group group.json --project . --json > first.json
+testence plan batch login.json --group group.json --project . --previous first.json --json
+```
+
+Role, state and build are author declarations. Select login with `--profile`.
+The command checks the final URL, optional unique visible test ID `marker`
+and exact accessible names of buttons and textboxes on the initial screen.
+Resolve duplicates by explicitly scoping the action. Never guess by position.
+
+For example, declare `{"role":"button","name":"Open","within":{"role":"main"}}`.
+Use one container by `testid` or role with an optional exact name. Supported
+roles are `main`, `region`, `dialog`, `form`, `group`, `row`, `listitem`,
+`navigation` and `complementary`. Both the container (`scope_probe`) and the
+control inside it must be unique and visible. A group can probe up to 200
+distinct addresses including containers.
+
+List gestures in order, including repeated ones. Buttons default to `click`
+and textboxes to `fill`. Set `"method":"click"` to click a textbox. The
+command compares these with the methods and exact targets in `x-testence-ui`.
+An address can be usable while the case is blocked, for example when it
+points to Cancel instead of Save. For later screens, follow up on the
+outstanding addresses in `questions` with live discovery. Keep the approved
+plan intact. Only replay can confirm the action boundaries and the result.
+
+Exit 0 means ready to author, 3 indicates blocked rows, 2 indicates invalid
+input or preparation error. Read `questions`, `missing_oracles`, `blockers`
+and `debug_argv`. The map lists up to 200 elements. The command never imports
+or rewrites tests. Resume compares file hashes and probes addresses afresh.
+Start without `--previous` after changing group, profile, base URL or plan.
+Run and prove each case independently.

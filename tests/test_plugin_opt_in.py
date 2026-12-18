@@ -303,3 +303,17 @@ def test_an_xdist_group_does_not_change_test_identity(tmp_path: Path) -> None:
     ]
     assert namespaces["grouped-x@stand"] == namespaces["grouped-y"]
     assert _identities(grouped_run) == (ledger, namespaces)
+
+
+def test_ignored_xdist_groups_warn_only_when_recording(tmp_path: Path) -> None:
+    project = _project(tmp_path, GROUPED)
+    args = ("-p", "xdist.plugin", "-n", "2", "--dist", "load")
+    recorded = _pytest(project, *args)
+    assert recorded.returncode == 0, recorded.stdout + recorded.stderr
+    assert "xdist_group is ignored by --dist load" in recorded.stdout
+    (project / "test_suite.py").write_text(
+        "import pytest\n@pytest.mark.xdist_group('stand')\n" + UNRELATED, encoding="utf-8"
+    )
+    unrelated = _pytest(project, *args)
+    assert unrelated.returncode == 0, unrelated.stdout + unrelated.stderr
+    assert "xdist_group is ignored" not in unrelated.stdout + unrelated.stderr

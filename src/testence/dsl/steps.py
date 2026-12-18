@@ -33,6 +33,7 @@ from testence.fingerprints import FingerprintStore
 if TYPE_CHECKING:
     from testence.api import Response
     from testence.oracle import ExpectedState, OracleObservation
+    from testence.persistence import PersistenceTracker
 
 
 class StepFailed(AssertionError):
@@ -176,6 +177,7 @@ class Actions:
         store: FingerprintStore | None = None,
         *,
         fingerprints: str = "every-green",
+        persistence: PersistenceTracker | None = None,
     ) -> None:
         if fingerprints not in FINGERPRINT_POLICIES:
             raise ValueError(f"fingerprints must be one of {', '.join(FINGERPRINT_POLICIES)}")
@@ -186,6 +188,7 @@ class Actions:
         #: ``every-green``: a fingerprint after every green step with a target, so the
         #: store holds the last green run; ``once``: only when the store lacks it.
         self.fingerprints = fingerprints
+        self._persistence = persistence
         #: Set when a step raises; the runner reads it to build a heal proposal.
         self.last_failure: StepFailure | None = None
         self._step_no = 0
@@ -468,7 +471,12 @@ class Actions:
             _operation=operation,
         ):
             require_capabilities(self.engine, "click", Capability.DOM)
+            mark = self.engine.net_mark() if self._persistence is not None else 0
             operation.invoke(self.engine.click, target, fast=fast)
+            if self._persistence is not None:
+                self._persistence.clicked(
+                    f"s{self._step_no}", target.describe(), mark, self.engine.net_mark()
+                )
 
     def _click_with(
         self,
@@ -631,12 +639,87 @@ class Actions:
             require_capabilities(self.engine, "drag_by", Capability.DOM)
             self._engine_method("drag_by")(target, float(dx), float(dy), steps=steps)
 
-    def expect_text(
-        self, target: Target, text: str, intent: str | None = None, *, exact: bool = True
+    def _ui_check(
+        self,
+        method: str,
+        target: Target,
+        intent: str,
+        expected: dict[str, Any],
+        check: Callable[[], None],
+        assertion_id: str | None,
+        claim_id: str | None,
     ) -> None:
-        with self.step(intent or f"expect {text!r} at {target.describe()}", target, check=True):
-            require_capabilities(self.engine, "expect_text", Capability.DOM)
-            self.engine.expect_text(target, text, exact=exact)
+        from testence.oracle import _assertion_identity, _emit_assertion, _source_location
+
+        bound = _assertion_identity(assertion_id, claim_id)
+        operation = self._operation(method) if bound else None
+        with self.step(intent, target, check=True, _operation=operation):
+            require_capabilities(self.engine, method, Capability.DOM)
+            if operation is None:
+                check()
+                return
+            source = _source_location(depth=3)
+            step = f"s{self._step_no}"
+            expected = {"target": target.describe(), **expected}
+            outcome = "passed"
+            actual = (
+                {"target": target.describe(), "matched": True}
+                if method == "expect_text"
+                else expected
+            )
+
+            def observe() -> None:
+                button_state = method in ("expect_enabled", "expect_disabled")
+                if button_state:
+                    self.engine.expect_visible(target)
+                check()
+                # The control may have disappeared while its state was pending.
+                # Do not let a later reappearance stand in for the observed result.
+                if button_state and not self.engine.is_visible(target):
+                    raise AssertionError(f"{method}: target no longer visible: {target.describe()}")
+
+            try:
+                operation.invoke(observe)
+            except Exception as exc:
+                # A broken transport cannot establish a product violation.
+                outcome = "failed" if isinstance(exc, AssertionError) else "inconclusive"
+                actual = {"error": str(exc)}
+                raise
+            finally:
+                if operation.dispatch != "not_called":
+                    _emit_assertion(
+                        self.writer,
+                        self.test_id,
+                        assertion_id=str(assertion_id),
+                        claim_id=str(claim_id),
+                        oracle_kind="ui",
+                        expected=expected,
+                        actual=actual,
+                        diffs=[],
+                        source=source,
+                        outcome=outcome,
+                        step=step,
+                    )
+
+    def expect_text(
+        self,
+        target: Target,
+        text: str,
+        intent: str | None = None,
+        *,
+        exact: bool = True,
+        assertion_id: str | None = None,
+        claim_id: str | None = None,
+    ) -> None:
+        self._ui_check(
+            "expect_text",
+            target,
+            intent or f"expect {text!r} at {target.describe()}",
+            {"text": text, "exact": exact},
+            lambda: self.engine.expect_text(target, text, exact=exact),
+            assertion_id,
+            claim_id,
+        )
 
     def expect_visible(
         self,
@@ -647,43 +730,15 @@ class Actions:
         claim_id: str | None = None,
     ) -> None:
         """Assert visibility, optionally binding the observed result to a UI claim."""
-        from testence.oracle import _assertion_identity, _emit_assertion, _source_location
-
-        bound = _assertion_identity(assertion_id, claim_id)
-        source = _source_location()
-        with self.step(intent or f"expect {target.describe()} visible", target, check=True):
-            require_capabilities(self.engine, "expect_visible", Capability.DOM)
-            try:
-                self.engine.expect_visible(target)
-            except Exception as exc:
-                if bound:
-                    # A browser/transport failure is not proof that the UI claim
-                    # is false. Only a completed visibility wait can violate it.
-                    _emit_assertion(
-                        self.writer,
-                        self.test_id,
-                        assertion_id=str(assertion_id),
-                        claim_id=str(claim_id),
-                        oracle_kind="ui",
-                        expected={"visible": True, "target": target.describe()},
-                        actual={"error": str(exc)},
-                        diffs=[],
-                        source=source,
-                        outcome="failed" if isinstance(exc, AssertionError) else "inconclusive",
-                    )
-                raise
-            if bound:
-                _emit_assertion(
-                    self.writer,
-                    self.test_id,
-                    assertion_id=str(assertion_id),
-                    claim_id=str(claim_id),
-                    oracle_kind="ui",
-                    expected={"visible": True, "target": target.describe()},
-                    actual={"visible": True, "target": target.describe()},
-                    diffs=[],
-                    source=source,
-                )
+        self._ui_check(
+            "expect_visible",
+            target,
+            intent or f"expect {target.describe()} visible",
+            {"visible": True},
+            lambda: self.engine.expect_visible(target),
+            assertion_id,
+            claim_id,
+        )
 
     def expect_hidden(self, target: Target, intent: str | None = None) -> None:
         with self.step(
@@ -947,15 +1002,41 @@ class Actions:
             require_capabilities(self.engine, "expect_count", Capability.DOM)
             self._engine_method("expect_count")(target, count)
 
-    def expect_enabled(self, target: Target, intent: str | None = None) -> None:
-        with self.step(intent or f"expect {target.describe()} enabled", target, check=True):
-            require_capabilities(self.engine, "expect_enabled", Capability.DOM)
-            self._engine_method("expect_enabled")(target, True)
+    def expect_enabled(
+        self,
+        target: Target,
+        intent: str | None = None,
+        *,
+        assertion_id: str | None = None,
+        claim_id: str | None = None,
+    ) -> None:
+        self._ui_check(
+            "expect_enabled",
+            target,
+            intent or f"expect {target.describe()} enabled",
+            {"enabled": True},
+            lambda: self._engine_method("expect_enabled")(target, True),
+            assertion_id,
+            claim_id,
+        )
 
-    def expect_disabled(self, target: Target, intent: str | None = None) -> None:
-        with self.step(intent or f"expect {target.describe()} disabled", target, check=True):
-            require_capabilities(self.engine, "expect_disabled", Capability.DOM)
-            self._engine_method("expect_enabled")(target, False)
+    def expect_disabled(
+        self,
+        target: Target,
+        intent: str | None = None,
+        *,
+        assertion_id: str | None = None,
+        claim_id: str | None = None,
+    ) -> None:
+        self._ui_check(
+            "expect_disabled",
+            target,
+            intent or f"expect {target.describe()} disabled",
+            {"enabled": False},
+            lambda: self._engine_method("expect_enabled")(target, False),
+            assertion_id,
+            claim_id,
+        )
 
     def expect_checked(
         self, target: Target, intent: str | None = None, *, checked: bool = True
@@ -1006,9 +1087,12 @@ class Actions:
 
         source = _source_location()
         expected = {"baseline_digest": baseline_digest}
-        with self.step(intent, check=True):
+        operation = self._operation("expect_screenshot")
+        with self.step(intent, check=True, _operation=operation):
+            step = f"s{self._step_no}"
             try:
-                result = compare_baseline(
+                result: dict[str, Any] = operation.invoke(
+                    compare_baseline,
                     self.engine,
                     Path(baseline),
                     self.writer.test_dir(self.test_id) / "pack",
@@ -1026,6 +1110,7 @@ class Actions:
                     diffs=[],
                     source=source,
                     outcome="inconclusive",
+                    step=step,
                 )
                 raise
             _emit_assertion(
@@ -1041,6 +1126,7 @@ class Actions:
                 else [{"field": "viewport", "visual": result}],
                 source=source,
                 outcome=result["outcome"],
+                step=step,
             )
             if result["outcome"] != "passed":
                 raise AssertionError(f"visual mismatch: {result['changed_pixels']} pixels changed")
@@ -1217,6 +1303,11 @@ class Actions:
             name,
             read,
             expected,
+            _guard=self._persistence.begin(
+                assertion_id, self.engine, self.writer, self.test_id, pending_ms=deadline_ms
+            )
+            if self._persistence
+            else None,
             deadline_ms=deadline_ms,
             poll_ms=poll_ms,
             assertion_id=assertion_id,
@@ -1397,7 +1488,8 @@ class Actions:
         outcomes = dict(outcomes)
         holder = ExpectedOutcome()
         with self.step(intent or "observe the action's UI outcome"):
-            existing = self.engine.visible_outcomes(outcomes)
+            check = getattr(self.engine, "preexisting_outcomes", None)
+            existing = (check or self.engine.visible_outcomes)(outcomes)
             if existing:
                 raise AssertionError(f"outcomes already visible before the action: {existing}")
             yield holder

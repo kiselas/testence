@@ -10,9 +10,13 @@ run side by side, so their sum exceeds the wall time; the wall time comes from
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from .timing_navigation import RouterProbes, probe_row
+from .timing_polling import Polling, measured_ms, polling_row
 
 SCHEMA = "testence/timing/1"
 PHASES = ("setup", "call", "teardown")
@@ -26,34 +30,59 @@ class TestTiming:
     api_calls: int = 0
     api_ms: float = 0.0
     waited_ms: float = 0.0
+    polling: Polling = field(default_factory=Polling)
+    probes: RouterProbes = field(default_factory=RouterProbes)
 
     @property
     def total_ms(self) -> float:
         return sum(self.phases.values())
 
 
-def load(run_dir: Path | str, *, profile_limit: int = 15) -> dict[str, Any]:
-    """The timing of one run, as a ``testence/timing/1`` document."""
-    from testence.metrics import load_run
+def load(
+    run_dir: Path | str, *, profile_limit: int = 15, include_workload: bool = False
+) -> dict[str, Any]:
+    """Load one run. Request workload checks on both sides of a comparison."""
+    from testence.evidence.reconcile import reconcile_events
+    from testence.metrics import read_raw_run
     from testence.profiling import summarize
 
-    events = load_run(Path(run_dir))
+    raw = read_raw_run(Path(run_dir))
+    # Reconciliation collapses shard ends into one logical run.end.
+    ends = Counter(str(e.get("worker") or "controller") for e in raw if e.get("kind") == "run.end")
+    events = reconcile_events(raw)
+    if include_workload:
+        from testence.timing_workload import describe
+
+        workload = describe(raw, events)
+    del raw
     tests: dict[str, TestTiming] = {}
     wall_ms: float | None = None
     run_id = ""
+    starts: Counter[str] = Counter()
+    incomplete = ends["controller"] != 1
 
     def of(event: dict[str, Any]) -> TestTiming | None:
         name = event.get("nodeid") or event.get("test")
         if not name:
             return None
-        return tests.setdefault(str(name), TestTiming(str(name)))
+        key = str(name)
+        if key not in tests:
+            tests[key] = TestTiming(key)
+        return tests[key]
 
     for event in events:
         kind = event.get("kind")
+        if kind in ("ledger.damage", "worker.crash") or event.get("synthetic"):
+            incomplete = True
         if kind == "run.start":
             run_id = str(event.get("run_id") or event.get("run") or run_id)
-        elif kind == "run.end":
-            wall_ms = float(event.get("duration_ms") or 0.0)
+            starts[str(event.get("worker") or "controller")] += 1
+        elif kind == "run.end" and event.get("duration_ms") is not None:
+            wall_ms = float(event["duration_ms"])
+        elif kind == "test.start":
+            timing = tests.get(str(event.get("nodeid") or event.get("test")))
+            if timing is not None:
+                timing.polling.first = None
         elif kind == "test.phase":
             timing = of(event)
             phase = str(event.get("phase") or "")
@@ -64,17 +93,31 @@ def load(run_dir: Path | str, *, profile_limit: int = 15) -> dict[str, Any]:
         elif kind == "api.request":
             timing = of(event)
             if timing is not None:
+                timing.polling.request(event)
                 timing.api_calls += 1
-                timing.api_ms += float(event.get("duration_ms") or 0.0)
+                timing.api_ms += measured_ms(event.get("duration_ms")) or 0.0
+        elif kind == "oracle" and "observation" in event:
+            timing = of(event)
+            if timing is not None:
+                timing.polling.observe(event["observation"])
         elif kind == "test.waits":
             timing = of(event)
             if timing is not None:
+                timing.probes.observe(event)
                 timing.waited_ms += float(event.get("waited_ms") or 0.0)
         elif kind == "test.end":
             timing = of(event)
             if timing is not None:
                 timing.status = str(event.get("status") or "")
+                timing.polling.first = None
     rows = sorted(tests.values(), key=lambda t: t.total_ms, reverse=True)
+    complete = (
+        not incomplete
+        and wall_ms is not None
+        and starts == ends
+        and all(n == 1 for n in ends.values())
+    )
+    polling = polling_row([t.polling for t in rows], complete=complete)
     totals = {phase: round(sum(t.phases.get(phase, 0.0) for t in rows), 1) for phase in PHASES}
     return {
         "schema": SCHEMA,
@@ -82,11 +125,14 @@ def load(run_dir: Path | str, *, profile_limit: int = 15) -> dict[str, Any]:
         "run_dir": str(run_dir),
         "wall_ms": wall_ms,
         "tests": len(rows),
+        **({"workload": workload} if include_workload else {}),
         "phases_ms": totals,
         "api": {
-            "calls": sum(t.api_calls for t in rows),
+            "calls": polling["api_events"],
             "ms": round(sum(t.api_ms for t in rows), 1),
         },
+        "polling": polling,
+        "router_probes": probe_row((t.probes for t in rows), complete=complete),
         "waited_ms": round(sum(t.waited_ms for t in rows), 1),
         "profile": summarize(events, limit=profile_limit),
         "by_test": [
@@ -96,6 +142,8 @@ def load(run_dir: Path | str, *, profile_limit: int = 15) -> dict[str, Any]:
                 "ms": round(t.total_ms, 1),
                 **{phase: round(t.phases.get(phase, 0.0), 1) for phase in PHASES},
                 "api_calls": t.api_calls,
+                "polling": polling_row([t.polling], complete=complete),
+                "router_probes": probe_row([t.probes], complete=complete),
                 "api_ms": round(t.api_ms, 1),
                 "waited_ms": round(t.waited_ms, 1),
             }
@@ -106,6 +154,8 @@ def load(run_dir: Path | str, *, profile_limit: int = 15) -> dict[str, Any]:
 
 def compare(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
     """Test by test, what the second run took compared with the first."""
+    from testence.timing_workload import comparison
+
     before = {row["test"]: row for row in first["by_test"]}
     after = {row["test"]: row for row in second["by_test"]}
     rows = []
@@ -120,21 +170,34 @@ def compare(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
             }
         )
     rows.sort(key=lambda row: abs(row["delta_ms"] or 0.0), reverse=True)
+    fields = ("run_id", "wall_ms", "phases_ms", "api", "waited_ms", "polling", "router_probes")
     return {
         "schema": SCHEMA,
-        "before": {
-            key: first[key] for key in ("run_id", "wall_ms", "phases_ms", "api", "waited_ms")
-        },
-        "after": {
-            key: second[key] for key in ("run_id", "wall_ms", "phases_ms", "api", "waited_ms")
-        },
+        "before": {key: first[key] for key in fields if key in first},
+        "after": {key: second[key] for key in fields if key in second},
         "profiles": {"before": first.get("profile"), "after": second.get("profile")},
+        **(
+            {"workload": comparison(first, second)}
+            if "workload" in first and "workload" in second
+            else {}
+        ),
         "by_test": rows,
     }
 
 
 def _s(ms: float | None) -> str:
     return "-" if ms is None else f"{ms / 1000:.1f} s"
+
+
+def _api_line(row: dict[str, Any]) -> str:
+    api = row.get("api") or {"calls": row["api_calls"], "ms": row["api_ms"]}
+    text = f"{api['calls']} events, {_s(api['ms'])} recorded"
+    if poll := row.get("polling"):
+        calls = poll["api_calls"]
+        text = f"{calls if calls is not None else '?'} calls, " + text
+        if poll["observations"]:
+            text += f", state checks {_s(poll['elapsed_ms'])} incl. waits"
+    return text
 
 
 def render(document: dict[str, Any], *, top: int = 15) -> str:
@@ -146,14 +209,15 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
         before, after = document["before"], document["after"]
         lines.append(f"{before['run_id']} -> {after['run_id']}")
         lines.append(f"  wall      {_s(before['wall_ms'])} -> {_s(after['wall_ms'])}")
+        if workload := document.get("workload"):
+            from testence.timing_workload import render_comparison
+
+            lines.extend(render_comparison(workload))
         for phase in PHASES:
             lines.append(
                 f"  {phase:<9} {_s(before['phases_ms'][phase])} -> {_s(after['phases_ms'][phase])}"
             )
-        lines.append(
-            f"  api       {before['api']['calls']} calls {_s(before['api']['ms'])} -> "
-            f"{after['api']['calls']} calls {_s(after['api']['ms'])}"
-        )
+        lines.append(f"  api       {_api_line(before)} -> {_api_line(after)}")
         lines.append(f"  waits     {_s(before['waited_ms'])} -> {_s(after['waited_ms'])}")
         lines.append("largest changes:")
         for row in document["by_test"][:top]:
@@ -178,15 +242,29 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
             _s(phases["setup"]), _s(phases["call"]), _s(phases["teardown"])
         )
     )
-    lines.append(
-        f"  api: {document['api']['calls']} calls, {_s(document['api']['ms'])}; "
-        f"waiting for the page: {_s(document['waited_ms'])}"
-    )
+    lines.append(f"  api: {_api_line(document)}, waiting for the page: {_s(document['waited_ms'])}")
+    probes = document.get("router_probes")
+    if probes and probes["fallback"]["n"]:
+        lines.append(
+            f"  open() probes before document loads: {probes['fallback']['n']}, "
+            f"{_s(probes['fallback']['ms'])} summed across tests"
+        )
+        lines.append("  Review goto() for setup requiring a fresh document. Keep UI actions.")
+        ranked = sorted(
+            (row for row in document["by_test"] if row["router_probes"]["fallback"]["n"]),
+            key=lambda row: row["router_probes"]["fallback"]["ms"],
+            reverse=True,
+        )
+        for row in ranked[:top]:
+            fallback = row["router_probes"]["fallback"]
+            lines.append(f"  {_s(fallback['ms']):>8}  {fallback['n']} probes  {row['test']}")
+    if probes and probes["unknown"]["n"]:
+        lines.append(f"  open() probes with unknown outcome: {probes['unknown']['n']}")
     lines.append("slowest tests (setup / call / teardown, api, waits):")
     for row in document["by_test"][:top]:
         lines.append(
             f"  {_s(row['ms']):>8}  {_s(row['setup'])} / {_s(row['call'])} / {_s(row['teardown'])}"
-            f", {row['api_calls']} api {_s(row['api_ms'])}, waits {_s(row['waited_ms'])}"
+            f", api {_api_line(row)}, waits {_s(row['waited_ms'])}"
             f"  {row['test']}"
         )
     if "profile" in document:

@@ -50,12 +50,15 @@ def test_fast_fill_preserves_controlled_input_events(engine):
 
 def test_fingerprint_is_one_non_waiting_browser_evaluation(monkeypatch):
     expected = {"tag": "input", "role": "textbox", "id": "name"}
+    details = {"text": "", "testid": None, "ariaLabel": "Name", "classes": ["field"]}
+    calls = []
 
     class LocatorProbe:
-        def evaluate_all(self, expression, argument):
+        def evaluate_all(self, expression):
+            calls.append(expression)
             assert "elements.length" in expression
-            assert "ariaLabel" in argument
-            return expected
+            assert "ariaLabel" in expression
+            return {**expected, **details}
 
         def count(self):  # pragma: no cover - a regression would call this
             raise AssertionError("fingerprint must not make a count round-trip")
@@ -66,7 +69,8 @@ def test_fingerprint_is_one_non_waiting_browser_evaluation(monkeypatch):
     instance = PlaywrightCdpEngine()
     monkeypatch.setattr(instance, "_locate", lambda _target: LocatorProbe())
 
-    assert instance.element_fingerprint(NAME) == expected
+    assert instance.element_fingerprint(NAME) == {**expected, **details}
+    assert len(calls) == 1
 
 
 def test_network_response_wait_yields_in_ten_millisecond_quanta():

@@ -2,7 +2,7 @@
 
 Testence поставляет один версионированный набор skills внутри Python-дистрибутива. Это слой рабочего процесса между намерением пользователя и детерминированными контрактами Testence; в нём нет SDK конкретной модели, учётных данных провайдера или клиентской бизнес-логики.
 
-Текущий набор: `testence/skill-pack/1`, версия `0.1.29`.
+Текущий набор: `testence/skill-pack/1`, версия `0.1.30`.
 
 ## Четыре фазы
 
@@ -30,6 +30,55 @@ Testence поставляет один версионированный набо
 | другие клиенты | использовать каталог Agent Skills, если он поддерживается, иначе давать ссылки на публичный workflow и CLI |
 
 `agents/openai.yaml` добавляет необязательные UI-метаданные Codex. Другие клиенты его игнорируют; поведение остаётся в стандартном `SKILL.md` и references.
+
+## Поиск через skills CLI
+
+Первая команда покажет четыре навыка на GitHub. Вторая скопирует в новый
+проект Codex только навык написания тестов. Перед включением проверьте его файлы.
+
+```bash
+npx skills add kiselas/testence --list
+npx skills add kiselas/testence --skill testence-author --agent codex --copy
+```
+
+Так вы получите инструкции и справочные файлы из основной ветки. Установите
+[Testence и браузер](first-test.md) отдельно. Ветка может опережать PyPI.
+Проверьте [minimum_testence](../../src/testence/agent/skill-pack.json) или
+выберите установку из пакета ниже, чтобы версии совпали. Для каждого клиента
+в проекте используйте один способ установки. У skills CLI свой файл фиксации
+версий, он не создаёт `.testence/agents.json` для `testence agent verify`.
+
+Чтобы установить через skills CLI навыки для конкретного выпуска на PyPI,
+укажите его Git-тег. Пример для всех четырёх навыков Testence `0.1.0a3`:
+
+```bash
+npx skills add https://github.com/kiselas/testence/tree/v0.1.0a3/src/testence/agent/skills --skill '*' --agent codex --copy
+```
+
+## Каталоги плагинов из репозитория
+
+Чтобы получить четыре навыка одним плагином, подключите репозиторий как каталог
+в выбранном клиенте. Для локальной установки замените `kiselas/testence`
+абсолютным путём к корню репозитория. Дублировать навыки в том же клиенте
+не требуется.
+
+### Codex CLI
+
+```bash
+codex plugin marketplace add kiselas/testence
+codex plugin add testence-skills@testence
+```
+
+### Claude Code (текущий проект)
+
+```bash
+claude plugin marketplace add kiselas/testence --scope local
+claude plugin install testence-skills@testence --scope local
+```
+
+Плагин использует те же исходники навыков, что и пакет Python. Зависимости
+Python, MCP-сервер и панель прогонов подключаются отдельно.
+Перед использованием сверьте минимальную версию Testence в манифесте набора.
 
 ## Установка и проверка
 

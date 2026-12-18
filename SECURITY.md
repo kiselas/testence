@@ -2,9 +2,8 @@
 
 ## Supported versions
 
-Testence is in alpha. Security fixes are applied to the latest `main` only.
-There is no supported stable release line. After the first `0.1.x` release, its latest
-patch receives critical security fixes until 90 days after the next minor release.
+The latest patch of the stable `0.1.x` line receives critical security fixes until
+90 days after the next minor release. Upgrade earlier alphas to the stable line.
 
 ## Reporting a vulnerability
 

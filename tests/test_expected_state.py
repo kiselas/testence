@@ -148,6 +148,28 @@ def clock(monkeypatch):
     return install
 
 
+@pytest.mark.parametrize("stability_ms", [0, 10])
+def test_success_timing_includes_final_predicate_without_moving_sample(clock, stability_ms):
+    virtual = clock()
+    sampled = []
+
+    def matches(body):
+        sampled.append(virtual.now)
+        virtual.now += 0.003
+        return body["state"] == "saved"
+
+    observed = observe_expected_state(
+        lambda: _response({"state": "saved"}),
+        ExpectedState("saved", matches, stability_ms=stability_ms),
+        deadline_ms=20,
+        poll_ms=5,
+    )
+
+    assert observed.outcome == "passed"
+    assert observed.attempts == (3 if stability_ms else 1)
+    assert observed.elapsed_ms == pytest.approx((sampled[-1] + 0.003) * 1000)
+
+
 @pytest.mark.parametrize(("overshoot_ms", "attempts"), [(0, 5), (20, 2)])
 def test_state_must_remain_true_through_the_observation_window(clock, overshoot_ms, attempts):
     clock(overshoot_ms)

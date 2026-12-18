@@ -30,6 +30,16 @@ Before running cases in parallel against one shared target, or marking one
 
 ## Authoring rules
 
+- For a UI case follow the UI checklist in [proof gates](references/proof-gates.md).
+  Exercise the requested action through the browser and bind its visible result.
+  Keep backend reads separate. Preserve the reviewed plan and its CI gate.
+- For several cases on one screen, `testence plan batch PLAN --group GROUP --json`
+  checks addresses once. Resolve blocked rows before writing their interactions.
+  Match the reviewed methods, order and targets. For repeated controls specify
+  an explicit container such as `"within":{"role":"main"}` in the group action.
+  Verify later-screen addresses live when reached. A unique match alone cannot
+  approve a different action.
+  Always give each case its own seed, replay, assertions and cleanup.
 - Generated code is a hypothesis until it has run live.
 - Take every expected value from the PlanSpec assertion's `expected` or from data the
   test itself created through its seed. What discovery shows (`testence_snapshot`,

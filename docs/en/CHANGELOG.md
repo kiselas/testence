@@ -1,9 +1,159 @@
 # Changelog
 
-Testence is in alpha. See [PyPI](https://pypi.org/project/testence/) for published
-versions and [upgrading](upgrading.md) for migration notes.
+See [PyPI](https://pypi.org/project/testence/) for published versions and
+[upgrading](upgrading.md) for migration notes.
 
-## Unreleased
+## 0.1.0 — 2026-12-18
+
+### Stable pytest and Chromium core
+
+This is the first stable release for isolated Chromium replay with pytest,
+local evidence, reviewed UI checks and CI assurance. Allure and TestOps
+integrations remain experimental. Performance on a particular workload and
+external adoption are outside the [support commitment](../../SUPPORT.md).
+
+- `expect_outcome` now reads multiple top-level test IDs in a single
+  Playwright selector query. Changing pages could previously hide a conflict,
+  combine two successive states or allow an action on a stale result.
+  Ambiguous matches, including hidden duplicates, still fail.
+  Mixed locators, nested targets and frames retain separate strict reads.
+- Rendered text checks use Playwright's visibility filter where available.
+  Both strict matching and confirmation of visible text remain mandatory.
+
+### Changes since 0.1.0a4
+
+- Diagnostic snapshots for simple test IDs can now locate the first
+  match without enumerating every labelled element on a large page.
+  IDs containing characters outside ASCII letters, digits, hyphens and
+  underscores retain literal attribute comparison.
+
+- For untraced `expect_outcome` waits, Playwright 1.62.0 checks for
+  delayed responses more frequently between 300 and 545 ms. The same
+  deadline covers the signal and the strict scan of all outcomes.
+
+- On Playwright 1.62.0, a plain top-level `data-testid` diagnostic
+  snapshot can read the first match in one browser evaluation. Scoped
+  targets, frames, custom attributes and traced runs retain the locator
+  path. Actions and assertions continue to use Playwright locators.
+
+- Playwright now uses the same fixed JavaScript function for element
+  fingerprints and repair suggestions without a second call to `eval`.
+  Malformed results cannot replace a stored fingerprint. A malformed
+  candidate invalidates the suggestion list for that scan.
+
+- On Playwright 1.62.0, the first lookup in an untraced `expect_text`
+  with a budget of at least 500 ms avoids returning an unused element
+  handle. The separate rendered-text check remains in place. Other
+  versions use the public lookup.
+
+- `ex.expect_outcome` uses short Playwright waits for a visible match
+  or a duplicate and strictly checks all declared outcomes before
+  accepting one. Traced runs keep frequent full checks to catch brief
+  conflicts. Hidden duplicates and conflicting names still fail.
+
+- `ex.expect_outcome` rejects a result returned after the deadline
+  when the browser was busy during the check. It stops polling once
+  the observation window closes.
+
+- When a visible container already holds the required text in a hidden
+  child, `expect_text` now checks rendering more frequently within the
+  original timeout. Traced waits still use a single native confirmation.
+
+- `testence timing` ranks tests by time spent probing for a client
+  router before document loads. JSON reports `router_probes` by outcome
+  for tests and workers. Older probe totals remain unclassified.
+
+- Playwright substring checks can confirm a match inside one rendered
+  text node without measuring the layout of every other fragment. Exact
+  checks and matches spanning multiple nodes still inspect the full text.
+
+- `testence timing --aggregate` reports the first and later attempts
+  separately on each worker, with setup, call and teardown distributions.
+
+- Playwright `expect_text` rejects a hidden message inside a visible
+  container. Rerun affected tests to check the rendered text.
+
+- Playwright checks for an exact count or URL can detect changes earlier.
+  A count inside a frame now rejects an ambiguous frame selector.
+- `testence timing` withholds the wall time percentage when recorded
+  step targets or engine check, click or fill counts differ for a variant,
+  or a step start or end has no matching event.
+
+- `testence timing` reports folded API calls and the time spent observing
+  state, including waits between reads. Comparisons with different polling
+  counts withhold the wall time percentage.
+
+- Playwright checks for a value, attribute or checkbox state use shorter
+  intervals between initial reads under the original timeout.
+
+- `plan batch` flags actions that conflict with the reviewed UI plan.
+  Use an explicit `within` container for repeated controls on the same screen.
+
+- `testence timing BEFORE AFTER` checks the recorded workload before showing
+  a wall time percentage. It also compares attempt and page creation latency.
+
+- Form login tolerates a slow initial read during its final check for a
+  missing password field. A visible field keeps the original 300 ms limit.
+
+- Playwright assertions for hidden elements, values, counts, checkboxes,
+  attributes and URLs reject matches received after the timeout.
+  `expect_hidden` checks for disappearance more often early in the wait.
+
+- `testence timing RUN --aggregate` reports browser close times and
+  deadline overruns per worker to help investigate a slow final attempt.
+
+- Reviewed UI rules can require a [visible change](ui-quality.md#require-a-visible-change)
+  through `transition_from`. CI identifies the extra UI step in the interval.
+
+- Playwright checks enabled and disabled states more often early in the
+  wait. Bound checks also reject a control that disappears as its state
+  changes. An answer arriving past the state deadline cannot pass.
+
+- Long tests now write the assertion list at attempt boundaries. Consumers
+  reading individual steps should join to `test.start` by `proof_id`.
+- A [reviewed save rule](ui-quality.md#prove-a-save) can require both a
+  browser write and the original fresh response for the same entity.
+
+- On Windows a transient directory cleanup error after a process exits
+  can mask a launch failure. Testence now gives the empty gate directory
+  a short time to disappear. The command still runs at most once.
+
+- With negative runs, [CI summaries](ci.md#negative-proof-by-variant) show how many variants catch the defect. `--require-variant-proof` makes gaps fail `ci evaluate`.
+
+- The optional [balanced schedule](configuration.md#balancing-the-initial-queue)
+  limits large initial batches of slow tests. The controller streams earlier
+  run ledgers for duration estimates.
+
+- Reviewed [UI rules](ui-quality.md) accept `actions_after` for repeated
+  user actions. The CI gate indexes completed actions once per attempt.
+
+- Playwright [text and visibility checks](reference.md#synchronization) sample short UI
+  updates more frequently within one timeout. Trace recording and checks
+  with timeouts under 500 ms keep a single native wait.
+
+- Long runs reuse prepared redaction patterns within a writer, updating them
+  when the session adds a credential. [Timing](reference.md#latency-profile)
+  uses controller wall time under xdist and supports `--aggregate` for a
+  numeric report without test or environment identifiers.
+
+- [UI quality](ui-quality.md) adds shared discovery via `plan batch` and
+  reviewed coverage via `ci evaluate --ui-plan`. Bound UI assertions now need
+  evidence of the matching browser check. Replay older UI runs for fresh proof.
+
+- The [latency profile](reference.md#latency-profile) separates worker and
+  test setup, including page creation, emulation, observers, trace recording,
+  authentication and the first navigation. Browser isolation is unchanged.
+
+- [Stability across runs](reporting.md#stability-across-runs) in `testence metrics`
+  compares first attempts under matching conditions and reports retries,
+  control runs and missing evidence separately. `--series-manifest` labels
+  saved experiments. New runs record the page reuse mode.
+
+- [Parallel debug](authoring-loop.md#declare-isolated-parallel-replay) in CLI
+  and MCP now refuses grouped tests without `--dist loadgroup`, checks each
+  worker's collection and reports actual assignments. Recorded pytest runs
+  warn when xdist ignores groups. Custom oracles using `request.node.nodeid`
+  keep their assertion bindings under `loadgroup`.
 
 ## 0.1.0a4 — 2026-12-13
 

@@ -21,9 +21,11 @@ _RUN_STATUS_PRIORITY = {
 
 
 def _case_key(event: dict[str, Any]) -> str:
-    identity = tuple(
-        str(event.get(field) or "")
-        for field in ("project_id", "case_id", "variant_id", "attempt_id")
+    identity = (
+        str(event.get("project_id") or ""),
+        str(event.get("case_id") or ""),
+        str(event.get("variant_id") or ""),
+        str(event.get("attempt_id") or ""),
     )
     if all(identity):
         return "|".join(identity)
@@ -118,18 +120,19 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 event.update(alias_identity[raw_test])
             if raw_test in alias_locator:
                 event.setdefault("nodeid", alias_locator[raw_test])
-            key = (
-                _case_key(event)
-                if event.get("case_id") and event.get("attempt_id")
-                else str(event.get("nodeid") or aliases.get(raw_test) or raw_test)
-            )
-            if kind in {"test.phase", "test.end"} and key:
-                event.setdefault("nodeid", key)
-                locator = str(event.get("nodeid") or raw_test)
-                event.setdefault("display_name", selected.get(locator, _display_name(locator)))
-            if kind == "test.end":
-                event["status"] = normalize_execution_status(event.get("status"))
-                terminal[key] = event
+            if kind in {"test.phase", "test.end"}:
+                key = (
+                    _case_key(event)
+                    if event.get("case_id") and event.get("attempt_id")
+                    else str(event.get("nodeid") or aliases.get(raw_test) or raw_test)
+                )
+                if key:
+                    event.setdefault("nodeid", key)
+                    locator = str(event.get("nodeid") or raw_test)
+                    event.setdefault("display_name", selected.get(locator, _display_name(locator)))
+                if kind == "test.end":
+                    event["status"] = normalize_execution_status(event.get("status"))
+                    terminal[key] = event
         normalized.append(event)
 
     template = next((event for event in normalized if event.get("kind") == "run.start"), events[0])
@@ -225,6 +228,14 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             ),
         )
         final = dict(final_event)
+        # A worker can finish first or supply the worst status. Only the
+        # controller measures the entire xdist session, including its tail.
+        if any(end.get("worker") not in (None, "", "controller") for end in run_ends):
+            controllers = [end for end in run_ends if end.get("worker") == "controller"]
+            if len(controllers) == 1 and "duration_ms" in controllers[0]:
+                final["duration_ms"] = controllers[0]["duration_ms"]
+            else:
+                final.pop("duration_ms", None)
     else:
         final = {
             "v": version,

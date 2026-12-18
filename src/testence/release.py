@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -138,6 +139,93 @@ def _check_set(
     return {item["id"]: item["status"] for item in items}, checked_receipts
 
 
+# Stable replay has its own scope. Do not inherit future alpha exemptions.
+CORE_DEFERRED = {"R13", "R14", "R17", "R23", "G4", "G7"}
+CORE_JOBS = {
+    "Quality and package",
+    "Documented CI template",
+    "Installed wheel / browser / release artifacts",
+    "Installed wheel / Windows browser",
+    "Installed wheel / macOS browser",
+}
+for _platform in ("ubuntu-latest", "windows-latest", "macos-latest"):
+    CORE_JOBS.update(
+        {
+            f"{_platform} / Python 3.10",
+            f"{_platform} / Python 3.12",
+            f"Minimum dependencies / {_platform} / Python 3.10",
+            f"Visual client simulation / {_platform}",
+        }
+    )
+
+
+def _core_receipt(
+    root: Path, ref: dict[str, Any], document: dict[str, Any], check: str
+) -> dict[str, Any]:
+    checked = _checked_file(root, ref, label=check)
+    try:
+        receipt = validate_acceptance_receipt(
+            checked["path"],
+            expected_check=check,
+            expected_profile="rc" if check == "CORE-01" else "external",
+            expected_candidate_sha=document["candidate"]["rc_sha"],
+        )
+    except AcceptanceReceiptError as exc:
+        raise ReleaseManifestError(f"invalid {check} evidence: {exc}") from exc
+    subjects = [item for item in document["artifacts"] if item["path"].startswith("dist/")]
+    if (
+        receipt["status"] != "passed"
+        or not any(item["path"].endswith(".whl") for item in subjects)
+        or not any(item["path"].endswith(".tar.gz") for item in subjects)
+        or receipt["subjects"] != subjects
+    ):
+        raise ReleaseManifestError(f"{check} requires passing evidence for the exact distributions")
+    return receipt
+
+
+def _check_core(
+    document: dict[str, Any], required: set[str], root: Path, verify_files: bool
+) -> None:
+    candidate = document["candidate"]
+    version = document["target_version"]
+    if (
+        not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+        or candidate.get("version") != version
+        or candidate["tag"] != f"v{version}"
+        or not document["limitations"]
+    ):
+        raise ReleaseManifestError("stable-core requires a matching final version, tag and scope")
+    ref = document.get("core_ci")
+    if (
+        not ref
+        or ref["profile"] != "rc"
+        or not candidate["rc_sha"]
+        or ref["candidate_sha"] != candidate["rc_sha"]
+        or any(
+            ref not in item["receipts"]
+            for item in document["requirements"] + document["gates"]
+            if item["id"] in required and item["status"] == "passed"
+        )
+    ):
+        raise ReleaseManifestError("stable-core checks require the candidate's hosted CI receipt")
+    if verify_files:
+        receipt = _core_receipt(root, ref, document, "CORE-01")
+        result = receipt["observed"]
+        jobs = result.get("job_results")
+        if (
+            receipt["evidence_kind"] != "hosted_ci"
+            or receipt["command"]["exit_code"] != 0
+            or not required.issubset(receipt["check_ids"])
+            or result.get("conclusion") != "success"
+            or result.get("reproducible_build") is not True
+            or result.get("installed_wheel_smoke") is not True
+            or not isinstance(jobs, dict)
+            or not CORE_JOBS.issubset(jobs)
+            or any(value != "success" for value in jobs.values())
+        ):
+            raise ReleaseManifestError("stable-core requires the complete green hosted matrix")
+
+
 def _validate_legacy(document: dict[str, Any], root: Path, *, verify_files: bool) -> dict[str, Any]:
     gates = document["gates"]
     ids = [item["id"] for item in gates]
@@ -258,6 +346,18 @@ def validate_release_manifest(
     required_requirements = (
         ALPHA_REQUIRED_REQUIREMENTS if release_profile == "alpha" else set(requirement_statuses)
     )
+    if release_profile == "stable-core":
+        required_gates -= CORE_DEFERRED
+        required_requirements -= CORE_DEFERRED
+        _check_core(document, required_gates | required_requirements, root, verify_files)
+    elif "core_ci" in document:
+        raise ReleaseManifestError("core_ci belongs only to stable-core")
+    if (
+        release_profile == "alpha"
+        and candidate["tag"]
+        and not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+a[0-9]+", candidate["tag"])
+    ):
+        raise ReleaseManifestError("alpha cannot authorize a stable tag")
     ready = bool(
         rc_sha
         and candidate["tag"]
@@ -288,6 +388,17 @@ def validate_release_manifest(
                 raise ReleaseManifestError(
                     "go owner receipt must be external and bound to the RC SHA"
                 )
+            if release_profile == "stable-core" and verify_files:
+                approval = _core_receipt(root, decision["receipt"], document, "OWNER-01")
+                review = approval["review"]
+                if (
+                    approval["evidence_kind"] != "external_review"
+                    or review["decision"] != "accepted"
+                    or review["reviewer"] != decision["owner"]
+                    or review["scope_digest"] != approval["source"]["materialized_digest"]
+                    or approval["expected"].get("scope") != "stable-core"
+                ):
+                    raise ReleaseManifestError("stable-core requires explicit owner acceptance")
 
     status = "go" if decision is not None and decision["status"] == "go" else "no-go"
     return {

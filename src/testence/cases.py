@@ -162,9 +162,8 @@ def load_cases(config: CasesConfig, root: Path) -> tuple[list[ManualCase], list[
 def tests_from_run(run_dir: Path) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """The tests of a run with their case ids and outcome, and the target's build."""
     from testence.export._model import LoadedRun
-    from testence.metrics import load_run
 
-    run = LoadedRun.from_events(load_run(run_dir), run_dir)
+    run = LoadedRun.from_directory(run_dir)
     tests = [
         {"nodeid": test.nodeid, "status": test.status, "cases": list(test.tms.get(SYSTEM, ()))}
         for test in run.tests

@@ -17,19 +17,18 @@ from testence.controls import (
     blunt_warning,
     collateral_report,
     evaluate_negative_proof,
-    proof_attempts,
+    iter_proof_attempts,
     run_control,
 )
 from testence.export import LoadedRun
-from testence.metrics import load_run
+from testence.variant_proof import VariantInventory, binding_label, load_inventory
 
 #: Longest list the summary prints before saying how many more there are.
 LIST_LIMIT = 10
 
 
 def _load(run_dir: Path | str) -> LoadedRun:
-    root = Path(run_dir)
-    return LoadedRun.from_events(load_run(root), root)
+    return LoadedRun.from_directory(run_dir)
 
 
 def _listed(items: list[str]) -> list[str]:
@@ -43,18 +42,32 @@ def _cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
 
 
-def render_summary(run_dir: Path | str, negative_runs: Iterable[Path | str] = ()) -> str:
+def render_summary(
+    run_dir: Path | str,
+    negative_runs: Iterable[Path | str] = (),
+    *,
+    variant_inventory: Path | str | None = None,
+) -> str:
     """Markdown for one run directory, optionally checked against negative runs."""
-    return summarize(_load(run_dir), [_load(path) for path in negative_runs])
+    green = _load(run_dir)
+    inventory = (
+        load_inventory(variant_inventory, green.project_id)
+        if variant_inventory is not None
+        else None
+    )
+    return summarize(green, [_load(path) for path in negative_runs], inventory=inventory)
 
 
-def summarize(run: LoadedRun, negatives: list[LoadedRun]) -> str:
+def summarize(
+    run: LoadedRun, negatives: list[LoadedRun], *, inventory: VariantInventory | None = None
+) -> str:
     """Markdown for one loaded run, optionally checked against negative runs."""
     control = run_control(run)
-    attempts = proof_attempts(run)
+    if inventory and (control or not negatives):
+        raise ValueError("--variant-inventory requires an ordinary run and --negative-run")
 
     tests_by_claim: dict[str, list[str]] = {}
-    for attempt in attempts.values():
+    for attempt in iter_proof_attempts(run):
         for claim in attempt.required_claims:
             tests_by_claim.setdefault(claim, []).append(attempt.assurance)
     claims = sorted(tests_by_claim)
@@ -88,10 +101,14 @@ def summarize(run: LoadedRun, negatives: list[LoadedRun]) -> str:
             f"| Required claims backed by verified assertions | "
             f"{len(verified_claims)} of {len(claims)} |"
         )
-        proof = evaluate_negative_proof(run, negatives) if negatives else None
+        proof = evaluate_negative_proof(run, negatives, inventory=inventory) if negatives else None
         if proof is not None:
             lines.append(
                 f"| Claims with negative proof | {proof['counts']['proven']} of {len(claims)} |"
+            )
+            variants = proof["variants"]
+            lines.append(
+                f"| Variant-claim bindings with negative proof | {variants['counts']['proven']} of {len(variants['bindings'])} |"
             )
         lines.append(f"| Tests whose proof is not verified | {len(not_verified)} |")
         lines.append(f"| Flaky tests (passed only after a rerun) | {len(flaky)} |")
@@ -120,6 +137,20 @@ def summarize(run: LoadedRun, negatives: list[LoadedRun]) -> str:
             ]
             if missing:
                 lines += ["**Without negative proof:**", *_listed(missing), ""]
+            gaps = [
+                binding_label(row)
+                for row in proof["variants"]["bindings"]
+                if row["outcome"] != "proven"
+            ]
+            if gaps:
+                lines += ["**Variant gaps:**", *_listed(gaps), ""]
+            excluded = [
+                f"{binding_label(row)}: {', '.join(row['not_applicable'])}"
+                for row in proof["variants"]["bindings"]
+                if row["not_applicable"]
+            ]
+            if excluded:
+                lines += ["**Controls outside the reviewed scope:**", *_listed(excluded), ""]
             for item in proof["controls"]:
                 if warning := blunt_warning(str(item["control"]), item):
                     lines += [f"**Warning:** {warning}.", ""]

@@ -15,11 +15,14 @@ import urllib.parse
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from testence.api import Response
 from testence.engine import NetRecord
 from testence.evidence import EvidenceWriter
+
+if TYPE_CHECKING:
+    from testence.persistence import ReadGuard
 
 _NEXT_UI_COMMIT = """() => new Promise(resolve => {
     requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
@@ -361,6 +364,7 @@ def observe_expected_state(
     *,
     deadline_ms: int = 3_000,
     poll_ms: int = 100,
+    _guard: ReadGuard | None = None,
 ) -> OracleObservation:
     """Repeat safe reads until state matches for the required observation window.
 
@@ -370,8 +374,9 @@ def observe_expected_state(
     """
     from testence.api import polling
 
-    with polling():
-        return _observe_expected_state(read, expected, deadline_ms=deadline_ms, poll_ms=poll_ms)
+    with polling(_guard):
+        guarded = (lambda: _guard.observe(read)) if _guard is not None else read
+        return _observe_expected_state(guarded, expected, deadline_ms=deadline_ms, poll_ms=poll_ms)
 
 
 def _observe_expected_state(
@@ -442,7 +447,7 @@ def _observe_expected_state(
                             "matched expected state",
                             actual,
                             attempts,
-                            (now - started) * 1_000,
+                            (time.monotonic() - started) * 1_000,
                         )
                 else:
                     stable_since = None
@@ -495,6 +500,8 @@ def _emit_assertion(
     diffs: list[dict[str, Any]],
     source: str,
     outcome: str | None = None,
+    step: str | None = None,
+    persistence: dict[str, Any] | None = None,
 ) -> None:
     writer.emit(
         "assertion",
@@ -507,6 +514,8 @@ def _emit_assertion(
         actual=actual,
         diff=diffs or None,
         source=source,
+        **({"step": step} if step else {}),
+        **({"persistence": persistence} if persistence is not None else {}),
     )
 
 
@@ -521,6 +530,7 @@ def _emit_observation(
     claim_id: str | None,
     source: str,
     operation: dict[str, Any] | None = None,
+    guard: ReadGuard | None = None,
 ) -> None:
     detail = {
         "outcome": observation.outcome,
@@ -537,6 +547,7 @@ def _emit_observation(
         actual=observation.actual,
         observation=detail,
         operation=operation,
+        **({"persistence": guard.evidence()} if guard else {}),
     )
     if _assertion_identity(assertion_id, claim_id):
         diffs = (
@@ -561,6 +572,7 @@ def _emit_observation(
             diffs=diffs,
             source=source,
             outcome=observation.outcome,
+            persistence=guard.evidence() if guard else None,
         )
 
 
@@ -588,6 +600,7 @@ def verify_expected_state(
     assertion_id: str | None = None,
     claim_id: str | None = None,
     source: str | None = None,
+    _guard: ReadGuard | None = None,
 ) -> OracleObservation:
     """Prove an expected predicate with fresh reads and optional stability window."""
     assertion_source = source or _source_location()
@@ -596,6 +609,7 @@ def verify_expected_state(
         expected,
         deadline_ms=deadline_ms,
         poll_ms=poll_ms,
+        _guard=_guard,
     )
     _emit_observation(
         writer,
@@ -606,6 +620,7 @@ def verify_expected_state(
         assertion_id=assertion_id,
         claim_id=claim_id,
         source=assertion_source,
+        guard=_guard,
     )
     _raise_observation(name, observation)
     return observation
@@ -664,6 +679,12 @@ def save_and_verify_state(
         "matching_requests": len(records),
         "status": response.status if response is not None else None,
     }
+    tracker = getattr(actions, "_persistence", None)
+    guard = (
+        tracker.begin(assertion_id, actions.engine, actions.writer, actions.test_id)
+        if tracker
+        else None
+    )
     if len(records) > 1:
         observation = OracleObservation(
             "failed", "mutation was sent more than once", operation, 0, 0.0
@@ -724,6 +745,7 @@ def save_and_verify_state(
             state,
             deadline_ms=deadline_ms,
             poll_ms=poll_ms,
+            _guard=guard,
         )
     _emit_observation(
         actions.writer,
@@ -735,6 +757,7 @@ def save_and_verify_state(
         claim_id=claim_id,
         source=assertion_source,
         operation=operation,
+        guard=guard,
     )
     _raise_observation(name, observation)
     return observation

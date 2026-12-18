@@ -46,6 +46,8 @@ Statuses: `accepted` · `proposed (experiment pending)` · `superseded by ADR-XX
 | [0036](0036-browserless-api-tests.md) | An API-only test runs without a browser | implemented (engineering) |
 | [0037](0037-ledger-durability-per-test.md) | Ledger durability per test, flush per event | implemented (engineering) |
 | [0038](0038-page-reuse-within-a-module.md) | Opt-in page reuse within a module | implemented (engineering, opt-in) |
+| [0039](0039-ui-proof.md) | Bound UI evidence and a reviewed scenario inventory | engineering candidate |
+| [0040](0040-reviewed-persistence.md) | Connect a browser write to a fresh read | engineering candidate |
 
 Format: Context → Options compared → Decision → Consequences → Tripwire.
 Metric names are defined alongside their implementation and benchmark documentation.

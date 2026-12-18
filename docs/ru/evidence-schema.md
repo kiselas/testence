@@ -81,6 +81,7 @@ pytest-xdist добавляет при `--dist loadgroup`, остаётся sour
 | `net` | одно на тест с браузером, в конце фазы call: `mutations` [{`method`, `origin`, `path` (идентификаторы как `{id}`), `status`, `failure`?, `request_keys`, `response_keys`, `id_path`?, `reads_after`}], `reads` [{`method`, `path`, `n`, `status`}], `bodies` (был ли включён захват тел). Только имена и формы; читает `testence oracle suggest` |
 | `console` | зарезервировано по той же причине |
 | `oracle` | `name`, `ok`, `diff`? либо typed `expected`/`actual`, `observation` и связанная `operation` |
+| `persistence.write` | `step`, `assertion_ref`, `method`, `status`, `rule_digest` для записи из браузера. Связанное событие `api.request` получает `write_id`. В oracle и assertion объект `persistence` содержит тот же ID, итоговый `read_id`, хеш замаскированных полей `read_digest` и `calls` либо ошибку `error` |
 | `assertion` | `assertion_id`, `claim_id`, `oracle_kind`, `outcome`, typed/redacted `expected`, `actual` и `source` |
 | `pack` | `dir` (relative), `sections_est_tokens` {aria, network, console, oracle}, `error` |
 | `network.mocked` | `pattern`, `outcome` (статус или `abort`), `content_type`, `size` — `ex.route` отвечает на подходящие запросы из теста; их `NetRecord` помечены `mocked` |
@@ -111,7 +112,10 @@ assertion; polling не меняет и не повторяет mutation.
 
 Когда pytest-тест связан с PlanSpec через marker `testence`, writer аддитивно добавляет
 `plan` (`schema`, `id`, repository-relative `path`, SHA-256 digest), `claims` и
-inventory assertions. `test.start` также связывает полные digests исходника теста и
+контрольные суммы. Список `assertions` берите из `test.start` или `test.end`
+того же `proof_id`. В старых журналах этот список может повторяться внутри
+попытки. Каждая выполненная проверка сохраняет собственное событие `assertion`.
+`test.start` также связывает полные digests исходника теста и
 assurance policy. Старые readers могут их
 игнорировать. Identity migration относится к `testence/2` и не меняет `/1` задним числом.
 
@@ -184,7 +188,7 @@ Authorization, cookies, passwords, tokens, API/private keys, значения Be
 `<redacted>`. Строка ledger ограничена 16 384 символами. Manifest содержит только
 имена файлов относительно pack и намеренно не включает собственный hash. Screenshot
 остаётся визуальным capture и может содержать данные приложения, поэтому ограничение
-alpha-кандидата на production data действует до visual masking и полного security review T12.
+на production data действует до visual masking и полного security review T12.
 
 ## Метаданные engine operation
 

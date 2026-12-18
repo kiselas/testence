@@ -1,5 +1,8 @@
 # Short authoring iterations
 
+See [UI quality](ui-quality.md) for shared discovery with `plan batch`,
+case isolation and CI enforcement with `--ui-plan`.
+
 Start in the repository containing the application's `testence.json` and tests.
 This framework repository contains synthetic examples and benchmark corpora. It does
 not bundle private application pilots. Older consumer projects may still carry the
@@ -175,6 +178,28 @@ A consumer profile can declare `extra.parallel` with `enabled: true`, `accounts:
 ```bash
 testence debug tests/test_import.py --project . --workers 4 --allow-multiple --json
 ```
+
+If any selected case has an `xdist_group` marker, set `--dist loadgroup` in
+the project's pytest `addopts`. Merge it with the existing options. For example,
+in `pytest.ini`:
+
+```ini
+[pytest]
+addopts = --dist loadgroup
+```
+
+`testence debug` and MCP `testence_debug` check the effective distribution
+mode, including overrides in `PYTEST_ADDOPTS`. With multiple workers, an
+ignored group stops debug before test bodies run (exit 2). Request multiple
+workers explicitly. If project options already enable xdist, use `-n0` in
+`PYTEST_ADDOPTS` for serial debug. Ordinary pytest warns about ignored groups
+when Testence records the run. It does not enforce the debug policy.
+
+Debug checks each worker's selection against preflight before scheduling.
+JSON shows `dist`, `distributed` and `xdist_groups`. For grouped tests,
+`group_assignments` lists the unsuffixed pytest ID, the group names and the
+workers observed in the ledger. An empty worker list means no matching start
+was recorded. Multiple group markers form one composite key in xdist.
 
 The phase report separates pytest setup/call/teardown, nested browser/auth/recording/close phases, and engine wait operations. Startup subphases are also nested; never add these totals. Summed worker time is not parallel wall time. 36 navigations at 2.4 seconds are 86.4 seconds, or 25.1% of a 344-second serial run. No universal four-worker speedup is promised.
 

@@ -29,16 +29,25 @@ counted in the page in one round trip; the wait is an `expect_settled` entry of 
 wait ledger. An element that never stops, or stays outside the viewport, fails as an
 assertion naming its last box.
 
-`ex.open(route, intent=None)` (`browser.navigation`) opens a route the fastest correct
-way: when the page already shows the application on `base_url`'s origin (its root has
-rendered something), the route is pushed to the app's own router, as a click on an
-in-app link would; otherwise (the first navigation, another origin, a route outside
-`base_url`, an application not mounted) it is a document load. The client-side path
-needs a router that listens to `popstate` (React Router, Vue Router and most others
-do): if the document does not change within 500 ms of the pushed route, `ex.open`
-loads the route instead. It returns `navigate` or
-`goto`, and the step's `step.end` records it as `navigation`. Client-side navigation
-keeps mounted component state: a case about a first load uses `ex.goto`.
+Use `ex.goto(url)` for a known server-rendered destination that needs a fresh
+document. It skips the router probe. Use `ex.open(route, intent=None)`
+(`browser.navigation`) when client-side routing is appropriate and a document
+load is also acceptable. If the scenario tests a link or button, click that
+control and verify the resulting screen.
+
+On a rendered page under `base_url`, `open` tries an in-app route under the
+same base by pushing history and dispatching `popstate`. Any observed DOM
+mutation within 500 ms can signal `navigate`, which keeps mounted state.
+Otherwise the engine loads the document (`goto`). The first visit, a page
+without rendered content, or a route outside the base goes straight to
+`goto`. The return value also appears in `step.end.navigation`.
+
+A background clock can change the DOM while the old screen remains visible.
+Always assert a visible value specific to the destination, such as the
+invoice number from the test seed. The URL and `navigate` alone cannot
+verify that invoice. When investigating delays, look for `open(navigate)`
+in `engine.wait_ledger()` followed by `goto` for the same step. A standalone
+`goto` can also be a direct load without a probe.
 
 After a document load the engine probes whether the application has painted
 anything (`wait_until_rendered`). Under the DSL the probe waits for the next step: a
