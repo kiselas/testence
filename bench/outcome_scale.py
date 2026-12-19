@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import html
 import json
 import math
 import os
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 from collections import Counter, defaultdict
@@ -442,6 +444,7 @@ def measure(args, url):
     row = dict(
         id=run_id,
         mode=args.mode,
+        scope=args.scope,
         cases=args.cases,
         steps=args.steps,
         at=args.at,
@@ -461,9 +464,45 @@ def measure(args, url):
     )
 
 
+def scope_invoice(form: str, test: str, scope: str) -> tuple[str, str]:
+    """Vary the outcome locators without changing any action or bound assertion."""
+    if scope == "page":
+        return form, test
+    if scope == "mixed":
+        marker = 'data-testid="failed" hidden'
+        locator = 'Target("testid","failed")'
+        if form.count(marker) != 1 or test.count(locator) != 1:
+            raise ValueError("the failure outcome changed")
+        return (
+            form.replace(marker, 'data-testid="failed" role="alert" aria-label="Failed" hidden'),
+            test.replace(locator, 'Target("role","alert",name="Failed")'),
+        )
+    if scope != "frame":
+        raise ValueError(f"unknown outcome scope: {scope}")
+    # Keep navigation and cleanup in the outer document. Include a decoy
+    # outside the frame so accidental top-level reads cannot pass unnoticed.
+    before, start, body = test.partition('        ex.goto(f"/form/{number}")\n')
+    body, end, cleanup = body.partition("    finally:\n")
+    if not start or not end:
+        raise ValueError("the invoice test boundaries changed")
+    # Timeline clocks must come from the document that owns the form.
+    body = body.replace("page=ex.engine._require_page()", "page=ex.engine._require_js_scope()")
+    return (
+        '<!doctype html><iframe width="900" height="500" data-testid="checkout" '
+        f'srcdoc="{html.escape(form, quote=True)}"></iframe><p data-testid="failed">Outside</p>',
+        before
+        + start
+        + '        with ex.engine.frame(Target("testid","checkout")):\n'
+        + textwrap.indent(body, "    ")
+        + end
+        + cleanup,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--steps", type=int, default=20)
+    parser.add_argument("--scope", choices=("page", "mixed", "frame"), default="page")
     parser.add_argument("--cases", type=int, default=12)
     parser.add_argument("--mode", choices=("healthy", "tax", "lost", "conflict"), default="healthy")
     parser.add_argument("--source", type=Path, default=ROOT / "src")
@@ -506,9 +545,9 @@ def main():
             server.posts = args.posts
             server.controls = controls
             server.barrier = threading.Barrier(3)
-        server.form = form.replace("FAULT_AT", str(args.at)).replace(
-            "FAULT_MODE", json.dumps(args.mode)
-        )
+        # Substitute the JSON string before escaping the iframe attribute.
+        form = form.replace("FAULT_AT", str(args.at)).replace("FAULT_MODE", json.dumps(args.mode))
+        server.form, args.test = scope_invoice(form, args.test, args.scope)
         server.revisions = Counter()
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

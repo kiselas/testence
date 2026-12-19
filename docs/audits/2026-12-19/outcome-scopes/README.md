@@ -125,3 +125,63 @@ foreach($mode in "conflict","tax","lost"){
 if ($LASTEXITCODE) {Get-Content "$d/controls.log" -Tail 8;throw "controls"}
 "passed controls"
 ```
+
+## Four-worker invoice follow-up (S8-74)
+
+[Paired receipts](invoice.json). We ran 24 fresh pytest processes on the
+same host, one at a time. Each process had four workers, eight isolated
+variants and 24 revisions per variant. All **4,608** writes and **23,040**
+bound checks passed, including a fresh persistence read on every revision.
+The compared engines were `4648f3b` and `0b48e70`. No version was published.
+
+| Scope | Strict read p50, ms | Paired p50 saving | Paired p95 saving | Paired total saving | Faster pairs by total |
+|---|---:|---:|---:|---:|---:|
+| Test IDs | 2.92 → 2.89 | −2.00% | 5.88% | 1.39% | 2/4 |
+| Role and test IDs | 5.94 → 3.43 | 42.30% | 45.45% | 1.82% | 3/4 |
+| iframe | 10.60 → 4.88 | 53.73% | 54.20% | 3.10% | 4/4 |
+
+Strict reads measure the confirmation after the signal. Total time includes
+the pytest process and CI assurance. Within each scope the order was
+ABBA BAAB, with A the base. For each adjacent pair the saving is
+`100 × (1 − candidate / base)`. Percentages are medians of those savings,
+so they can differ in sign from the change between the two column medians.
+Both new scopes improved strict p50 in every pair. The existing top-level
+path is inconclusive. The last control process took 21.41 s including CI,
+compared with 13.47 s for its paired base. Its busiest worker spent 7.92 s
+creating pages, including setup, compared with 0.96 s on the base.
+We retained this outlier. The underlying cause is unknown.
+
+The initial benchmark wrapper looked for the form on the wrong object.
+A second attempt truncated the iframe document at the injected JSON string.
+All eight cases timed out at s4, so there was no valid timing comparison.
+After correcting the fixture we checked the decoded document. The committed
+benchmark substitutes fault values before HTML escaping. Its generated
+tests match all 24 measured inputs. For both new scopes the final CLI also
+blocked all four variants of each seeded conflict, tax error and lost write,
+and verified four healthy variants under injected latency. A conflict at
+s11 was inconclusive, a wrong tax at s15 or a lost write at a.stored.2
+violated a bound assertion. No failed user action was retried.
+
+To reproduce, use the same environment and base checkout as above.
+
+```powershell
+foreach ($scope in "page","frame","mixed") {
+    $i=0
+    foreach ($arm in "base","new","new","base","new","base","base","new") {
+        $i++
+        $source=if ($arm -eq "base") {"$base/src"} else {"src"}
+        .venv/Scripts/python bench/outcome_scale.py --out "$d/$scope-$i-$arm" --source $source --scope $scope --cases 8 --steps 24 --fast-feedback --timeline observe
+        if ($LASTEXITCODE) {throw "$scope $i $arm"}
+    }
+}
+foreach($scope in "frame","mixed"){
+    foreach($mode in "conflict","tax","lost"){
+        $out="$d/s874-$scope-$mode"
+        .venv/Scripts/python bench/outcome_scale.py --out $out --source src --scope $scope --cases 4 --steps 4 --mode $mode --fast-feedback
+        if ($LASTEXITCODE) {throw $out}
+    }
+    $out="$d/s874-$scope-controls"
+    .venv/Scripts/python bench/outcome_scale.py --out $out --source src --scope $scope --cases 4 --steps 5 --timeline controls
+    if ($LASTEXITCODE) {throw $out}
+}
+```
