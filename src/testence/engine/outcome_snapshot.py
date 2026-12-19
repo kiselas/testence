@@ -5,10 +5,11 @@ from __future__ import annotations
 import math
 import time
 
-from playwright.sync_api import Locator, Page
+from playwright.sync_api import FrameLocator, Locator, Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from testence.engine.playwright_wait import visible_only
+from testence.engine.protocol import Target
 
 # Every or_ arm runs synchronously in the same isolated selector world.
 # Only Playwright decides visibility, including open shadow roots. Each
@@ -36,17 +37,31 @@ SELECTOR = """(() => {
 })()"""
 
 
+def supports(target: Target) -> bool:
+    """Only combine semantic selectors with no explicit positional selection."""
+    # Raw selectors can carry their own frame transitions or selector engines.
+    # The same restriction applies to every outer selector in a within chain.
+    while True:
+        if target.kind == "css" or target.nth is not None:
+            return False
+        if target.within is None:
+            return True
+        target = target.within
+
+
 def snapshot(
-    page: Page, locators: list[Locator], timeout_ms: int, deadline: float | None
+    scope: Page | FrameLocator, locators: list[Locator], timeout_ms: int, deadline: float | None
 ) -> tuple[list[int], int | None]:
     """Return visible positions and the first ambiguous position in declaration order."""
-    scan = page.locator("testence_scan=start")
+    # Keep both markers on the same live FrameLocator as each arm. Playwright
+    # resolves their common frame path strictly, including after replacement.
+    scan = scope.locator("testence_scan=start")
     for i, locator in enumerate(locators):
         # A second match is ambiguous even if both are hidden. Never
         # deduplicate by node identity: two labels can name the same node.
         scan = scan.or_(locator.nth(1).locator(f"testence_scan=d{i}"))
         scan = scan.or_(visible_only(locator).first.locator(f"testence_scan=v{i}"))
-    scan = scan.or_(page.locator("testence_scan=end"))
+    scan = scan.or_(scope.locator("testence_scan=end"))
     if deadline is not None:
         timeout_ms = math.ceil((deadline - time.monotonic()) * 1000)
         if timeout_ms <= 0:

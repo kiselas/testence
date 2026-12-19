@@ -1947,15 +1947,13 @@ class PlaywrightCdpEngine(Engine):
         if (
             self._pw is not None
             and self._page is not None
-            and self._scope is self._page
+            and self._scope is not None
             and len(outcomes) > 1
-            and all(
-                t.kind == "testid" and t.within is None and t.nth is None for t in outcomes.values()
-            )
+            and all(outcome_snapshot.supports(t) for t in outcomes.values())
         ):
             names = list(outcomes)
             visible, duplicate = outcome_snapshot.snapshot(
-                self._require_page(),
+                self._scope,
                 [self._locate(t) for t in outcomes.values()],
                 self.timeout_ms,
                 deadline,

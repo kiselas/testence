@@ -3,6 +3,15 @@
 See [PyPI](https://pypi.org/project/testence/) for published versions and
 [upgrading](upgrading.md) for migration notes.
 
+## Unreleased
+
+- `expect_outcome` reads multiple semantic targets in a single Playwright
+  query, including mixed role and test ID locators, semantic `within` chains
+  and targets in the same frame. A screen transition between reads could
+  previously hide a conflict, combine successive results or allow a stale
+  action. If any target or its parent uses CSS or `nth`, separate strict
+  reads still apply and a transition can still affect the result.
+
 ## 0.1.0 — 2026-12-18
 
 ### Stable pytest and Chromium core
