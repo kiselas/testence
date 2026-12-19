@@ -12,16 +12,19 @@ except ImportError:
 
 
 _VISIBLE_FILTER = "visible" in signature(Locator.filter).parameters
-_COMPOUND_CSS = re.compile(r"[.#]?[A-Za-z_][A-Za-z0-9_-]*(?:[.#][A-Za-z_][A-Za-z0-9_-]*)*")
+_SIMPLE_CSS = re.compile(
+    r"(?:[.#][A-Za-z_][A-Za-z0-9_-]* )?"
+    r"[.#]?[A-Za-z_][A-Za-z0-9_-]*(?:[.#][A-Za-z_][A-Za-z0-9_-]*)*"
+)
 
 
 def is_simple_css(locator: Locator, value: str) -> bool:
-    """Limit direct diagnostic reads to one native tag, ID or class compound."""
+    """One native compound, optionally under one class or ID ancestor."""
     return (
         _driver_version == "1.62.0"
         and type(locator) is Locator
         and getattr(getattr(locator, "_impl_obj", None), "_selector", None) == value
-        and _COMPOUND_CSS.fullmatch(value) is not None
+        and _SIMPLE_CSS.fullmatch(value) is not None
     )
 
 

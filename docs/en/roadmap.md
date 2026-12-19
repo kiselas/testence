@@ -37,6 +37,10 @@
    236 ms earlier catalog request and 258 ms earlier readiness in the
    built frontend, paired medians on fresh opens. Both servers reported
    errors. Compare complete bound outcomes and build cost before switching.
+   [S8-89](../audits/2026-12-19/descendant-reads/README.md) measured
+   10.58% median paired savings over 36 blocks of 16 bound assertions
+   using simple CSS descendants. Verify mixed screens separately. Only
+   253 of 2,618 menu snapshots had the additional selector shape.
 2. **Missed defects.** Keep stale results, simultaneous outcomes and lost
    writes as negative controls. A 1,225 px overflow failed the bound mobile
    layout assertion while three ordinary layouts passed. A late stale dish

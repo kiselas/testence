@@ -2921,12 +2921,15 @@ class PlaywrightCdpEngine(Engine):
     # before visiting open shadow trees in host order. Never wait for a node.
     _DIRECT_FINGERPRINT = """([id, css]) => {
         const simple = !css && /^[A-Za-z0-9_-]+$/.test(id);
-        const first = root => {
+        const split = css ? css.indexOf(' ') : -1;
+        const ancestor = split < 0 ? null : css.slice(0, split);
+        const first = (root, inside = false) => {
             if (css) {
-                // Playwright's CSS evaluator visits the light DOM first, then
-                // recurses into open roots in host order. No combinators here.
-                const node = root.querySelectorAll(css)[0];
-                if (node) return node.matches(css) ? node : null;
+                // Native CSS stops at the shadow boundary. When a host or its
+                // ancestor matched, every node below it is already in scope.
+                const selector = inside ? css.slice(split + 1) : css;
+                const node = root.querySelectorAll(selector)[0];
+                if (node) return node.matches(selector) ? node : null;
             } else if (simple) {
                 const node = root.querySelector('[data-testid="' + id + '"]');
                 if (node) return node;
@@ -2937,7 +2940,8 @@ class PlaywrightCdpEngine(Engine):
             }
             for (const host of root.querySelectorAll('*')) {
                 if (!host.shadowRoot) continue;
-                const match = first(host.shadowRoot);
+                const inScope = inside || !!(ancestor && host.closest(ancestor));
+                const match = first(host.shadowRoot, inScope);
                 if (match) return match;
             }
             return null;

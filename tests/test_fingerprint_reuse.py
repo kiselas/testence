@@ -302,12 +302,74 @@ def test_simple_css_fingerprint_matches_playwright_including_shadows(
     assert len(calls) == 4
 
 
+@pytest.mark.parametrize("parent", [".panel", "#cart"])
+def test_descendant_css_across_shadow_hosts(browser, monkeypatch, parent):
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser._require_page()
+    page.goto("about:blank")
+    page.set_content("""<!doctype html>
+        <button class="pick">Outside</button>
+        <main class="panel" id="cart"><article></article>
+          <button class="pick">Light</button>
+        </main>
+        <aside></aside>
+        <script>
+        const outer = document.querySelector("article").attachShadow({mode:"open"});
+        outer.innerHTML = '<div></div><button class="pick">Outer</button>';
+        outer.querySelector("div").attachShadow({mode:"open"}).innerHTML =
+            '<button class="pick">Inner</button>';
+        document.querySelector("aside").attachShadow({mode:"open"}).innerHTML =
+            '<button class="pick">Decoy</button><section class="panel" id="cart">' +
+            '<button class="pick">Local</button></section>';
+        </script>""")
+    selector = f"{parent} button.pick"
+    locator = page.locator(selector)
+    evaluate = page.evaluate
+    reads = []
+
+    def count(expression, arg):
+        reads.append(arg)
+        return evaluate(expression, arg)
+
+    monkeypatch.setattr(page, "evaluate", count)
+    for expected in ("Light", "Outer", "Inner", "Local", None):
+        reference = locator.evaluate_all(browser._FIRST_FINGERPRINT) or {}
+        assert reference.get("text") == expected
+        assert browser.element_fingerprint(Target("css", selector)) == reference
+        if expected:
+            locator.first.evaluate("el=>el.remove()")
+    assert len(reads) == 5
+
+
+def test_descendant_css_rechecks_the_host_after_change(browser, monkeypatch):
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser._require_page()
+    page.goto("about:blank")
+    page.set_content("""<main class="card"></main>
+        <script>
+        document.querySelector('main').attachShadow({mode:'open'}).innerHTML =
+          '<b>First</b><div class="card"><b>Second</b></div>';
+        </script>""")
+    target = Target("css", ".card b")
+    locator = page.locator(target.value)
+    assert playwright_wait.is_simple_css(locator, target.value)
+    for expected in ("First", "Second"):
+        reference = locator.evaluate_all(browser._FIRST_FINGERPRINT)
+        assert reference["text"] == expected
+        assert browser.element_fingerprint(target) == reference
+        page.locator("main").evaluate("el=>el.classList.toggle('card')")
+
+
 def test_complex_css_and_nondefault_scopes_use_locator_snapshots(browser, monkeypatch):
     from testence.engine import playwright_wait
 
     page = browser._require_page()
     page.goto("about:blank")
-    page.set_content("""<!doctype html><section><button id=pay>Buy</button></section>
+    page.set_content("""<!doctype html><section class="panel"><button id=pay>Buy</button></section>
        <iframe srcdoc="<button id='pay'>Frame</button>"></iframe>""")
     page.frame_locator("iframe").locator("#pay").wait_for()
     calls = []
@@ -321,6 +383,11 @@ def test_complex_css_and_nondefault_scopes_use_locator_snapshots(browser, monkey
     monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
     for target in (
         Target("css", "section button"),
+        Target("css", "section > button"),
+        Target("css", ".panel  button"),
+        Target("css", ".panel > button"),
+        Target("css", ".panel button", nth=0),
+        Target("css", ".panel button", within=Target("css", "body")),
         Target("css", "button:has-text('Buy')"),
         Target("css", "button, .unknown"),
         Target("css", "[id=pay]"),
@@ -334,8 +401,10 @@ def test_complex_css_and_nondefault_scopes_use_locator_snapshots(browser, monkey
     with monkeypatch.context() as trace:
         trace.setattr(browser, "_tracing", True)
         assert browser.element_fingerprint(Target("css", "#pay"))["text"] == "Buy"
+        assert browser.element_fingerprint(Target("css", ".panel button"))["text"] == "Buy"
     monkeypatch.setattr(playwright_wait, "_driver_version", "untested")
     assert browser.element_fingerprint(Target("css", "#pay"))["text"] == "Buy"
+    assert browser.element_fingerprint(Target("css", ".panel button"))["text"] == "Buy"
     assert not calls
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import statistics
 import sys
@@ -38,13 +39,19 @@ def check(actions, i, selector):
     )
 
 
-def replay(engine, root, policy, *, changed=False):
+def row_selector(i, descendants):
+    if descendants:
+        return f"#form .slot-{i}" if i % 2 else f".rows button.slot-{i}"
+    return f"#b{i}" if i % 2 else f"button.cta.slot-{i}"
+
+
+def replay(engine, root, policy, *, changed=False, descendants=False):
     started = time.perf_counter()
     store = FingerprintStore(root / "fp.json", worker="")
     with EvidenceWriter(root, worker="") as writer:
         actions = Actions(engine, writer, TEST, store=store, fingerprints=policy)
         for i in range(ROWS):
-            selector = f"#b{i}" if i % 2 else f"button.cta.slot-{i}"
+            selector = row_selector(i, descendants)
             if i == 0 and changed:
                 selector = "#replacement"
             check(actions, i, selector)
@@ -65,10 +72,10 @@ def replay(engine, root, policy, *, changed=False):
     return ms, snapshots
 
 
-def negative_controls(engine, root):
+def negative_controls(engine, root, html, descendants):
     page = engine._require_page()
-    page.set_content(HTML + '<button id="replacement">0</button>')
-    _, snapshots = replay(engine, root, "once", changed=True)
+    page.set_content(html + '<button id="replacement">0</button>')
+    _, snapshots = replay(engine, root, "once", changed=True, descendants=descendants)
     assert snapshots[0]["id"] == "replacement" and not any(snapshots[1:])
     for content, expected, message in [
         ('<button id="replacement">0</button>' * 2, PlaywrightError, "strict mode violation"),
@@ -88,13 +95,18 @@ def negative_controls(engine, root):
                 raise AssertionError("stored baseline masked a broken check")
 
 
-def run(engine, root):
+def run(engine, root, *, descendants=False):
     page = engine._require_page()
-    page.set_content(HTML)
-    for selector in ("#b1", "button.cta.slot-0"):
+    html = (
+        HTML.replace("<!doctype html>", '<!doctype html><main id="form" class="rows">') + "</main>"
+        if descendants
+        else HTML
+    )
+    page.set_content(html)
+    for selector in (row_selector(1, descendants), row_selector(0, descendants)):
         if not playwright_cdp.is_simple_css(page.locator(selector), selector):
             raise RuntimeError("The direct CSS path is unavailable on this driver")
-    _, reference = replay(engine, root / "reference", "once")
+    _, reference = replay(engine, root / "reference", "once", descendants=descendants)
     assert [fp["id"] for fp in reference] == [f"b{i}" for i in range(ROWS)]
     modes = ("locator", "direct", "cold", "warm")
     values = {mode: [] for mode in modes}
@@ -108,13 +120,14 @@ def run(engine, root):
                 else nullcontext()
             )
             with override:
-                elapsed, snapshots = replay(engine, folder, policy)
+                elapsed, snapshots = replay(engine, folder, policy, descendants=descendants)
             assert snapshots == ([None] * ROWS if mode == "warm" else reference)
             if block:
                 values[mode].append(round(elapsed, 3))
-    negative_controls(engine, root / "reference")
+    negative_controls(engine, root / "reference", html, descendants)
     return {
         "playwright": version("playwright"),
+        "descendants": descendants,
         "checks_per_replay": ROWS,
         "medians_ms": {k: round(statistics.median(v), 3) for k, v in values.items()},
         "paired_ms": values,
@@ -123,11 +136,14 @@ def run(engine, root):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--descendants", action="store_true")
+    args = parser.parse_args()
     engine = playwright_cdp.PlaywrightCdpEngine(headed=False, debug_port=0, timeout_ms=1000)
     try:
         engine.start()
         with tempfile.TemporaryDirectory() as folder:
-            print(json.dumps(run(engine, Path(folder))))
+            print(json.dumps(run(engine, Path(folder), descendants=args.descendants)))
     finally:
         engine.stop()
 
