@@ -5,12 +5,14 @@
 1. **Replay speed.** [S8-73/74](../audits/2026-12-19/outcome-scopes/README.md)
    measured median paired total savings of 1.82% for mixed selectors and
    3.10% in frames on a four-worker invoice workload. Retain reproducible
-   small gains. Next compare menu startup, cart interaction and build cost
-   on one worker (S8-76). Require the same bound outcomes in both modes.
+   small gains. [S8-76](../audits/2026-12-19/diagnostic-sources/README.md#s8-76-development-server-versus-local-preview)
+   measured a 23.42% lower median on one isolated guest flow with a built
+   frontend. Classify shared errors and compare complete bound outcomes
+   including build cost before selecting a replay server.
 2. **Missed defects.** Keep stale results, simultaneous outcomes and lost
-   writes as negative controls. Next test a real mobile overflow with
-   otherwise correct labels and a visible dish. Require the exact geometry
-   assertion to fail while normal layouts pass.
+   writes as negative controls. A 1,225 px overflow failed the bound mobile
+   layout assertion while three ordinary layouts passed. Next check a
+   stale catalog after a successful owner edit in another tab.
 3. **Diagnosis and authoring.** [S8-75](../audits/2026-12-19/diagnostic-sources/README.md)
    exposes invisible separators and the comparison source. Next separate
    failed waits from passing operations in timing reports. Reconcile both

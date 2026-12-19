@@ -88,7 +88,45 @@ This subset excludes authentication, session, blocked and throttled network
 cases. The first two steps vary by test. Treat these numbers as a reason to
 measure page startup directly. They do not predict savings for another suite.
 
-Next measure a fixed guest flow with alternating development and built UI
-servers, one worker, fresh contexts, identical actions and outcomes. Include
-build cost. Preserve full timeouts on failing cases and compare failures by
-assertion ID before adopting a faster configuration.
+## S8-76. Development server versus local preview
+
+The same synthetic RU menu fixture at `93c30a62` (app `04f436f9`),
+runner `2dc863b`. From the fixture checkout, with the local stand running,
+use `pwsh -NoProfile -File tests_e2e/testence/stand/bench_menu.ps1 -RunnerPython $tv`.
+Four consecutive blocks of development, preview, preview, development.
+One Chromium, fresh context each time, 16 samples in all. Measure from
+navigation to a visible seeded dish and zero counter, then accept cookies,
+click add, check the counter, open the cart and check the exact line quantity.
+Creation and teardown of the browser and context are outside the timer.
+
+| Metric | Development median | Preview median |
+|---|---:|---:|
+| Open to dish and zero counter | 839.96 ms | 585.52 ms |
+| Remaining cart actions | 367.06 ms | 346.04 ms |
+| Whole guest flow | 1,207.02 ms | 924.34 ms |
+| Browser requests observed by the end | 176 | 57 |
+| Script requests | 162 | 32 |
+
+All eight adjacent pairs favored preview for total duration. Paired savings
+in ms were 55.11, 251.81, 192.04, 133.73, 272.62, 351.05, 262.72, 322.33.
+The ratio of medians implies a 23.42% reduction. The sum fell by 18.96%.
+The first preview startup was slower. Build time alone was 10.873 s, more
+than the 1.841 s saved in eight pairs. At the observed mean difference the
+build would take roughly 48 equivalent sequential cases to amortize, ignoring
+preview startup cost. This is a local app serving effect. No estimate for a
+production suite or additional workers follows from this sample.
+
+**Diagnostic only, exit 1.** Each of the 16 samples reached the same UI
+postconditions but reported a 404 for the loyalty module and three console
+errors. The benchmark preserved the failure. Local files under the fixture's
+`tests_e2e/testence/.local/menu-bb7737b4daef40a69a555e31a47019cb/` include
+`build-time.txt`, `samples.json`, `bench.log` and `r-20261219-155633-9bb566/`.
+Keep the current replay server until these errors are classified and the
+full set of bound outcomes has been compared between modes.
+
+The regular server verified the 375×812, 768×1024 and 1920×1080 layouts
+in `nd058-025`. The control run `nd058-026` failed at
+`public-menu.ru.core-139.layout`, recording 1,225 px of horizontal overflow
+even though all expected items were present. To reproduce, add
+`--control wide-menu` before the run separator and select
+`'test_layout.py::test_menu_layout[375x812]'` with a fresh ID.
