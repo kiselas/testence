@@ -282,3 +282,87 @@ for _ in range(4):
 for p,blocks in values.items():
     print(p,blocks,round(statistics.median(blocks),2))
 ```
+
+## Follow-up · Collecting fingerprint and emission timings
+
+Testence `21d6a27`, same host after `nd058-042`. From the Testence
+worktree use the environment above and run
+`uv run --no-sync python "$z/spans.py"`. The small wrapper below is
+saved next to `spans.log`. It times the adapter, fingerprint call
+and all emissions within each Actions check, separately from warm-up
+and negative controls. The probe still requires both negative controls
+to fail for the intended reasons.
+
+| Actions check | Median total ms | Engine ms | Fingerprint ms | Three emissions ms | Remainder ms |
+|---|---:|---:|---:|---:|---:|
+| Ready visibility | 9.372 | 4.601 | 2.843 | 1.133 | 0.693 |
+| Ready exact text | 9.638 | 4.829 | 2.711 | 1.029 | 0.690 |
+| Delayed exact text | 42.596 | 37.738 | 2.968 | 1.183 | 0.772 |
+
+These are separate medians from 32 calls per row. The total includes
+instrumentation. The values do not add exactly. This synthetic path
+has no existing fingerprint store. Next compare the existing stored
+baseline and fresh first-pass behaviour with the same assertion IDs,
+including a changed target, missing baseline and duplicate-match control.
+Keep the capture for an unknown target. Do not extrapolate these figures
+to all guest tests.
+
+```python
+import sys
+import statistics
+import json
+from time import perf_counter_ns
+from collections import defaultdict
+from contextlib import ExitStack
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path.cwd()/"bench"))
+import assertion_latency as bench
+
+# Record only inclusive times. Keep all checks and all emissions.
+rows=defaultdict(list)
+phase=None
+def wrap(obj,name):
+    call=getattr(obj,name)
+    def measured(*args,**kwargs):
+        if phase is None:
+            return call(*args,**kwargs)
+        start=perf_counter_ns()
+        try:
+            return call(*args,**kwargs)
+        finally:
+            rows[phase][-1][name]+=(perf_counter_ns()-start)/1e6
+            rows[phase][-1][name+"_n"]+=1
+    return patch.object(obj,name,measured)
+
+check=bench.check
+def observed(path,kind,target,key):
+    global phase
+    if isinstance(path,bench.Actions) and target==bench.COUNT and "-0-" not in key:
+        phase=kind
+        entry=defaultdict(float)
+        rows[kind].append(entry)
+        start=perf_counter_ns()
+        try:
+            return check(path,kind,target,key)
+        finally:
+            entry["total"]=(perf_counter_ns()-start)/1e6
+            phase=None
+    return check(path,kind,target,key)
+
+with ExitStack() as stack:
+    for obj,name in ((bench.PlaywrightCdpEngine,"element_fingerprint"),
+                     (bench.PlaywrightCdpEngine,"expect_text"),
+                     (bench.PlaywrightCdpEngine,"expect_visible"),
+                     (bench.EvidenceWriter,"emit")):
+        stack.enter_context(wrap(obj,name))
+    stack.enter_context(patch.object(bench,"check",observed))
+    bench.main()
+for kind,data in rows.items():
+    assert len(data)==32
+    for entry in data:
+        assert entry["element_fingerprint_n"]==1 and entry["emit_n"]>=3
+        entry["other"]=entry["total"]-entry["element_fingerprint"]-entry["emit"]-entry["expect_text"]-entry["expect_visible"]
+    print(kind,json.dumps({k:round(statistics.median(d[k] for d in data),3) for k in sorted(data[0])}))
+```

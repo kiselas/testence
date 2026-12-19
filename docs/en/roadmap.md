@@ -31,7 +31,8 @@
    550 ms and the same check after rendering took 12 ms.
    [S8-80](../audits/2026-12-19/assertion-costs/README.md) measured a
    3.30–4.06 ms difference between the adapter and bound Actions medians.
-   Separate fingerprint collection from evidence writing next. Preserve
+   Fingerprints took 2.71–2.97 ms and three emissions took 1.03–1.18 ms
+   per check on the probe. Compare fresh and stored baselines. Preserve
    every binding, strictness check, rendered text check and deadline.
 
 This roadmap builds Testence as **agent-native UI verification**: a coding agent is the
