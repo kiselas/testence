@@ -25,9 +25,11 @@
    exposes invisible separators and the comparison source.
    [S8-78](../audits/2026-12-19/wait-outcomes/README.md) splits engine cost by
    operation outcome. On the local menu the first text check took a median
-   550 ms and the same check after rendering took 12 ms. Compare the
-   Playwright adapter with Actions on ready and changing content. Keep every
-   bound assertion, negative control and deadline unchanged.
+   550 ms and the same check after rendering took 12 ms.
+   [S8-80](../audits/2026-12-19/assertion-costs/README.md) measured a
+   3.30–4.06 ms difference between the adapter and bound Actions medians.
+   Separate fingerprint collection from evidence writing next. Preserve
+   every binding, strictness check, rendered text check and deadline.
 
 This roadmap builds Testence as **agent-native UI verification**: a coding agent is the
 primary operator, while deterministic execution, inspectable artifacts and owner-defined

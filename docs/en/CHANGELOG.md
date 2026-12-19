@@ -5,6 +5,10 @@ See [PyPI](https://pypi.org/project/testence/) for published versions and
 
 ## Unreleased
 
+- `verify` and `diff_views` reject non-mapping inputs before recording a
+  result, including an invalid actual value with zero expected fields.
+  Compare ordered lists by passing `{"items": rows}` on both sides.
+
 - Pytest and `testence timing` separate elapsed time and counts for successful,
   failed and unclassified engine calls. JSON adds `wait_outcomes`. Legacy
   totals remain unclassified. Incomplete or inconsistent timing data yields

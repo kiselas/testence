@@ -12,6 +12,7 @@ import inspect
 import json
 import time
 import urllib.parse
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,12 @@ _NEXT_UI_COMMIT = """() => new Promise(resolve => {
 
 def diff_views(ui_view: dict[str, Any], api_view: dict[str, Any]) -> list[dict[str, Any]]:
     """Compare only keys the UI claims to display; extra API fields are not drift."""
+    for side, view in (("expected", ui_view), ("actual", api_view)):
+        if not isinstance(view, Mapping):
+            raise TypeError(
+                f"{side} view must be a mapping, got {type(view).__name__}. "
+                'Wrap lists as {"items": rows} on both sides.'
+            )
     diffs: list[dict[str, Any]] = []
     for key, ui_value in ui_view.items():
         api_value = api_view.get(key, "<missing>")

@@ -1266,7 +1266,10 @@ class Actions:
         claim_id: str | None = None,
         oracle_kind: str = "api",
     ) -> None:
-        """Compare two semantic views and optionally satisfy a PlanSpec assertion."""
+        """Compare fields of two mappings and optionally satisfy a PlanSpec assertion.
+
+        For ordered lists, pass {"items": rows} on each side.
+        """
 
         from testence.oracle import _source_location, verify
 
