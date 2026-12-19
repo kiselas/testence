@@ -32,8 +32,11 @@
    [S8-87](../audits/2026-12-19/badge-frame/README.md) measured 36 pairs
    with an extra frame wait. The final assertion looked 210 ms faster
    while navigation through confirmation slowed by a paired median of
-   4.97 ms. Keep the original assertion path and separate module loading
-   from first data delivery in the built frontend.
+   4.97 ms. Keep the original assertion path.
+   [S8-88](../audits/2026-12-19/menu-delivery/README.md) measured a
+   236 ms earlier catalog request and 258 ms earlier readiness in the
+   built frontend, paired medians on fresh opens. Both servers reported
+   errors. Compare complete bound outcomes and build cost before switching.
 2. **Missed defects.** Keep stale results, simultaneous outcomes and lost
    writes as negative controls. A 1,225 px overflow failed the bound mobile
    layout assertion while three ordinary layouts passed. A late stale dish

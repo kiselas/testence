@@ -45,6 +45,39 @@ ex.verify_state("persisted note", lambda: testence_api.get_fresh(path),
 Для первой укажите `expected` равным `Saved`. Для второй источник значения —
 подготовленные тестом данные. В обеих проверках нужны `claim_id` и `assertion_id`.
 
+### ID, которые сервер назначает при сохранении
+
+В обычном запуске и в контроле с подменой сервер может выдать разные ID.
+Внутри каждой попытки сверьте ID из свежего ответа с ID созданной в ней
+записи. В примере сервис выдаёт целые положительные числа. Получите
+`created_id` из ответа на сохранение формы. Это вариант реализации
+проверки хранения из предыдущего примера. Сохраните видимое подтверждение
+и обязательную привязку к плану.
+
+```python
+def same_id(created, observed):
+    if type(created) is not int or created <= 0:
+        raise ValueError("Invalid creation receipt")
+    return type(observed) is int and observed == created
+
+
+fresh = testence_api.get_fresh(f"/notes/{created_id}")
+fresh.raise_for_status()
+ex.verify(
+    "ID и содержимое сохранённой заметки",
+    {"same_note": True, "name": seed.name},
+    {"same_note": same_id(created_id, fresh.json["id"]), "name": fresh.json["name"]},
+    claim_id="stored",
+    assertion_id="a.stored",
+)
+```
+
+Сохраняйте строгое сопоставление прогонов. Нельзя брать ожидаемый ID из
+проверяемого чтения. Отсутствие ID или неверный тип должны нарушать
+проверку. Для списка дополнительно проверьте число совпадений, для версии
+сверьте ID самой версии и родительской записи. В контрольном опыте верните
+другую запись с тем же текстом.
+
 Testence сверяет UI-наблюдение с шагом DSL в той же попытке. Доступны
 `expect_text`, `expect_visible`, `expect_enabled`, `expect_disabled` и сравнение
 с утверждённым эталоном `expect_screenshot`. Для состояния кнопки проверяется

@@ -50,6 +50,38 @@ require visibility. With `verify(..., oracle_kind="ui")`, pytest may pass while
 assurance is `unverified` and quality exits 10. Replay old UI runs to produce
 fresh evidence. Standalone API tests can still run without a browser.
 
+## Compare generated IDs within an attempt
+
+The server may assign different IDs to the baseline and the negative
+control. In both attempts require that the fresh read returns the exact
+record created by that attempt's UI action. For an endpoint with positive
+integer IDs, capture `created_id` from the form's save response. The
+following is an alternative implementation of the storage check above.
+Keep the visible confirmation and the required plan binding.
+
+```python
+def same_id(created, observed):
+    if type(created) is not int or created <= 0:
+        raise ValueError("Invalid creation receipt")
+    return type(observed) is int and observed == created
+
+
+fresh = testence_api.get_fresh(f"/notes/{created_id}")
+fresh.raise_for_status()
+ex.verify(
+    "saved note identity and content",
+    {"same_note": True, "name": seed.name},
+    {"same_note": same_id(created_id, fresh.json["id"]), "name": fresh.json["name"]},
+    claim_id="stored",
+    assertion_id="a.stored",
+)
+```
+
+Keep the comparator strict. Never infer the expected ID from the read
+being checked. Reject a missing or invalid receipt. For a list also check
+the number of matches. For versioned data compare both parent and version
+IDs. Include a control that returns a different row with identical content.
+
 ## Require coverage in CI
 
 Protect the reviewed plan and CI command separately. The test binds a copy
