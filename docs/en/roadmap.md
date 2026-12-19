@@ -21,6 +21,10 @@
    scrolls from one local dialog scenario. Median paired savings were 3.51%
    in the test body and 1.13% for its process. Much of the wait moved to
    visibility checks. Evaluate authoring hints with an offscreen control.
+   [S8-83](../audits/2026-12-19/theme-reads/README.md) measured 120 separate
+   style reads against 24 grouped reads on the same screens. Time spent
+   reading fell from 318 to 78 ms. A stale price color failed exactly one
+   check. Keep actions and fresh server observations separate.
 2. **Missed defects.** Keep stale results, simultaneous outcomes and lost
    writes as negative controls. A 1,225 px overflow failed the bound mobile
    layout assertion while three ordinary layouts passed. A late stale dish
