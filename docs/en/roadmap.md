@@ -43,6 +43,14 @@
    diagnostic reads took 16.86% less time by paired median. All 192
    fingerprint pairs matched. Only 253 of 2,618 menu snapshots had
    the additional selector shape. Profile role-heavy screens next.
+   [S8-90 and S8-91](../audits/2026-12-20/team-fixtures/README.md)
+   measured median paired reductions of 65.40% in isolated team fixture
+   time and 33.45% in a block of 26 readiness probes. A venue list 500
+   and a lost primary position were detected independently. Keep the
+   one-process fixture in the client. S8-92 will compare all 46 plan
+   receipts with two independent reads in flight before changing normal
+   serial preparation. Reject drift and any new failure. Profile menu
+   setup and first-page work separately from browser context creation.
 2. **Missed defects.** Keep stale results, simultaneous outcomes and lost
    writes as negative controls. A 1,225 px overflow failed the bound mobile
    layout assertion while three ordinary layouts passed. A late stale dish
