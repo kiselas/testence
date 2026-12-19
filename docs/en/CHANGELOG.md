@@ -5,6 +5,9 @@ See [PyPI](https://pypi.org/project/testence/) for published versions and
 
 ## Unreleased
 
+- Set `emulation.device_scale_factor` before launch to preserve density
+  and resolution-dependent styles across screenshots in owned contexts.
+
 - On Playwright 1.62.0, fresh diagnostic fingerprints for simple top-level
   CSS selectors use one page evaluation. Actions and assertions keep their
   original locators. Masked targets and malformed cache entries force a

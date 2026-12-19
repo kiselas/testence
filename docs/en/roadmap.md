@@ -25,6 +25,11 @@
    style reads against 24 grouped reads on the same screens. Time spent
    reading fell from 318 to 78 ms. A stale price color failed exactly one
    check. Keep actions and fresh server observations separate.
+   [S8-85/86](../audits/2026-12-19/screenshot-density/README.md) rejected
+   a faster PNG path. Six of 36 triplets differed and matched images used
+   54% more space. Configure pixel density on context creation. The QR
+   dish dialog schedules a one-second delay. Keep its wait and measure
+   first visible text after navigation separately.
 2. **Missed defects.** Keep stale results, simultaneous outcomes and lost
    writes as negative controls. A 1,225 px overflow failed the bound mobile
    layout assertion while three ordinary layouts passed. A late stale dish

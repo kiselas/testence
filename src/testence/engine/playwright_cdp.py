@@ -343,7 +343,16 @@ def kill_started_engines() -> int:
 _MODIFIERS = frozenset({"Alt", "Control", "ControlOrMeta", "Meta", "Shift"})
 
 _EMULATION_KEYS = frozenset(
-    {"device", "locale", "timezone_id", "geolocation", "permissions", "color_scheme", "user_agent"}
+    {
+        "device",
+        "device_scale_factor",
+        "locale",
+        "timezone_id",
+        "geolocation",
+        "permissions",
+        "color_scheme",
+        "user_agent",
+    }
 )
 _COLOR_SCHEMES = ("light", "dark", "no-preference")
 
@@ -365,6 +374,10 @@ def _check_emulation(value: Any) -> dict[str, Any]:
     for key in ("device", "locale", "timezone_id", "user_agent"):
         if key in value and (not isinstance(value[key], str) or not value[key].strip()):
             raise ValueError(f"emulation.{key} must be a non-empty string")
+    if "device_scale_factor" in value:
+        factor = value["device_scale_factor"]
+        if type(factor) not in (int, float) or not 0.5 <= factor <= 4:
+            raise ValueError("emulation.device_scale_factor must be a number in 0.5..4")
     if "color_scheme" in value and value["color_scheme"] not in _COLOR_SCHEMES:
         raise ValueError("emulation.color_scheme must be one of " + ", ".join(_COLOR_SCHEMES))
     if "permissions" in value and (
@@ -648,7 +661,7 @@ class PlaywrightCdpEngine(Engine):
                 raise ValueError(f"unknown emulation device {device!r}{hint}")
             options.update(devices[device])
             options.pop("default_browser_type", None)
-        for key in ("locale", "timezone_id", "color_scheme", "user_agent"):
+        for key in ("locale", "timezone_id", "color_scheme", "user_agent", "device_scale_factor"):
             if self.emulation.get(key):
                 options[key] = self.emulation[key]
         permissions = list(self.emulation.get("permissions") or [])

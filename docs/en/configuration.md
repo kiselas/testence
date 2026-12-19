@@ -272,6 +272,15 @@ browsers, not to an attached one, whose owner decides. The run fingerprint recor
 so results are compared only with runs that emulated the same. `viewport` still
 sets the page size and wins over the device's.
 
+Use `{"extra":{"emulation":{"device_scale_factor":2}}}` in `testence.json`
+for a high-density screen with the current user agent and touch settings.
+Numbers from 0.5 through 4 are supported, including fractional values.
+This overrides a device's default density when creating each context.
+A 390 × 844 CSS viewport at 2× produces a 780 × 1688 viewport PNG.
+Choose density before launch. On Chromium 151 a screenshot can undo
+a metrics override made later through a separate CDP session, changing
+both the image and the page's resolution-dependent CSS.
+
 ## Evidence capture policy
 
 Network bodies and screenshots are disabled unless the project opts in. Text evidence
