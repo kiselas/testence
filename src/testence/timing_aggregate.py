@@ -12,31 +12,13 @@ from typing import Any
 
 from .evidence import read_run_ledgers
 from .evidence.reconcile import reconcile_events
-from .profiling import OP_HINTS, PREPARATION
+from .profiling import PREPARATION
 from .timing import PHASES
 from .timing_navigation import RouterProbes, probe_row
 from .timing_polling import Polling, measured_ms, polling_row
+from .timing_waits import OPERATIONS, WaitOutcomes, wait_row
 
 _SCHEMA = "testence/timing-aggregate/1"
-# Only fixed names can appear in the report, even for custom engines.
-_OPERATIONS = frozenset(OP_HINTS) | {
-    "click",
-    "fill",
-    "goto",
-    "navigate(spa)",
-    "reload",
-    "type",
-    "check",
-    "uncheck",
-    "select_label",
-    "hover",
-    "drag",
-    "new_page",
-    "input_value",
-    "expect_settled",
-    "api.request",
-    "wait_until_rendered(skipped)",
-}
 _LIFECYCLE = PREPARATION | {
     "driver.start",
     "browser.start",
@@ -210,6 +192,7 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
     all_closes = _BrowserCloses()
     polls: dict[str, Polling] = defaultdict(Polling)
     probes: dict[str, RouterProbes] = defaultdict(RouterProbes)
+    waits = WaitOutcomes()
     starts: Counter[str] = Counter()
     ends: Counter[str] = Counter()
     issues: Counter[str] = Counter()
@@ -263,6 +246,7 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
                 issues["invalid_phase"] += 1
         elif kind == "test.waits":
             probes[worker].observe(event)
+            waits.observe(event)
             if not isinstance(event.get("by_op"), dict):
                 continue
             for op, values in event["by_op"].items():
@@ -271,7 +255,7 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
                 duration = measured_ms(values.get("ms"))
                 n = values.get("n")
                 if duration is not None and type(n) is int and n > 0:
-                    key = op if op in _OPERATIONS else "other"
+                    key = op if op in OPERATIONS else "other"
                     groups["operations"][key] += duration
                     counts["operations"][key] += n
         elif kind == "oracle" and "observation" in event:
@@ -356,6 +340,7 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
         if capacity
         else None,
         "operations": breakdown("operations"),
+        "wait_outcomes": wait_row([waits], complete=not issues),
         "router_probes": probe_row(probes.values(), complete=not issues),
         "api": breakdown("api"),
         "polling": polling_row(list(polls.values()), complete=not issues),

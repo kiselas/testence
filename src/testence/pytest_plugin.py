@@ -1787,6 +1787,9 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int | pytest.ExitC
 
 def pytest_terminal_summary(terminalreporter: Any) -> None:
     """One table answering "where did the time go" — the wait ledger, aggregated."""
+    from testence.timing_waits import WaitOutcomes, render_waits, wait_row
+
+    waits = WaitOutcomes()
     config = getattr(terminalreporter, "config", None)
     state = config.stash.get(_LIFECYCLE_KEY, None) if config is not None else None
     if state is not None and state.writer.active and not state.writer.worker:
@@ -1799,7 +1802,18 @@ def pytest_terminal_summary(terminalreporter: Any) -> None:
                 # xdist controller reads all worker shards after completion.
                 from testence.metrics import load_run
 
-                profile = summarize(load_run(state.writer.run_dir), limit=3)
+                events = load_run(state.writer.run_dir)
+                profile = summarize(events, limit=3)
+                if not _RUN_WAITS:
+                    for event in events:
+                        if event["kind"] == "test.waits":
+                            waits.observe(event)
+                        elif event["kind"] in ("ledger.damage", "worker.crash") or event.get(
+                            "synthetic"
+                        ):
+                            waits.invalid = True
+                    for line in render_waits(wait_row([waits], complete=profile["run_end_seen"])):
+                        terminalreporter.write_line(line)
             for line in render(profile):
                 terminalreporter.write_line(line)
         except Exception:
@@ -1819,10 +1833,13 @@ def pytest_terminal_summary(terminalreporter: Any) -> None:
     # rows say which case is slow; this says why, across the whole suite.
     rollup: dict[str, dict[str, float]] = {}
     for row in _RUN_WAITS:
+        waits.observe(row)
         for op, stats in (row.get("by_op") or {}).items():
             acc = rollup.setdefault(op, {"ms": 0.0, "n": 0})
             acc["ms"] += stats["ms"]
             acc["n"] += stats["n"]
+    for line in render_waits(wait_row([waits], complete=True)):
+        write(line)
     for op, stats in sorted(rollup.items(), key=lambda kv: -kv[1]["ms"])[:8]:
         share = (stats["ms"] / total_wait * 100) if total_wait else 0
         write(
@@ -1832,10 +1849,11 @@ def pytest_terminal_summary(terminalreporter: Any) -> None:
 
     for row in sorted(_RUN_WAITS, key=lambda r: -r["waited_ms"])[:10]:
         worst: dict[str, Any] = row["top"][0] if row["top"] else {"op": "-", "detail": "", "ms": 0}
+        detail = str(worst.get("detail") or "")[:60]
         write(
             f"  {row['test']}: waited {row['waited_ms'] / 1000:.1f}s "
             f"of {row['wall_ms'] / 1000:.1f}s "
-            f"(worst: {worst['op']} {worst['detail'][:60]} {worst['ms']:.0f}ms)"
+            f"(worst: {worst['op']} {detail} {worst['ms']:.0f}ms)"
         )
 
 
@@ -2683,11 +2701,9 @@ def _emit_waits(
     duration_ms = round((time.perf_counter() - started) * 1000, 1)
     waited_ms = round(sum(entry["ms"] for entry in ledger), 1)
     top = sorted(ledger, key=lambda entry: -entry["ms"])[:5]
-    by_op: dict[str, dict[str, float]] = {}
-    for entry in ledger:
-        row = by_op.setdefault(entry["op"], {"ms": 0.0, "n": 0})
-        row["ms"] = round(row["ms"] + entry["ms"], 1)
-        row["n"] += 1
+    from testence.timing_waits import summarize_operations
+
+    by_op = summarize_operations(ledger)
     extra = {}
     if "open(navigate)" in by_op:
         from .timing_navigation import summarize_probes
@@ -2707,6 +2723,7 @@ def _emit_waits(
             "test": test_id,
             "wall_ms": duration_ms,
             "waited_ms": waited_ms,
+            "ops": len(ledger),
             "top": top,
             "by_op": by_op,
         }

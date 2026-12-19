@@ -5,6 +5,11 @@ See [PyPI](https://pypi.org/project/testence/) for published versions and
 
 ## Unreleased
 
+- Pytest and `testence timing` separate elapsed time and counts for successful,
+  failed and unclassified engine calls. JSON adds `wait_outcomes`. Legacy
+  totals remain unclassified. Incomplete or inconsistent timing data yields
+  a null breakdown. This does not change assertion results or assurance.
+
 - Failure previews now identify non-ASCII spaces such as U+00A0 in the
   browser's inner text. Exact assertions still distinguish them from U+0020.
   Oracle errors and the HTML report show the declared source, including

@@ -1,0 +1,145 @@
+"""Separate successful engine calls from raised errors without guessing from test status."""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable
+from typing import Any
+
+from .profiling import OP_HINTS
+from .timing_polling import measured_ms
+
+# Neither the aggregate report nor a timing breakdown should reveal custom labels.
+OPERATIONS = frozenset(OP_HINTS) | {
+    "click",
+    "fill",
+    "goto",
+    "navigate(spa)",
+    "reload",
+    "type",
+    "check",
+    "uncheck",
+    "select_label",
+    "hover",
+    "drag",
+    "new_page",
+    "input_value",
+    "expect_settled",
+    "api.request",
+    "wait_until_rendered(skipped)",
+}
+_OUTCOMES = ("ok", "failed", "unknown")
+
+
+def summarize_operations(ledger: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Use all top-level entries, including those outside the five slowest."""
+    by_op: dict[str, dict[str, Any]] = {}
+    for entry in ledger:
+        group = by_op.setdefault(entry["op"], {"n": 0, "ms": 0.0, "outcomes": {}})
+        ok = entry.get("ok")
+        outcome = "ok" if ok is True else "failed" if ok is False else "unknown"
+        part = group["outcomes"].setdefault(outcome, {"n": 0, "ms": 0.0})
+        for row in (group, part):
+            row["ms"] = round(row["ms"] + entry["ms"], 1)
+            row["n"] += 1
+    return by_op
+
+
+def _sample(row: Any) -> tuple[int, int] | None:
+    if not isinstance(row, dict):
+        return None
+    n = row.get("n")
+    ms = measured_ms(row.get("ms"))
+    if type(n) is not int or not 0 < n < 10**15 or ms is None or ms != round(ms, 1):
+        return None
+    # The ledger is recorded to tenths of a millisecond.
+    return n, round(ms * 10)
+
+
+class WaitOutcomes:
+    """Only publish a partition when both counts and durations reconcile."""
+
+    def __init__(self) -> None:
+        self.counts: Counter[tuple[str, str]] = Counter()
+        self.tenths: Counter[tuple[str, str]] = Counter()
+        self.invalid = False
+
+    def observe(self, event: dict[str, Any]) -> None:
+        groups = event.get("by_op")
+        if not isinstance(groups, dict) or not groups:
+            self.invalid = True
+            return
+        total_n = total_time = 0
+        for op, group in groups.items():
+            if not isinstance(group, dict):
+                self.invalid = True
+                return
+            # Legacy top samples cannot account for the whole operation group.
+            parts = group.get("outcomes", {"unknown": group})
+            if not isinstance(parts, dict) or not parts:
+                self.invalid = True
+                return
+            name = op if op in OPERATIONS else "other"
+            n = duration = 0
+            for key, part in parts.items():
+                sample = _sample(part)
+                if key not in _OUTCOMES or sample is None:
+                    self.invalid = True
+                    return
+                count, elapsed = sample
+                n += count
+                duration += elapsed
+                self.counts[name, key] += count
+                self.tenths[name, key] += elapsed
+            if _sample(group) != (n, duration):
+                self.invalid = True
+                return
+            total_n += n
+            total_time += duration
+        if _sample({"n": event.get("ops"), "ms": event.get("waited_ms")}) != (total_n, total_time):
+            self.invalid = True
+
+
+def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, Any] | None:
+    if not complete:
+        return None
+    counts: Counter[tuple[str, str]] = Counter()
+    tenths: Counter[tuple[str, str]] = Counter()
+    for sample in samples:
+        if sample.invalid:
+            return None
+        counts.update(sample.counts)
+        tenths.update(sample.tenths)
+    if not counts:
+        return None
+    by_op = {}
+    for name in sorted({op for op, _ in counts}):
+        by_op[name] = {
+            key: {"n": counts[name, key], "ms": tenths[name, key] / 10} for key in _OUTCOMES
+        }
+    totals = {
+        key: {
+            "n": sum(counts[name, key] for name in by_op),
+            "ms": sum(tenths[name, key] for name in by_op) / 10,
+        }
+        for key in _OUTCOMES
+    }
+    return {**totals, "by_op": by_op}
+
+
+def render_waits(row: dict[str, Any] | None, *, label: str = "engine operations") -> list[str]:
+    if not row:
+        return []
+    parts = []
+    for key in _OUTCOMES:
+        bucket = row[key]
+        if bucket["n"]:
+            largest = max(
+                row["by_op"],
+                key=lambda op: (row["by_op"][op][key]["ms"], row["by_op"][op][key]["n"]),
+            )
+            cost = row["by_op"][largest][key]["ms"]
+            parts.append(
+                f"{key} {bucket['ms']:.1f} ms x{bucket['n']} (largest: {largest} {cost:.1f} ms)"
+            )
+    return [f"  {label}: " + ", ".join(parts)]

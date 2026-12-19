@@ -15,12 +15,15 @@
 2. **Missed defects.** Keep stale results, simultaneous outcomes and lost
    writes as negative controls. A 1,225 px overflow failed the bound mobile
    layout assertion while three ordinary layouts passed. A late stale dish
-   failed the menu check after the fresh catalog read passed. Next test
-   the reverse direction, a correct display after a lost write.
+   failed the menu check after the fresh catalog read passed. In the reverse
+   control, a second tab overwrote the price. Both display checks passed
+   and only the independent read detected the lost update.
 3. **Diagnosis and authoring.** [S8-75](../audits/2026-12-19/diagnostic-sources/README.md)
-   exposes invisible separators and the comparison source. Next separate
-   failed waits from passing operations in timing reports. Reconcile both
-   totals with the ledger without double-counting nested steps.
+   exposes invisible separators and the comparison source.
+   [S8-78](../audits/2026-12-19/wait-outcomes/README.md) splits engine cost by
+   operation outcome. Compare the largest successful operation across paired
+   runs on the same fixtures, recording failure time separately. Keep every
+   bound assertion, negative control and deadline unchanged.
 
 This roadmap builds Testence as **agent-native UI verification**: a coding agent is the
 primary operator, while deterministic execution, inspectable artifacts and owner-defined

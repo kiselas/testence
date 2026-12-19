@@ -50,6 +50,25 @@ def parallel():
     return events
 
 
+def test_operation_outcomes_sum_four_workers_without_raw_labels():
+    events = parallel()
+    for event in events:
+        if event["kind"] == "test.waits":
+            event.update(ops=3, waited_ms=25)
+            event["by_op"]["click"]["outcomes"] = {
+                "ok": {"n": 1, "ms": 5},
+                "failed": {"n": 1, "ms": 10},
+            }
+    doc = aggregate(events)
+    assert PRIVATE not in json.dumps(doc)
+    split = doc["wait_outcomes"]
+    assert split["ok"] == {"n": 1000, "ms": 5000}
+    assert split["failed"] == {"n": 1000, "ms": 10000}
+    assert split["unknown"] == {"n": 1000, "ms": 10000}
+    assert split["by_op"]["other"]["unknown"] == split["unknown"]
+    assert aggregate(events[:-1])["wait_outcomes"] is None
+
+
 def test_four_workers_have_independent_clocks_and_no_raw_labels():
     events = parallel()
     report = aggregate(events)

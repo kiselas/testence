@@ -17,6 +17,7 @@ from typing import Any
 
 from .timing_navigation import RouterProbes, probe_row
 from .timing_polling import Polling, measured_ms, polling_row
+from .timing_waits import WaitOutcomes, render_waits, wait_row
 
 SCHEMA = "testence/timing/1"
 PHASES = ("setup", "call", "teardown")
@@ -32,6 +33,7 @@ class TestTiming:
     waited_ms: float = 0.0
     polling: Polling = field(default_factory=Polling)
     probes: RouterProbes = field(default_factory=RouterProbes)
+    waits: WaitOutcomes = field(default_factory=WaitOutcomes)
 
     @property
     def total_ms(self) -> float:
@@ -104,6 +106,7 @@ def load(
             timing = of(event)
             if timing is not None:
                 timing.probes.observe(event)
+                timing.waits.observe(event)
                 timing.waited_ms += float(event.get("waited_ms") or 0.0)
         elif kind == "test.end":
             timing = of(event)
@@ -134,6 +137,7 @@ def load(
         "polling": polling,
         "router_probes": probe_row((t.probes for t in rows), complete=complete),
         "waited_ms": round(sum(t.waited_ms for t in rows), 1),
+        "wait_outcomes": wait_row((t.waits for t in rows), complete=complete),
         "profile": summarize(events, limit=profile_limit),
         "by_test": [
             {
@@ -146,6 +150,7 @@ def load(
                 "router_probes": probe_row([t.probes], complete=complete),
                 "api_ms": round(t.api_ms, 1),
                 "waited_ms": round(t.waited_ms, 1),
+                "wait_outcomes": wait_row([t.waits], complete=complete),
             }
             for t in rows
         ],
@@ -170,7 +175,16 @@ def compare(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
             }
         )
     rows.sort(key=lambda row: abs(row["delta_ms"] or 0.0), reverse=True)
-    fields = ("run_id", "wall_ms", "phases_ms", "api", "waited_ms", "polling", "router_probes")
+    fields = (
+        "run_id",
+        "wall_ms",
+        "phases_ms",
+        "api",
+        "waited_ms",
+        "wait_outcomes",
+        "polling",
+        "router_probes",
+    )
     return {
         "schema": SCHEMA,
         "before": {key: first[key] for key in fields if key in first},
@@ -219,6 +233,8 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
             )
         lines.append(f"  api       {_api_line(before)} -> {_api_line(after)}")
         lines.append(f"  waits     {_s(before['waited_ms'])} -> {_s(after['waited_ms'])}")
+        lines.extend(render_waits(before.get("wait_outcomes"), label="before operations"))
+        lines.extend(render_waits(after.get("wait_outcomes"), label="after operations"))
         lines.append("largest changes:")
         for row in document["by_test"][:top]:
             delta = row["delta_ms"]
@@ -243,6 +259,7 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
         )
     )
     lines.append(f"  api: {_api_line(document)}, waiting for the page: {_s(document['waited_ms'])}")
+    lines.extend(render_waits(document.get("wait_outcomes")))
     probes = document.get("router_probes")
     if probes and probes["fallback"]["n"]:
         lines.append(
