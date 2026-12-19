@@ -191,6 +191,11 @@ result is valid but one or more scenarios are blocked; exit 2 means the plan or 
 configuration is invalid. Do not author a blocked scenario and turn its missing fixture
 or oracle into a skip.
 
+For many plan files, the [single-process example](../audits/2026-12-19/serial-readiness/README.md)
+calls the same validation and readiness functions in a loop and saves both
+reports per file. Start a new process for each environment. Keep each plan's
+checks fresh even when the previous plan used the same target.
+
 A readiness check may define `fix: {"argv": [...], "cwd": ".", "timeout_ms": 120000}`.
 After the blocked report has been reviewed and the project-owned recipe is authorized,
 rerun with `--apply-fixes`. Testence executes the argument array directly without a shell,

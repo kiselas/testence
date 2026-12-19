@@ -9,10 +9,14 @@
    measured a 23.42% lower median on one isolated guest flow with a built
    frontend. Classify shared errors and compare complete bound outcomes
    including build cost before selecting a replay server.
+   [S8-77](../audits/2026-12-19/serial-readiness/README.md) reduced median
+   preparation from 16.09 to 4.55 s for 16 plans. Keep the 192 checks fresh.
+   Next measure how much time file parsing and HTTP calls take separately.
 2. **Missed defects.** Keep stale results, simultaneous outcomes and lost
    writes as negative controls. A 1,225 px overflow failed the bound mobile
-   layout assertion while three ordinary layouts passed. Next check a
-   stale catalog after a successful owner edit in another tab.
+   layout assertion while three ordinary layouts passed. A late stale dish
+   failed the menu check after the fresh catalog read passed. Next test
+   the reverse direction, a correct display after a lost write.
 3. **Diagnosis and authoring.** [S8-75](../audits/2026-12-19/diagnostic-sources/README.md)
    exposes invisible separators and the comparison source. Next separate
    failed waits from passing operations in timing reports. Reconcile both
