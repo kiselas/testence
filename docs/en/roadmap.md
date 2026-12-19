@@ -34,6 +34,10 @@
    image substitution passed visibility and failed the pixel comparison.
    An extra image download left all 43 UI checks green. Compare changed
    assertions on already failing scenarios separately from negative proof.
+   [S8-84](../audits/2026-12-19/chat-evidence/README.md) detected changed
+   outgoing chat text even though the UI echo passed. Eleven new preflight
+   tests cover misleading UI labels, binding mistakes and grouped errors.
+   Check for false positives in another corpus before promoting the rule.
 3. **Diagnosis and authoring.** [S8-75](../audits/2026-12-19/diagnostic-sources/README.md)
    exposes invisible separators and the comparison source.
    [S8-78](../audits/2026-12-19/wait-outcomes/README.md) splits engine cost by
