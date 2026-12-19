@@ -163,3 +163,40 @@ control passed. Static checks do not prove that a bound UI step ran.
 Compare another author's project before promoting this local heuristic
 into the framework. Next measure mixed screens where role lookups dominate
 and repeat the live control before extending the CSS grammar.
+
+## Full local replay
+
+The RU fixture 0ccf6cf2 ran against Testence 3112174 (runtime 30a66f4).
+See the client receipt at NextDish c44605e5 in
+`docs/testcases/runs/2026-12-20-testence-ru114.yaml`. The two new cases
+had the same 42 outcomes as their isolated runs. On nd058-092,
+`training-admin.ru.core-244` passed. In CORE-269 the external request
+count was five (event 347) and the location row ended in a slash
+(event 351). Both violations remained. A separate probe attributed
+five external XHRs to a local security product's domain. No application
+API requests were observed on this demo path.
+
+Against nd058-084 all 112 shared cases matched by plan, source, policy
+and outcome. All 989 previously observed assertions retained their
+sources and outcomes. Sum of shared test durations 354.755 → 349.778 s.
+The new cases added 4.310 s. The full wall time including preparation
+grew from 379.567 to 381.279 s. One pair with a different case count
+cannot establish suite speedup.
+
+Exit 1, 90 verified and 24 violated. 982 assertions passed, 49 failed,
+9 unreached, all in failed cases. No missing or repeated tests, integrity
+errors or unexpected assertions. Six failed text waits used 60.059 s.
+Do not shorten the deadlines. Investigate the underlying mismatches.
+From the local suite, with the prepared stand and a fresh run ID, repeat
+
+```powershell
+pwsh -NoProfile -File ./replay.ps1 -RunnerPython $tv -RunId nd058-092
+uv run --no-project --python $tv python stand/compare.py runs/nd058-084 runs/nd058-092
+uv run --no-project --python $tv testence timing runs/nd058-092 --aggregate --json
+```
+
+Artifacts in the suite under `runs/nd058-092/run.jsonl`,
+`.local/nd058-092-compare.json`, `.local/nd058-092-inspect.json`,
+`.local/nd058-092-op1.json` and `.local/preflight/nd058-092/`.
+The isolated kitchen check passed. The training workspace had no
+active materials or linked locations after the run.
