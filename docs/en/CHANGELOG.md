@@ -5,6 +5,11 @@ See [PyPI](https://pypi.org/project/testence/) for published versions and
 
 ## Unreleased
 
+- `testence plan prepare --http-workers 2` overlaps independent HTTP
+  checks on request. The default stays serial. Invalid HTTP status
+  lists and malformed URLs fail validation. Unexpected probe exceptions
+  report their type without potentially sensitive request details.
+
 - Set `emulation.device_scale_factor` before launch to preserve density
   and resolution-dependent styles across screenshots in owned contexts.
 

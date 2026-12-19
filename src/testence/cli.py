@@ -365,6 +365,13 @@ def main(argv: list[str] | None = None) -> int:
     p_plan_prepare.add_argument("--profile", default=None)
     p_plan_prepare.add_argument("--backend", default="playwright-cdp")
     p_plan_prepare.add_argument(
+        "--http-workers",
+        type=int,
+        choices=(1, 2),
+        default=1,
+        help="concurrent readiness GETs for independent endpoints (default 1, fixes require 1)",
+    )
+    p_plan_prepare.add_argument(
         "--apply-fixes",
         action="store_true",
         help="run explicitly configured argv fix recipes, then recheck",
@@ -1411,6 +1418,7 @@ def main(argv: list[str] | None = None) -> int:
                 profile=args.profile,
                 backend=args.backend,
                 apply_fixes=args.apply_fixes,
+                http_workers=args.http_workers,
             )
         except (ContractError, OSError, ReadinessError, ValueError) as exc:
             print(f"plan prepare failed: {exc}", file=sys.stderr)

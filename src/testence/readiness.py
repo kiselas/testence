@@ -212,26 +212,45 @@ def _run_check(check: dict[str, Any], *, project: Path, settings: Settings) -> t
             raise ReadinessError(f"readiness check {check['id']}.path leaves the project root")
         return path.is_file(), f"file {'exists' if path.is_file() else 'is missing'}: {raw_path}"
 
+    url, statuses, timeout_ms = _http_parameters(check, settings)
+    return _http_get(check, settings, url, statuses, timeout_ms)
+
+
+def _http_parameters(check: dict[str, Any], settings: Settings) -> tuple[str, set[int], int]:
     path_or_url = check.get("url", check.get("path"))
     if not isinstance(path_or_url, str) or not path_or_url:
         raise ReadinessError(f"readiness check {check['id']} needs url or path")
-    if not urlparse(path_or_url).scheme and not settings.base_url:
+    try:
+        relative = not urlparse(path_or_url).scheme
+        url = urljoin(settings.base_url.rstrip("/") + "/", path_or_url.lstrip("/"))
+        parsed = urlsplit(url)
+        _ = parsed.port
+    except ValueError:
+        raise ReadinessError(f"readiness check {check['id']} has an invalid URL") from None
+    if relative and not settings.base_url:
         raise ReadinessError(
             f"readiness check {check['id']} uses a relative path but profile base_url is empty"
         )
-    url = urljoin(settings.base_url.rstrip("/") + "/", path_or_url.lstrip("/"))
-    if urlparse(url).scheme not in {"http", "https"}:
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ReadinessError(f"readiness check {check['id']} URL must use http or https")
-    report_url = _safe_url(url)
     statuses_raw = check.get("status", 200)
-    statuses = {statuses_raw} if isinstance(statuses_raw, int) else set(statuses_raw or [])
-    if not statuses or not all(isinstance(item, int) and 100 <= item <= 599 for item in statuses):
+    values = statuses_raw if isinstance(statuses_raw, list) else [statuses_raw]
+    if not values or not all(type(item) is int and 100 <= item <= 599 for item in values):
         raise ReadinessError(
             f"readiness check {check['id']}.status must be an HTTP status or array"
         )
     timeout_ms = check.get("timeout_ms", min(settings.timeout_ms, 5_000))
     if not isinstance(timeout_ms, int) or not 100 <= timeout_ms <= 30_000:
         raise ReadinessError(f"readiness check {check['id']}.timeout_ms must be 100..30000")
+    if check.get("json_pointer") is not None and not isinstance(check["json_pointer"], str):
+        raise ReadinessError(f"readiness check {check['id']}.json_pointer must be a string")
+    return url, set(values), timeout_ms
+
+
+def _http_get(
+    check: dict[str, Any], settings: Settings, url: str, statuses: set[int], timeout_ms: int
+) -> tuple[bool, str]:
+    report_url = _safe_url(url)
     context = None
     if not settings.verify_tls:
         context = ssl._create_unverified_context()  # noqa: SLF001 - mirrors browser setting
@@ -258,8 +277,6 @@ def _run_check(check: dict[str, Any], *, project: Path, settings: Settings) -> t
         return False, f"GET {report_url} returned {status}; expected {sorted(statuses)}"
     pointer = check.get("json_pointer")
     if pointer is not None:
-        if not isinstance(pointer, str):
-            raise ReadinessError(f"readiness check {check['id']}.json_pointer must be a string")
         if len(body) > 1_048_576:
             return False, f"GET {report_url} response exceeds 1 MiB"
         try:
@@ -305,6 +322,49 @@ def _apply_fix(check: dict[str, Any], *, project: Path) -> dict[str, Any]:
     }
 
 
+def _initial_checks(
+    config: ReadinessConfig, root: Path, settings: Settings, http_workers: int
+) -> dict[str, dict[str, Any]]:
+    def observe(check: dict[str, Any]) -> dict[str, Any]:
+        started = time.perf_counter()
+        try:
+            ok, detail = _run_check(check, project=root, settings=settings)
+        except ReadinessError:
+            raise
+        except Exception as exc:
+            # HTTP libraries may embed the full request URL in the exception.
+            ok, detail = False, type(exc).__name__
+        return {
+            "id": check["id"],
+            "type": check["type"],
+            "ok": ok,
+            "detail": detail,
+            "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+        }
+
+    if http_workers == 1:
+        return {check["id"]: observe(check) for check in config.checks}
+
+    from concurrent.futures import ThreadPoolExecutor
+    from itertools import groupby
+
+    results = {}
+    with ThreadPoolExecutor(max_workers=http_workers) as pool:
+        for kind, group in groupby(config.checks, key=lambda item: item["type"]):
+            if kind != "http":
+                for check in group:
+                    results[check["id"]] = observe(check)
+                continue
+            # Validate the whole group before starting any request in it.
+            batch = list(group)
+            for check in batch:
+                _http_parameters(check, settings)
+            # map returns in declaration order. Drain before any file/env check.
+            for row in pool.map(observe, batch):
+                results[row["id"]] = row
+    return results
+
+
 def prepare_plan(
     plan_path: Path | str,
     project: Path | str = ".",
@@ -312,8 +372,14 @@ def prepare_plan(
     profile: str | None = None,
     backend: str = "playwright-cdp",
     apply_fixes: bool = False,
+    http_workers: int = 1,
 ) -> dict[str, Any]:
-    """Return a bounded, secret-safe readiness report without starting a browser."""
+    """Prepare a plan. Opt into two workers only for independent read-only HTTP probes."""
+
+    if type(http_workers) is not int or http_workers not in (1, 2):
+        raise ReadinessError("http_workers must be 1 or 2")
+    if apply_fixes and http_workers != 1:
+        raise ReadinessError("apply_fixes requires serial checks (http_workers=1)")
 
     started = time.perf_counter()
     phase_started = started
@@ -340,22 +406,7 @@ def prepare_plan(
     )
 
     phase_started = time.perf_counter()
-    results: dict[str, dict[str, Any]] = {}
-    for check in config.checks:
-        check_started = time.perf_counter()
-        try:
-            ok, detail = _run_check(check, project=root, settings=settings)
-        except ReadinessError:
-            raise
-        except Exception as exc:
-            ok, detail = False, f"{type(exc).__name__}: {exc}"
-        results[check["id"]] = {
-            "id": check["id"],
-            "type": check["type"],
-            "ok": ok,
-            "detail": detail,
-            "duration_ms": round((time.perf_counter() - check_started) * 1000, 1),
-        }
+    results = _initial_checks(config, root, settings, http_workers)
     timings["checks_ms"] = round((time.perf_counter() - phase_started) * 1000, 1)
 
     phase_started = time.perf_counter()

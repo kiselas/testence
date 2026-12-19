@@ -60,6 +60,190 @@ def _write_settings(path: Path, readiness: dict) -> None:
     )
 
 
+def _http_plan(tmp_path, checks):
+    plan = _write_plan(tmp_path / "plan.json")
+    _write_settings(
+        tmp_path / "testence.json",
+        {
+            "schema": "testence/readiness/1",
+            "oracle_adapters": ["api"],
+            "checks": checks,
+            "scenarios": {"checkout": [item["id"] for item in checks]},
+        },
+    )
+    return plan
+
+
+def _http(name):
+    return {"id": name, "type": "http", "path": "/" + name + "?token=private"}
+
+
+@pytest.mark.parametrize("kind", ["file", "env"])
+def test_http_workers_preserve_order_and_barriers(tmp_path, monkeypatch, kind):
+    from threading import Event, Lock, get_ident
+
+    gate = (
+        {"id": "gate", "type": kind, "path": "seed"}
+        if kind == "file"
+        else {"id": "gate", "type": kind, "variables": ["SEED"]}
+    )
+    checks = [_http("slow"), _http("fast"), _http("third"), gate, _http("after")]
+    plan = _http_plan(tmp_path, checks)
+    main_thread = get_ident()
+    seen = []
+    issues = []
+    done = Event()
+    lock = Lock()
+    active = set()
+
+    def probe(check, **kwargs):
+        name = check["id"]
+        with lock:
+            active.add(name)
+            if len(active) > 2:
+                issues.append("worker limit exceeded")
+            if name == "gate" and (
+                set(seen) != {"slow", "fast", "third"} or get_ident() != main_thread
+            ):
+                issues.append("crossed barrier")
+            if name == "after" and "gate" not in seen:
+                issues.append("started early")
+        if name == "slow" and not done.wait(timeout=4):
+            issues.append("did not overlap")
+        with lock:
+            seen.append(name)
+            active.remove(name)
+        if name == "fast":
+            done.set()
+        return name != "slow", name
+
+    monkeypatch.setattr("testence.readiness._run_check", probe)
+    result = prepare_plan(plan, tmp_path, http_workers=2)
+    assert not issues and seen.index("fast") < seen.index("slow")
+    assert sorted(seen) == sorted(c["id"] for c in checks)
+    assert [row["detail"] for row in result["checks"]] == [c["id"] for c in checks]
+    assert result["status"] == "blocked"
+    assert [x["detail"] for x in result["scenarios"][0]["blockers"]] == ["slow"]
+    validate_document(result, "readiness-report.schema.json")
+
+
+def test_http_default_stays_on_caller_thread(tmp_path, monkeypatch):
+    from threading import get_ident
+
+    plan = _http_plan(tmp_path, [_http("first"), _http("second")])
+    seen = []
+
+    def probe(check, **kwargs):
+        seen.append((check["id"], get_ident()))
+        return True, "ok"
+
+    monkeypatch.setattr("testence.readiness._run_check", probe)
+    assert prepare_plan(plan, tmp_path)["status"] == "ready"
+    assert seen == [("first", get_ident()), ("second", get_ident())]
+
+
+def test_http_workers_keep_blockers_and_fresh_reads(tmp_path, monkeypatch, capsys):
+    class Response(BytesIO):
+        status = 200
+
+    class Limited(Response):
+        status = 429
+
+    plan = _http_plan(
+        tmp_path,
+        [
+            _http("limit"),
+            {**_http("timeout"), "timeout_ms": 125},
+            {**_http("seed"), "json_pointer": "/exists", "equals": True},
+        ],
+    )
+    hits = []
+    valid = True
+
+    def request(req, *, timeout, context):
+        hits.append((req.selector, timeout))
+        if req.selector.startswith("/limit"):
+            return Limited()
+        if req.selector.startswith("/timeout"):
+            raise TimeoutError("private")
+        return Response(json.dumps({"exists": valid}).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    args = ["plan", "prepare", str(plan), "--project", str(tmp_path), "--json"]
+    reports = []
+    for options in [[], ["--http-workers", "2"]]:
+        assert main(args + options) == 3
+        report = json.loads(capsys.readouterr().out)
+        assert "private" not in json.dumps(report)
+        assert "429" in report["checks"][0]["detail"]
+        assert "TimeoutError" in report["checks"][1]["detail"]
+        assert report["checks"][2]["ok"] is True
+        del report["timings"]
+        for check in report["checks"]:
+            del check["duration_ms"]
+        reports.append(report)
+    assert reports[0] == reports[1]
+    valid = False
+    result = prepare_plan(plan, tmp_path, http_workers=2)
+    assert len(result["scenarios"][0]["blockers"]) == 3
+    assert len(hits) == 9
+    assert hits.count(("/timeout?token=private", 0.125)) == 3
+
+
+@pytest.mark.parametrize("workers", [0, -1, 3, 2.0, True, None, "2"])
+def test_reject_invalid_worker_limit_before_network(tmp_path, workers):
+    with pytest.raises(ReadinessError, match="http_workers"):
+        prepare_plan(tmp_path / "absent", tmp_path, http_workers=workers)
+
+
+def test_http_workers_no_fixes_or_invalid_config(tmp_path, monkeypatch):
+    plan = _http_plan(tmp_path, [{**_http("bad"), "timeout_ms": 0}, _http("other")])
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: pytest.fail("unexpected request"))
+    with pytest.raises(ReadinessError, match="apply_fixes"):
+        prepare_plan(plan, tmp_path, http_workers=2, apply_fixes=True)
+    with pytest.raises(ReadinessError, match="timeout_ms"):
+        prepare_plan(plan, tmp_path, http_workers=2)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"timeout_ms": 99},
+        {"url": "https://qa.example.test:invalid"},
+        {"json_pointer": 42},
+        {"status": 200.0},
+        {"status": [200, []]},
+        {"status": [200, 200.0]},
+    ],
+)
+def test_invalid_last_http_check_stops_whole_group(tmp_path, monkeypatch, change):
+    plan = _http_plan(tmp_path, [_http("first"), {**_http("bad"), **change}])
+    contacted = []
+
+    def request(*args, **kwargs):
+        contacted.append(True)
+        raise TimeoutError
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    with pytest.raises(ReadinessError, match="bad"):
+        prepare_plan(plan, tmp_path, http_workers=2)
+    assert not contacted
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_probe_exception_does_not_disclose_url(tmp_path, monkeypatch, workers):
+    plan = _http_plan(tmp_path, [_http("one"), _http("two")])
+
+    def request(req, **kwargs):
+        raise RuntimeError(req.full_url)
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    result = prepare_plan(plan, tmp_path, http_workers=workers)
+    assert "private" not in json.dumps(result)
+    assert result["status"] == "blocked"
+    assert [row["detail"] for row in result["checks"]] == ["RuntimeError", "RuntimeError"]
+
+
 def test_prepare_reports_ready_without_starting_a_browser(tmp_path, monkeypatch):
     plan = _write_plan(tmp_path / "plan.json")
     fixture = tmp_path / "seed.ready"

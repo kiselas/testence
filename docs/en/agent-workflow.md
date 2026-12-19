@@ -196,6 +196,15 @@ calls the same validation and readiness functions in a loop and saves both
 reports per file. Start a new process for each environment. Keep each plan's
 checks fresh even when the previous plan used the same target.
 
+For **independent read-only GETs**, `testence plan prepare plan.md --http-workers 2`
+allows up to two concurrent probes within each group of adjacent HTTP checks.
+Python callers can pass `http_workers=2` to `prepare_plan`. Results stay in
+declaration order. File and environment checks run between finished groups.
+Use the default of one worker for order-sensitive checks, rate-limited services
+and `--apply-fixes`. Worker count only affects preparation. Every plan still
+reads each prerequisite afresh. With overlap, compare wall time using
+`timings.checks_ms` instead of summing individual durations.
+
 A readiness check may define `fix: {"argv": [...], "cwd": ".", "timeout_ms": 120000}`.
 After the blocked report has been reviewed and the project-owned recipe is authorized,
 rerun with `--apply-fixes`. Testence executes the argument array directly without a shell,
