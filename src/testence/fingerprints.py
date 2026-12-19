@@ -92,10 +92,14 @@ class FingerprintStore:
     def holds(self, test_id: str, intent: str, target: str) -> bool:
         """Whether the store has this step's fingerprint, taken for this same target."""
         entry = self._data.get(self._key(test_id, intent))
-        if not isinstance(entry, dict) or not entry.get("fingerprint"):
+        if not isinstance(entry, dict) or entry.get("target_masked"):
+            return False
+        fingerprint = entry.get("fingerprint")
+        if not isinstance(fingerprint, dict) or not fingerprint:
             return False
         recorded = sanitize_text(target, secrets=self._redact_values, policy=self._policy)
-        return entry.get("target") == recorded
+        # Two different selectors may have the same redacted description.
+        return target == recorded and entry.get("target") == recorded
 
     def get(self, test_id: str, intent: str) -> dict[str, Any] | None:
         entry = self._data.get(self._key(test_id, intent))
@@ -104,13 +108,16 @@ class FingerprintStore:
         # remains useful until the case is observed and recorded under its nodeid.
         if entry is None and "::" in test_id:
             entry = self._data.get(self._key(test_id.rsplit("::", 1)[-1], intent))
-        return entry.get("fingerprint") if entry else None
+        fingerprint = entry.get("fingerprint") if isinstance(entry, dict) else None
+        return fingerprint if isinstance(fingerprint, dict) and fingerprint else None
 
     def record(self, test_id: str, intent: str, target: str, fingerprint: dict[str, Any]) -> None:
         if not fingerprint:
             return
+        recorded = sanitize_text(target, secrets=self._redact_values, policy=self._policy)
         self._data[self._key(test_id, intent)] = {
-            "target": sanitize_text(target, secrets=self._redact_values, policy=self._policy),
+            "target": recorded,
+            **({"target_masked": True} if target != recorded else {}),
             "fingerprint": sanitize(fingerprint, secrets=self._redact_values, policy=self._policy),
         }
         self._dirty = True
@@ -134,6 +141,7 @@ class FingerprintStore:
 
 def _read_json(path: Path) -> dict[str, Any]:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
         return {}  # a corrupt cache must never fail a run

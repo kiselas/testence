@@ -32,8 +32,11 @@
    [S8-80](../audits/2026-12-19/assertion-costs/README.md) measured a
    3.30–4.06 ms difference between the adapter and bound Actions medians.
    Fingerprints took 2.71–2.97 ms and three emissions took 1.03–1.18 ms
-   per check on the probe. Compare fresh and stored baselines. Preserve
-   every binding, strictness check, rendered text check and deadline.
+   per check on the probe. [S8-81](../audits/2026-12-19/css-fingerprints/README.md)
+   saved a median paired 6.90% over 36 blocks of 16 CSS assertions with
+   fresh snapshots. Only 317 of 1531 recorded menu snapshots matched the
+   selector shape. Measure mixed scopes and writer overhead separately.
+   Preserve every binding, strictness check, rendered text check and deadline.
 
 This roadmap builds Testence as **agent-native UI verification**: a coding agent is the
 primary operator, while deterministic execution, inspectable artifacts and owner-defined

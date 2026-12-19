@@ -5,6 +5,11 @@ See [PyPI](https://pypi.org/project/testence/) for published versions and
 
 ## Unreleased
 
+- On Playwright 1.62.0, fresh diagnostic fingerprints for simple top-level
+  CSS selectors use one page evaluation. Actions and assertions keep their
+  original locators. Masked targets and malformed cache entries force a
+  new diagnostic read in `once` mode.
+
 - `verify` and `diff_views` reject non-mapping inputs before recording a
   result, including an invalid actual value with zero expected fields.
   Compare ordered lists by passing `{"items": rows}` on both sides.

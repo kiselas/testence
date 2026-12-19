@@ -263,3 +263,115 @@ def test_testid_snapshot_uses_one_read_even_for_absence(browser, monkeypatch, tr
     assert browser.element_fingerprint(Target("testid", "save"))["id"] == "real"
     assert browser.element_fingerprint(Target("testid", "missing")) == {}
     assert calls == ["locator" if traced else "page"] * 2
+
+
+@pytest.mark.parametrize(
+    "selector", ["#pay", ".cta", "button.primary.cta", "button", "button#pay.cta"]
+)
+def test_simple_css_fingerprint_matches_playwright_including_shadows(
+    browser, selector, monkeypatch
+):
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser._require_page()
+    page.goto("about:blank")
+    page.set_content("""<!doctype html><main></main>
+        <button id=pay class="primary cta">Light</button>
+        <script>
+        const outer=document.querySelector('main').attachShadow({mode:'open'});
+        outer.innerHTML='<div></div><button id=pay class="primary cta">Outer</button>';
+        outer.querySelector('div').attachShadow({mode:'open'}).innerHTML =
+            '<button id=pay class="primary cta">Inner</button>';
+        </script>""")
+    evaluate = page.evaluate
+    calls = []
+
+    def count(expression, arg):
+        calls.append(arg)
+        return evaluate(expression, arg)
+
+    monkeypatch.setattr(page, "evaluate", count)
+    for expected in ("Light", "Outer", "Inner", None):
+        locator = page.locator(selector)
+        reference = locator.evaluate_all(browser._FIRST_FINGERPRINT) or {}
+        assert reference.get("text") == expected
+        assert browser.element_fingerprint(Target("css", selector)) == reference
+        if expected:
+            locator.first.evaluate("el=>el.remove()")
+    assert len(calls) == 4
+
+
+def test_complex_css_and_nondefault_scopes_use_locator_snapshots(browser, monkeypatch):
+    from testence.engine import playwright_wait
+
+    page = browser._require_page()
+    page.goto("about:blank")
+    page.set_content("""<!doctype html><section><button id=pay>Buy</button></section>
+       <iframe srcdoc="<button id='pay'>Frame</button>"></iframe>""")
+    page.frame_locator("iframe").locator("#pay").wait_for()
+    calls = []
+    evaluate = page.evaluate
+
+    def count(expression, arg):
+        calls.append(arg)
+        return evaluate(expression, arg)
+
+    monkeypatch.setattr(page, "evaluate", count)
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    for target in (
+        Target("css", "section button"),
+        Target("css", "button:has-text('Buy')"),
+        Target("css", "button, .unknown"),
+        Target("css", "[id=pay]"),
+        Target("css", "#pay", within=Target("css", "section")),
+        Target("css", "#pay", nth=0),
+        Target("role", "button", name="Buy"),
+    ):
+        assert browser.element_fingerprint(target)["text"] == "Buy"
+    with browser.frame(Target("css", "iframe")):
+        assert browser.element_fingerprint(Target("css", "#pay"))["text"] == "Frame"
+    with monkeypatch.context() as trace:
+        trace.setattr(browser, "_tracing", True)
+        assert browser.element_fingerprint(Target("css", "#pay"))["text"] == "Buy"
+    monkeypatch.setattr(playwright_wait, "_driver_version", "untested")
+    assert browser.element_fingerprint(Target("css", "#pay"))["text"] == "Buy"
+    assert not calls
+
+
+def test_failed_css_snapshot_is_not_replayed(browser, monkeypatch):
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser._require_page()
+    page.goto("about:blank")
+    page.set_content('<button id="ready">Ready</button>')
+    calls = []
+
+    def broken(expression, arg):
+        calls.append(arg)
+        raise RuntimeError("execution context destroyed")
+
+    monkeypatch.setattr(page, "evaluate", broken)
+    assert browser.element_fingerprint(Target("css", "#ready")) == {}
+    assert len(calls) == 1
+
+
+def test_green_css_reads_keep_the_latest_fingerprint(browser, tmp_path, monkeypatch):
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser._require_page()
+    page.goto("about:blank")
+    page.set_content('<button id="ready">Ready</button>')
+    store = FingerprintStore(tmp_path / "fp.json", worker="")
+    with EvidenceWriter(tmp_path) as writer:
+        actions = Actions(browser, writer, "test", store=store)
+        target = Target("css", "#ready")
+        for label in ("First", "Second"):
+            page.locator("#ready").evaluate("(el,text) => el.textContent = text", label)
+            actions.expect_visible(target, "visible")
+            assert store.get("test", "visible")["text"] == label
+        page.locator("#ready").evaluate("el => el.remove()")
+        actions.expect_hidden(target, "visible")
+        assert store.get("test", "visible")["text"] == "Second"

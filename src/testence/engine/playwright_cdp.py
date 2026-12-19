@@ -44,7 +44,12 @@ from playwright.sync_api import expect as pw_expect
 from testence._process import ProcessTree
 from testence.config import default_browser_channel
 from testence.engine import outcome_snapshot
-from testence.engine.playwright_wait import is_default_test_id, visible_only, wait_text_candidate
+from testence.engine.playwright_wait import (
+    is_default_test_id,
+    is_simple_css,
+    visible_only,
+    wait_text_candidate,
+)
 from testence.engine.rendered_text import SELECTOR, rendered_text
 
 from .capabilities import Capability
@@ -2901,10 +2906,15 @@ class PlaywrightCdpEngine(Engine):
     _FIRST_FINGERPRINT = f"elements => elements.length ? ({_FINGERPRINT_FN})(elements[0]) : null"
     # Diagnostic snapshot only. Look for an exact match in the light DOM
     # before visiting open shadow trees in host order. Never wait for a node.
-    _TEST_ID_FINGERPRINT = """id => {
-        const simple = /^[A-Za-z0-9_-]+$/.test(id);
+    _DIRECT_FINGERPRINT = """([id, css]) => {
+        const simple = !css && /^[A-Za-z0-9_-]+$/.test(id);
         const first = root => {
-            if (simple) {
+            if (css) {
+                // Playwright's CSS evaluator visits the light DOM first, then
+                // recurses into open roots in host order. No combinators here.
+                const node = root.querySelectorAll(css)[0];
+                if (node) return node.matches(css) ? node : null;
+            } else if (simple) {
                 const node = root.querySelector('[data-testid="' + id + '"]');
                 if (node) return node;
             } else {
@@ -3015,17 +3025,22 @@ class PlaywrightCdpEngine(Engine):
         """
         try:
             locator = self._locate(target)
-            if (
-                target.kind == "testid"
-                and target.within is None
+            direct = (
+                target.within is None
                 and target.nth is None
                 and self._scope is self._page
                 and not self._tracing
-                and is_default_test_id(locator, target.value)
-            ):
-                fingerprint = self._require_page().evaluate(self._TEST_ID_FINGERPRINT, target.value)
+            )
+            if direct and target.kind == "testid" and is_default_test_id(locator, target.value):
+                fingerprint = self._require_page().evaluate(
+                    self._DIRECT_FINGERPRINT, [target.value, None]
+                )
                 if not isinstance(fingerprint, dict) or fingerprint.get("testid") != target.value:
                     return {}
+            elif direct and target.kind == "css" and is_simple_css(locator, target.value):
+                fingerprint = self._require_page().evaluate(
+                    self._DIRECT_FINGERPRINT, [None, target.value]
+                )
             else:
                 fingerprint = locator.evaluate_all(self._FIRST_FINGERPRINT)
             return fingerprint if self._valid_fingerprint(fingerprint) else {}
