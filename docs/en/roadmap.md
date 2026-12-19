@@ -17,6 +17,10 @@
    opened 80 connections for 96 requests through Vite. Its median was
    5.25% higher. Direct catalog requests also showed no clear advantage.
    Keep the transport and original application origin.
+   [S8-82](../audits/2026-12-19/responsive-menu/README.md) removed 18 redundant
+   scrolls from one local dialog scenario. Median paired savings were 3.51%
+   in the test body and 1.13% for its process. Much of the wait moved to
+   visibility checks. Evaluate authoring hints with an offscreen control.
 2. **Missed defects.** Keep stale results, simultaneous outcomes and lost
    writes as negative controls. A 1,225 px overflow failed the bound mobile
    layout assertion while three ordinary layouts passed. A late stale dish
@@ -24,6 +28,8 @@
    control, a second tab overwrote the price. Both display checks passed
    and only the independent read detected the lost update. A same-size
    image substitution passed visibility and failed the pixel comparison.
+   An extra image download left all 43 UI checks green. Compare changed
+   assertions on already failing scenarios separately from negative proof.
 3. **Diagnosis and authoring.** [S8-75](../audits/2026-12-19/diagnostic-sources/README.md)
    exposes invisible separators and the comparison source.
    [S8-78](../audits/2026-12-19/wait-outcomes/README.md) splits engine cost by
