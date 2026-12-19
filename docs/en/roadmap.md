@@ -47,10 +47,13 @@
    measured median paired reductions of 65.40% in isolated team fixture
    time and 33.45% in a block of 26 readiness probes. A venue list 500
    and a lost primary position were detected independently. Keep the
-   one-process fixture in the client. S8-92 will compare all 46 plan
-   receipts with two independent reads in flight before changing normal
-   serial preparation. Reject drift and any new failure. Profile menu
-   setup and first-page work separately from browser context creation.
+   one-process fixture in the client.
+   [S8-92](../audits/2026-12-20/readiness-window/README.md) measured
+   31.98% median paired savings in four pairs of 46 complete preparations.
+   All non-timing fields and 1,054 bound outcomes matched. The single
+   full replay took 20.13 s longer. Keep HTTP overlap opt-in. S8-93
+   should measure dashboard render and observation latency separately
+   while retaining owner and venue checks.
 2. **Missed defects.** Keep stale results, simultaneous outcomes and lost
    writes as negative controls. A 1,225 px overflow failed the bound mobile
    layout assertion while three ordinary layouts passed. A late stale dish
