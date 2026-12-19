@@ -11,18 +11,22 @@
    including build cost before selecting a replay server.
    [S8-77](../audits/2026-12-19/serial-readiness/README.md) reduced median
    preparation from 16.09 to 4.55 s for 16 plans. Keep the 192 checks fresh.
-   Next measure how much time file parsing and HTTP calls take separately.
+   [S8-79](../audits/2026-12-19/menu-readiness/README.md) measured 5668 ms
+   of HTTP work and 9 ms of plan parsing in 23 preparations. Separate
+   request setup from response latency before changing the transport.
 2. **Missed defects.** Keep stale results, simultaneous outcomes and lost
    writes as negative controls. A 1,225 px overflow failed the bound mobile
    layout assertion while three ordinary layouts passed. A late stale dish
    failed the menu check after the fresh catalog read passed. In the reverse
    control, a second tab overwrote the price. Both display checks passed
-   and only the independent read detected the lost update.
+   and only the independent read detected the lost update. A same-size
+   image substitution passed visibility and failed the pixel comparison.
 3. **Diagnosis and authoring.** [S8-75](../audits/2026-12-19/diagnostic-sources/README.md)
    exposes invisible separators and the comparison source.
    [S8-78](../audits/2026-12-19/wait-outcomes/README.md) splits engine cost by
-   operation outcome. Compare the largest successful operation across paired
-   runs on the same fixtures, recording failure time separately. Keep every
+   operation outcome. On the local menu the first text check took a median
+   550 ms and the same check after rendering took 12 ms. Compare the
+   Playwright adapter with Actions on ready and changing content. Keep every
    bound assertion, negative control and deadline unchanged.
 
 This roadmap builds Testence as **agent-native UI verification**: a coding agent is the
