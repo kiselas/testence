@@ -141,3 +141,144 @@ passed, 4 skipped and one warning from the deliberate secret-in-test-ID
 case. The loopback server logged a request exception during the suite.
 The pytest process completed normally. These results cover framework
 execution, independently of NextDish's bound UI verdicts.
+
+## Follow-up · Connection reuse on the Vite endpoint
+
+NextDish `a193b1b9` on the same host, before the next browser run.
+A throwaway diagnostic compared the 12 readiness GETs in the order
+declared by the local harness. One warm-up block and four ABBA blocks
+were run without browser traffic. The first path used Python urlopen.
+The other used one HTTPConnection object for the 12 requests in each
+block. The response bodies matched the warm-up by digest in all 192
+measured calls. No credentials were sent.
+
+| Block time in ms | Eight observations | Median |
+|---|---|---:|
+| urlopen | 346.39, 322.70, 341.76, 293.33, 240.98, 355.94, 290.93, 293.93 | 308.31 |
+| HTTPConnection | 293.24, 354.68, 357.18, 388.71, 294.31, 386.14, 259.01, 265.11 | 324.50 |
+
+The direct client opened 80 connections for 96 GETs. Median block
+time was 5.25% higher and the distributions overlapped. This sample
+provides no reason to switch the default transport. The diagnostic
+covers only successful responses from a known synthetic loopback
+fixture. It cannot establish redirect, error or TLS equivalence.
+The next experiment should separate Vite proxy time from application
+response time before revisiting transport changes. Preserve all fresh
+reads and late failure detection.
+
+From `D:/Projects/ai_rest_gid_nd058/tests_e2e/testence`, with the local
+stand running and the environment described above, the command was
+`uv run --no-project --python $tv python .local/connection880.py`.
+The ignored log is `.local/connection880.log`.
+
+```python
+"""Direct HTTP transport diagnostic. Never supply credentials or follow a redirect."""
+import collections
+import hashlib
+import http.client
+import json
+import statistics
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import urlopen
+
+host = '127.0.0.1'
+port = 15158
+root = f"http://{host}:{port}"
+settings = json.loads(Path('testence.json').read_text(encoding="utf-8"))
+assert root == settings['base_url']
+paths = [c['path'] for c in settings['readiness']['checks'] if c['type']=='http']
+assert len(paths)==12
+assert all(path.startswith('/') and not path.startswith('//') and not urlsplit(path).netloc for path in paths)
+
+class Session(http.client.HTTPConnection):
+    connects=0
+    def connect(self):
+        self.connects += 1
+        return super().connect()
+
+def run(kind):
+    samples=[]
+    started=time.perf_counter()
+    client=Session(host,port,timeout=5)
+    try:
+        for path in paths:
+            if kind=='stdlib':
+                response=urlopen(root+path,timeout=5)
+                assert response.url==root+path
+            else:
+                client.request('GET',path,headers={'User-Agent':'Python-urllib/3.13'})
+                response=client.getresponse()
+            with response:
+                body=response.read(1048577)
+                assert len(body)<=1048576 and response.status==200
+                samples.append(hashlib.sha256(body).digest())
+    finally:
+        client.close()
+    return (time.perf_counter()-started)*1000,client.connects,samples
+
+if __name__=='__main__':
+    expected=run("stdlib")[2]
+    totals=collections.defaultdict(list)
+    mismatches=collections.Counter()
+    counts=collections.Counter()
+    for _ in range(4):
+        for kind in ("stdlib","direct","direct","stdlib"):
+            elapsed,connects,digests=run(kind)
+            totals[kind].append(round(elapsed,2))
+            counts[kind]+=connects
+            for index,(a,b) in enumerate(zip(digests,expected,strict=True)):
+                if a!=b:mismatches[(kind,index)]+=1
+    for kind,runs in totals.items():
+        print(kind,runs,"p50",round(statistics.median(runs),2))
+    print("direct opens",counts['direct'],"over",len(totals['direct'])*len(paths),"calls")
+    print("changed",dict(mismatches))
+```
+
+## Follow-up · Proxy comparison
+
+A second diagnostic measured the ten catalog endpoints on fresh
+connections through Vite (15158) and directly on the same local
+Uvicorn instance (18058). The two HTML routes were excluded from
+both diagnostic arms. No changes were made to readiness or to the
+separate full replay. The 160 measured response digests matched.
+The eight block medians were 271.48 ms via Vite and 289.41 ms direct
+per ten calls. This run does not isolate a positive proxy cost against
+the observed host variation. Preserve the actual application origin
+in readiness. Prioritize measuring fingerprint and evidence spans.
+
+Use `uv run --no-project --python $tv python .local/proxy880.py` from
+the same directory, with the preceding diagnostic in the same folder.
+The ignored log is `.local/proxy880.log`.
+
+```python
+from connection880 import paths, host, port, Session, statistics, time, hashlib
+import collections
+def block(p):
+    rows = []
+    start=time.perf_counter()
+    for path in paths:
+        if not path.startswith('/api/'):
+            continue
+        client=Session(host,p,timeout=5)
+        try:
+            client.request('GET',path)
+            with client.getresponse() as r:
+                body=r.read(1048577)
+                assert r.status==200 and len(body)<=1048576
+                rows.append(hashlib.sha256(body).digest())
+        finally:
+            client.close()
+    assert len(rows)==10
+    return round((time.perf_counter()-start)*1000,2),rows
+baseline=block(port)[1]
+values=collections.defaultdict(list)
+for _ in range(4):
+    for p in (port,18058,18058,port):
+        elapsed,rows=block(p)
+        assert rows==baseline
+        values[p].append(elapsed)
+for p,blocks in values.items():
+    print(p,blocks,round(statistics.median(blocks),2))
+```

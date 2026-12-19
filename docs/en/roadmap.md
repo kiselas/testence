@@ -13,7 +13,10 @@
    preparation from 16.09 to 4.55 s for 16 plans. Keep the 192 checks fresh.
    [S8-79](../audits/2026-12-19/menu-readiness/README.md) measured 5668 ms
    of HTTP work and 9 ms of plan parsing in 23 preparations. Separate
-   request setup from response latency before changing the transport.
+   request setup from response latency. [The connection reuse trial](../audits/2026-12-19/assertion-costs/README.md)
+   opened 80 connections for 96 requests through Vite. Its median was
+   5.25% higher. Direct catalog requests also showed no clear advantage.
+   Keep the transport and original application origin.
 2. **Missed defects.** Keep stale results, simultaneous outcomes and lost
    writes as negative controls. A 1,225 px overflow failed the bound mobile
    layout assertion while three ordinary layouts passed. A late stale dish
