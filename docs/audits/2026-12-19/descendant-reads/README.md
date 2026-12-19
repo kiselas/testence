@@ -98,3 +98,68 @@ Invoke-DescendantCheck full @('pytest','-q',"--basetemp=$z/full-tmp")
   from the synthetic case in `test_secret_outside_values.py`, 1052.59 s,
   exit 0. See `full.log`. The run started on December 19 and finished
   on December 20 local time.
+
+## Local mixed screen check
+
+On December 20 the same Testence code at 30a66f4 ran against NextDish
+tests 0ccf6cf2. Its scoped reader signed in through the UI, saw the
+dashboard and opened the Academy URL. The document requested
+`/training`, then the application returned the reader to `/dashboard`.
+At both screens the probe compared the four complete, nonempty
+diagnostics of the venue, account, heading and dishes link. Two CSS
+descendants use the new path. A role and an attribute selector retain
+the normal path. Only the time of those four reads is measured. The
+probe discards values and stores counts and durations locally.
+
+Use PowerShell in NextDish `tests_e2e/testence` with its RU stand and
+seed as documented there. The user account has a five-login budget in
+300 seconds. Run each process sequentially. Use fresh IDs on repetition.
+
+```powershell
+$tv="D:/Projects/testence-s873/.venv/Scripts/python.exe"
+. ./stand/local.ps1
+Set-Location $Suite
+. ./stand/credentials.ps1 -AppRoot $Root -RunnerPython $tv
+$env:TESTENCE_DEBUG_PORT='0'
+foreach ($id in 'nd058-089','nd058-090','nd058-091') {
+    $env:ND058_RUN_ID=$id
+    uv run --no-project --python $tv testence run --project . --run-id $id -- test_academy_reader.py -p stand.bench_reader --testence-headless --testence-browser-reuse --basetemp=".local/tmp/$id" -q --tb=short --durations=4
+    if ($LASTEXITCODE) { throw $id }
+    uv run --no-project --python $tv testence inspect "runs/$id" --json > ".local/$id-inspect.json"
+}
+```
+
+A is locator evaluation, B uses the new guard. One warm-up pair per
+screen is excluded. Each screen keeps eight pairs, four AB and four BA.
+Each of the three runs reached all 13 mandatory assertions and was
+verified without integrity errors. See `.local/<id>-reader.json`
+and `runs/<id>/run.jsonl` in the local suite.
+
+| Run | A median ms | B median ms | Median paired saving | B faster |
+|---|---:|---:|---:|---:|
+| nd058-089 | 11.400 | 9.237 | 16.09% | 14/16 |
+| nd058-090 | 13.375 | 10.706 | 17.29% | 16/16 |
+| nd058-091 | 12.603 | 10.075 | 17.50% | 13/16 |
+| Combined | 12.127 | 9.988 | 16.86% | 43/48 |
+
+All 192 pairs of fingerprints matched. The total difference was
+107.171 ms. Do not extrapolate this isolated read result to replay
+time. The uninstrumented `nd058-087` verified 8 UI, 2 API and 3 custom
+assertions. Control `nd058-088` inserted a forbidden link on the final
+dashboard. Only `training-admin.ru.core-244.denied` failed, event 81.
+The control also logged a guest analytics 401 and three console errors.
+A logout is recorded at event 82. The precise cause of that background
+response is unresolved. The normal and instrumented runs had no such
+errors.
+
+## Authoring follow-up
+
+In the client harness at fecb23e3, a typed Actions parameter such as
+`owner_page` now gets the same static check as `ex`. In 18 negative
+examples the old source check let mislabeled dictionary comparisons
+and unsupported assertion bindings through to the inventory check.
+All 18 now stop before launch. The separate-client and nested-function
+control passed. Static checks do not prove that a bound UI step ran.
+Compare another author's project before promoting this local heuristic
+into the framework. Next measure mixed screens where role lookups dominate
+and repeat the live control before extending the CSS grammar.
