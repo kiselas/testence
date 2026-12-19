@@ -5,6 +5,10 @@ See [PyPI](https://pypi.org/project/testence/) for published versions and
 
 ## Unreleased
 
+- Failure previews now identify non-ASCII spaces such as U+00A0 in the
+  browser's inner text. Exact assertions still distinguish them from U+0020.
+  Oracle errors and the HTML report show the declared source, including
+  custom checks, and the report gives a reason for inconclusive reads.
 - `expect_outcome` reads multiple semantic targets in a single Playwright
   query, including mixed role and test ID locators, semantic `within` chains
   and targets in the same frame. A screen transition between reads could

@@ -177,11 +177,14 @@ for (const [name, events] of byTest) {
       <td class="ms">${s.duration_ms} ms</td></tr>`;
   }).join("");
   const oracleRows = oracle.map(o => {
-    const detail = o.ok
-      ? "UI and API agree"
-      : (o.diff || []).map(d =>
-          `${esc(d.field)}: UI ${esc(JSON.stringify(d.ui))} vs API ${esc(JSON.stringify(d.api))}`
-        ).join("<br>");
+    // Older ledgers use ui/api as the wire keys even for custom comparisons.
+    const source = o.oracle_kind ? esc(o.oracle_kind) + " · " : "";
+    const differences = (o.diff || []).map(d =>
+      `${esc(d.field)}: expected ${esc(JSON.stringify(d.ui))}, actual ${esc(JSON.stringify(d.api))}`
+    ).join("<br>");
+    const reason = o.observation?.reason ? " · " + esc(o.observation.reason) : "";
+    const detail = source + (o.ok ? "matched" :
+      differences || (esc(o.observation?.outcome || "failed") + reason));
     return `<tr class="${o.ok ? "" : "fail"}">
       <td>oracle: ${esc(o.name)}</td><td></td>
       <td class="oracle-diff">${detail}</td><td></td></tr>`;

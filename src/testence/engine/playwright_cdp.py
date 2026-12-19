@@ -131,6 +131,22 @@ def _clip(text: str, limit: int = 80) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def _text_preview(raw: str) -> str:
+    """Keep the one-line preview, but disclose spaces hidden by its formatting."""
+    display = repr(_clip(" ".join(raw.split())))
+    # Never echo additional page text. Only annotate internal separators in
+    # the bounded sample, with offsets in the original innerText, not the DOM.
+    sample = raw[:80]
+    marks = [
+        f"innerText[{i}] U+{ord(ch):04X}"
+        for i, ch in enumerate(sample)
+        if not ch.isascii() and ch.isspace()
+    ]
+    if not marks:
+        return display
+    return f"{display} ({', '.join(marks[:3])}; preview uses U+0020)"
+
+
 def _close_deadline() -> float:
     try:
         value = float(os.environ.get("TESTENCE_CLOSE_DEADLINE_S", ""))
@@ -2923,10 +2939,10 @@ class PlaywrightCdpEngine(Engine):
         count = locator.count()
         if count == 1:
             try:
-                text = " ".join(locator.inner_text(timeout=500).split())
+                text = locator.inner_text(timeout=500)
             except Exception:  # noqa: BLE001 - diagnostic only
                 return "1 element matches"
-            return f"1 element matches, showing {_clip(text)!r}"
+            return f"1 element matches, showing {_text_preview(text)}"
         if count > 1:
             texts = []
             for index in range(min(count, 3)):

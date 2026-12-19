@@ -1,5 +1,21 @@
 # Roadmap
 
+## Measured work after 0.1.0
+
+1. **Replay speed.** [S8-73/74](../audits/2026-12-19/outcome-scopes/README.md)
+   measured median paired total savings of 1.82% for mixed selectors and
+   3.10% in frames on a four-worker invoice workload. Retain reproducible
+   small gains. Next compare menu startup, cart interaction and build cost
+   on one worker (S8-76). Require the same bound outcomes in both modes.
+2. **Missed defects.** Keep stale results, simultaneous outcomes and lost
+   writes as negative controls. Next test a real mobile overflow with
+   otherwise correct labels and a visible dish. Require the exact geometry
+   assertion to fail while normal layouts pass.
+3. **Diagnosis and authoring.** [S8-75](../audits/2026-12-19/diagnostic-sources/README.md)
+   exposes invisible separators and the comparison source. Next separate
+   failed waits from passing operations in timing reports. Reconcile both
+   totals with the ledger without double-counting nested steps.
+
 This roadmap builds Testence as **agent-native UI verification**: a coding agent is the
 primary operator, while deterministic execution, inspectable artifacts and owner-defined
 policy remain the trust boundary. AI should reduce authoring and triage cost without

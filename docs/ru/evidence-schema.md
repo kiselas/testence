@@ -80,7 +80,7 @@ pytest-xdist добавляет при `--dist loadgroup`, остаётся sour
 | `step.end` | `step`, `status`, `duration_ms`, `depth`, `children`, `fingerprint`? (зелёный путь; при `evidence.fingerprints: once` только впервые для шага и target), `fingerprint_kept`? (`stored`: не снимался повторно, `once`), `error`?, `navigation`? (`navigate`/`goto`, `ex.open`), `read`? (читалка: сколько прочитано, без самого значения) |
 | `net` | одно на тест с браузером, в конце фазы call: `mutations` [{`method`, `origin`, `path` (идентификаторы как `{id}`), `status`, `failure`?, `request_keys`, `response_keys`, `id_path`?, `reads_after`}], `reads` [{`method`, `path`, `n`, `status`}], `bodies` (был ли включён захват тел). Только имена и формы; читает `testence oracle suggest` |
 | `console` | зарезервировано по той же причине |
-| `oracle` | `name`, `ok`, `diff`? либо typed `expected`/`actual`, `observation` и связанная `operation` |
+| `oracle` | `name`, `ok`, `oracle_kind`? (заявленный источник), `diff`? либо типизированные `expected`/`actual`, `observation` и связанная `operation`. В том числе для `custom` ключи `diff[].ui` и `diff[].api` содержат ожидаемое и фактическое значения. Без `oracle_kind` источник неизвестен. |
 | `persistence.write` | `step`, `assertion_ref`, `method`, `status`, `rule_digest` для записи из браузера. Связанное событие `api.request` получает `write_id`. В oracle и assertion объект `persistence` содержит тот же ID, итоговый `read_id`, хеш замаскированных полей `read_digest` и `calls` либо ошибку `error` |
 | `assertion` | `assertion_id`, `claim_id`, `oracle_kind`, `outcome`, typed/redacted `expected`, `actual` и `source` |
 | `pack` | `dir` (relative), `sections_est_tokens` {aria, network, console, oracle}, `error` |

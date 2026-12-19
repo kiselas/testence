@@ -80,7 +80,7 @@ a deterministic source-derived fallback that does not promise stability across r
 | `step.end` | `step`, `status`, `duration_ms`, `depth`, `children`, `fingerprint`? (green runs; with `evidence.fingerprints: once` only the first time per step and target), `fingerprint_kept`? (`stored`: not taken again, `once`), `error`?, `navigation`? (`navigate`/`goto`, `ex.open`), `read`? (a reader: what it read in size, never the value) |
 | `net` | one per test with a browser, at the end of its call phase: `mutations` [{`method`, `origin`, `path` (identifiers templated as `{id}`), `status`, `failure`?, `request_keys`, `response_keys`, `id_path`?, `reads_after`}], `reads` [{`method`, `path`, `n`, `status`}], `bodies` (whether body capture was on). Names and shapes only; `testence oracle suggest` reads it |
 | `console` | reserved (same) |
-| `oracle` | `name`, `ok`, `diff`?, or typed `expected`/`actual` plus `observation` and bound `operation` |
+| `oracle` | `name`, `ok`, `oracle_kind`? (declared source), `diff`? or typed `expected`/`actual` plus `observation` and bound `operation`. The wire keys `diff[].ui` and `diff[].api` hold expected and actual values even for custom checks. Without `oracle_kind` the source is unknown. |
 | `persistence.write` | `step`, `assertion_ref`, `method`, `status`, `rule_digest` for the reviewed browser mutation. The associated `api.request` carries `write_id`. The oracle and assertion share a `persistence` object with that ID, final `read_id`, digest of masked fields `read_digest` and `calls`, or an `error` |
 | `assertion` | `assertion_id`, `claim_id`, `oracle_kind`, `outcome`, typed/redacted `expected` and `actual`, `source` |
 | `pack` | `dir` (rel.), `sections_est_tokens` {aria, network, console, oracle}, `error` |

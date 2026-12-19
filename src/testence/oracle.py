@@ -73,10 +73,20 @@ def _describe_diffs(diffs: list[dict[str, Any]]) -> str:
 
 
 class OracleFailed(AssertionError):
-    def __init__(self, name: str, diffs: list[dict[str, Any]], detail: str | None = None) -> None:
+    def __init__(
+        self,
+        name: str,
+        diffs: list[dict[str, Any]],
+        detail: str | None = None,
+        *,
+        oracle_kind: str = "api",
+    ) -> None:
         fields = ", ".join(d["field"] for d in diffs)
         suffix = f" ({detail})" if detail else ""
-        super().__init__(f"oracle {name!r}: UI and API disagree on: {fields}{suffix}")
+        super().__init__(
+            f"oracle {name!r} ({oracle_kind}): expected and actual differ on {fields}{suffix}"
+        )
+        self.oracle_kind = oracle_kind
         self.diffs = diffs
 
 
@@ -543,6 +553,7 @@ def _emit_observation(
         test=test_id,
         name=name,
         ok=observation.outcome == "passed",
+        oracle_kind="api",
         expected=expected.public(),
         actual=observation.actual,
         observation=detail,
@@ -863,6 +874,7 @@ def save_and_verify(
         test=actions.test_id,
         name=name,
         ok=not diffs,
+        oracle_kind=oracle_kind,
         diff=diffs or None,
         ui=observed_ui,
         api=observed_api,
@@ -880,7 +892,7 @@ def save_and_verify(
             source=assertion_source,
         )
     if diffs:
-        raise OracleFailed(name, diffs)
+        raise OracleFailed(name, diffs, oracle_kind=oracle_kind)
     return diffs
 
 
@@ -899,7 +911,9 @@ def verify(
     """Emit an oracle event; raise OracleFailed on divergence."""
     bound_assertion = _assertion_identity(assertion_id, claim_id)
     diffs = diff_views(ui_view, api_view)
-    writer.emit("oracle", test=test_id, name=name, ok=not diffs, diff=diffs or None)
+    writer.emit(
+        "oracle", test=test_id, name=name, oracle_kind=oracle_kind, ok=not diffs, diff=diffs or None
+    )
     if bound_assertion:
         _emit_assertion(
             writer,
@@ -913,4 +927,4 @@ def verify(
             source=source or _source_location(),
         )
     if diffs:
-        raise OracleFailed(name, diffs)
+        raise OracleFailed(name, diffs, oracle_kind=oracle_kind)
