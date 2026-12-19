@@ -28,8 +28,12 @@
    [S8-85/86](../audits/2026-12-19/screenshot-density/README.md) rejected
    a faster PNG path. Six of 36 triplets differed and matched images used
    54% more space. Configure pixel density on context creation. The QR
-   dish dialog schedules a one-second delay. Keep its wait and measure
-   first visible text after navigation separately.
+   dish dialog schedules a one-second delay. Keep its wait.
+   [S8-87](../audits/2026-12-19/badge-frame/README.md) measured 36 pairs
+   with an extra frame wait. The final assertion looked 210 ms faster
+   while navigation through confirmation slowed by a paired median of
+   4.97 ms. Keep the original assertion path and separate module loading
+   from first data delivery in the built frontend.
 2. **Missed defects.** Keep stale results, simultaneous outcomes and lost
    writes as negative controls. A 1,225 px overflow failed the bound mobile
    layout assertion while three ordinary layouts passed. A late stale dish
