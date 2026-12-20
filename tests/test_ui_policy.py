@@ -16,7 +16,7 @@ from testence.debug import debug
 from testence.export import LoadedRun
 from testence.loopback import LoopbackHTTPServer
 from testence.metrics import load_run
-from testence.ui_policy import ui_plan_errors
+from testence.ui_policy import ui_plan_errors, ui_plan_errors_batch
 
 
 def plan():
@@ -112,6 +112,85 @@ def real(project):
     result = debug(project, "test_save.py::test_real")
     assert result["exit_code"] == 0, result["output_tail"]
     return result
+
+
+def test_batch_preserves_order_repeated_plan_ids_and_all_variants(project, real, tmp_path):
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    approved = load_plan(project / "approved.json")
+
+    def reviewed(name, **changes):
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps({**plan(), **changes}))
+        return load_plan(path)
+
+    other = reviewed("other", id="shop.other")
+    changed = reviewed("changed", title="Changed save")
+    foreign = reviewed("foreign", project_id="other")
+    plans = [foreign, approved, changed, other, approved]
+    original = run.tests[0]
+    variant = deepcopy(original)
+    variant.name = variant.nodeid = "same-case-second-variant"
+    variant.variant_id = "second"
+    variant.proof_id = "other-proof"
+    run.tests.append(variant)
+    extra = []
+    for event in run.events:
+        if event.get("proof_id") != original.proof_id:
+            continue
+        copy = dict(event, proof_id=variant.proof_id, variant_id=variant.variant_id)
+        if copy.get("assertion_id") != "a.stored":
+            extra.append(copy)
+    run.events.extend(extra)
+    result = ui_plan_errors_batch(run, plans)
+    assert result == [ui_plan_errors(run, p) for p in plans]
+    assert result[0] == ["UI plan belongs to a different project"]
+    assert (
+        result[1]
+        == result[4]
+        == ["same-case-second-variant / a.stored: missing approved api proof"]
+    )
+    assert len(result[2]) == 2 and all("changed approved" in msg for msg in result[2])
+    assert result[3] == ["save: missing approved UI scenario"]
+    assert ui_plan_errors_batch(run, []) == []
+
+
+def test_batch_reads_ledger_once_and_never_reuses_previous_evidence(project, real):
+    class Counted(list):
+        reads = 0
+
+        def __iter__(self):
+            self.reads += 1
+            return super().__iter__()
+
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    events, tests = Counted(run.events), Counted(run.tests)
+    run.events, run.tests = events, tests
+    assert ui_plan_errors_batch(run, [approved] * 5) == [[], [], [], [], []]
+    assert events.reads == tests.reads == 1
+    events.clear()
+    (errors,) = ui_plan_errors_batch(run, [approved])
+    assert len(errors) == 1 and "missing or changed approved UI plan" in errors[0]
+    tests.clear()
+    assert ui_plan_errors_batch(run, [approved]) == [["save: missing approved UI scenario"]]
+
+
+@pytest.mark.parametrize("fault", ["wrong_worker", "duplicate_start", "wrong_source", "no_action"])
+def test_batch_rejects_mixed_proof(project, real, fault):
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    check = next(e for e in run.events if e.get("assertion_id") == "a.visible")
+    if fault == "wrong_worker":
+        check["worker"] = "other"
+    elif fault == "duplicate_start":
+        run.events.append(next(e for e in run.events if e["kind"] == "test.start"))
+    elif fault == "wrong_source":
+        check["oracle_kind"] = "api"
+    else:
+        run.events = [e for e in run.events if e.get("operation", {}).get("method") != "click"]
+    expected = ui_plan_errors(run, approved)
+    assert expected
+    assert ui_plan_errors_batch(run, [approved, approved]) == [expected, expected]
 
 
 def test_api_label_cannot_verify_ui_even_when_pytest_passes(project):

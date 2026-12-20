@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .assurance import UI_CHECKS, ui_steps
 from .contracts._validation import known_fields, mapping, text
 from .contracts.plan import PlanSpec
 from .engine import BUILTIN_ENGINE_TYPES
-from .export import LoadedRun
+from .export import LoadedRun, Test
 from .persistence import persistence_errors, persistence_rules
 
 
@@ -228,23 +228,46 @@ def _action_error(
 
 
 def ui_plan_errors(run: LoadedRun, plan: PlanSpec) -> list[str]:
+    return ui_plan_errors_batch(run, [plan])[0]
+
+
+def ui_plan_errors_batch(run: LoadedRun, plans: Sequence[PlanSpec]) -> list[list[str]]:
+    """Review each plan in input order, including repeated IDs and every test attempt.
+
+    Index the entire ledger once per call. LoadedRun is mutable, so retaining the
+    index across calls could reuse evidence that has since been removed.
+    """
+    if not plans:
+        return []
+    by_proof: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    by_case: dict[tuple[str, str], list[Test]] = defaultdict(list)
+    for event in run.events:
+        if proof_id := event.get("proof_id"):
+            by_proof[proof_id].append(event)
+    for test in run.tests:
+        by_case[test.plan_id, test.case_id].append(test)
+    return [_review_plan(run.project_id, plan, by_proof, by_case) for plan in plans]
+
+
+def _review_plan(
+    project_id: str,
+    plan: PlanSpec,
+    by_proof: Mapping[str, list[dict[str, Any]]],
+    by_case: Mapping[tuple[str, str], list[Test]],
+) -> list[str]:
     rules = ui_rules(plan)
     persistence = persistence_rules(plan)
     errors = []
-    if run.project_id != plan.project_id:
+    if project_id != plan.project_id:
         return ["UI plan belongs to a different project"]
     for cid in sorted(missing_ui_claims(plan)):
         errors.append(f"{cid}: approved UI claim has no required UI assertion")
     needs_actions = any(rule.get("actions") for rule in rules.values())
-    by_proof: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for event in run.events:
-        if event.get("proof_id"):
-            by_proof[event["proof_id"]].append(event)
     for case in plan.scenarios:
         specs = [a for a in plan.assertions if a.required and a.claim_id in case.claims]
         if not any(a.oracle == "ui" for a in specs):
             errors.append(f"{case.id}: approved scenario has no required UI assertion")
-        tests = [t for t in run.tests if t.case_id == case.id and t.plan_id == plan.id]
+        tests = by_case.get((plan.id, case.id), [])
         if not tests:
             errors.append(f"{case.id}: missing approved UI scenario")
         for test in tests:

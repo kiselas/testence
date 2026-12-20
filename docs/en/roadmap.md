@@ -1,7 +1,11 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-126 with control cases and acceptance checks.
+through S8-128 with control cases and acceptance checks.
+S8-128 calls for measuring how long a failed UI wait continues after a
+rejected login. Eight 429 responses matched steps totalling 80.162 s.
+Response timestamps are still missing. [Batch plan review S8-127](../audits/2026-12-20/ui-plan-batch/README.md)
+saved 111 ms per local report and preserved all 78 findings.
 S8-126 calls for structured plan mismatch diagnostics. Separate review
 found six text mismatches across seven passing banquet tests. The corrected
 plans preserved all 289 observed comparisons.
