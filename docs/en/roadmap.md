@@ -1,7 +1,10 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-117 with control cases and acceptance checks.
+through S8-120 with control cases and acceptance checks.
+All 1,423 required checks were reached in 124 local scenarios. Investigate
+concurrent waits for independent assertions (S8-119), dynamic invitation
+redaction (S8-118) and explicit expected-value changes across runs (S8-120).
 [S8-99 and S8-105](../audits/2026-12-20/bound-values/README.md) cover
 exact form values and isolation of UI observations across variants.
 [S8-109](../audits/2026-12-20/phase-time/implementation.md) measures
