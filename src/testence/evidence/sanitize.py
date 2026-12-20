@@ -126,8 +126,11 @@ _TOKEN_PREFIX = re.compile(
     r")"
 )
 _CARD = re.compile(r"(?<![\w-])[2-6]\d{3}(?:[ -]?\d){9,15}(?![\w-])")
+# DOM text can join a non-ASCII label directly to an address. Use the same
+# alphabet for the left boundary and the local part, including percent.
+_EMAIL_LOCAL = r"[A-Za-z0-9._%+-]"
 _EMAIL = re.compile(
-    r"(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"
+    rf"(?<!{_EMAIL_LOCAL}){_EMAIL_LOCAL}+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{{2,}}"
 )
 _PHONE = re.compile(r"(?<![\w+])\+?\d[\d ()-]{8,18}\d(?![\w])")
 

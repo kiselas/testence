@@ -247,6 +247,40 @@ def test_export_and_report_redact_evidence_written_before_a_rule_existed(tmp_pat
     assert "legacy-clear-authtoken-77" in (run_dir / "run.jsonl").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+    "label", ["Выберите сотрудника", "用户", "担当者", "اسم", "café", "👤", ""]
+)
+def test_email_next_to_label_in_fingerprint(label):
+    policy = RedactionPolicy.from_config({"pii": ["email"]})
+    address = "nd058-staff-123+test@example.test"
+    text = f"{label}{address} · доступен"
+    raw = {"fingerprint": {"text": text, "role": "option"}}
+    assert sanitize(raw, policy=policy) == {
+        "fingerprint": {"text": f"{label}{REDACTED} · доступен", "role": "option"}
+    }
+    assert sanitize(raw) == raw
+
+
+def test_email_neighbors_and_non_addresses():
+    policy = RedactionPolicy.from_config({"pii": ["email"]})
+    text = "Сменаone%tag@example.test员工two@example.test конец @без-домена"
+    assert sanitize_text(text, policy=policy) == f"Смена{REDACTED}员工{REDACTED} конец @без-домена"
+    assert (
+        sanitize_text("Сменаfoo.bar @example.test", policy=policy) == "Сменаfoo.bar @example.test"
+    )
+
+
+def test_export_masks_email_next_to_unicode_text_in_old_aria(tmp_path):
+    policy = RedactionPolicy.from_config({"pii": ["email"]})
+    run_dir = _raw_run(tmp_path, redaction=policy.to_json())
+    aria = run_dir / "packs" / "test_legacy" / "aria.txt"
+    aria.write_text("Сотрудникlegacy-ui@example.test", encoding="utf-8")
+    export_run(run_dir, "allure", tmp_path / "allure")
+    exported = _exported_text(tmp_path / "allure")
+    assert "legacy-ui@example.test" not in exported
+    assert f"Сотрудник{REDACTED}" in exported
+
+
 def test_export_applies_the_policy_the_run_recorded(tmp_path):
     policy = RedactionPolicy.from_config({"pii": ["email"]})
     run_dir = _raw_run(tmp_path / "with-policy", redaction=policy.to_json())
