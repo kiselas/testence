@@ -16,10 +16,10 @@ plans preserved all 289 observed comparisons.
 [S8-118](../audits/2026-12-20/invitations/README.md) now masks the first
 URL fragment parameter. Dynamic delivery has a local prototype.
 Track separate browser identities and wait times through closure (S8-121).
-All 1,510 required checks were reached in 127 local scenarios. Investigate
+All 1,623 required checks were reached in 130 local scenarios. Investigate
 [independent work during real link expiry](../audits/2026-12-20/expiry-window/README.md) (S8-106), [783 clicks](../audits/2026-12-20/nextdish-clicks/README.md)
 and concurrent waits (S8-119). The local comparison found 59 changed
-expectations and two changed outcomes across 1,441 shared checks (S8-120).
+expectations and two changed outcomes across 1,510 shared checks (S8-120).
 [S8-122](../audits/2026-12-20/email-boundary/README.md) fixes email masking
 next to non-ASCII labels. The S8-123 control caught a temporary rollback
 after concurrent edits. [S8-124 and S8-125](../audits/2026-12-20/visibility-and-preflight/README.md)

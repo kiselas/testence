@@ -35,6 +35,14 @@ offer much less useful work in this group.
 | nd058-154 | 978.220 | 294.857 | 85.705 | 26.040 | 22.967 | 111.745 | 11.42% |
 | nd058-164 | 905.141 | 299.838 | 88.753 | 27.864 | 25.903 | 116.617 | 12.88% |
 | nd058-173 | 891.914 | 299.782 | 88.315 | 27.339 | 25.331 | 115.654 | 12.97% |
+| nd058-192 | 916.068 | 299.948 | 87.304 | 27.131 | 24.760 | 114.435 | 12.49% |
+
+The 130-case run on NextDish `64de7a1e` with Testence `76a8abd`
+reproduced the change in CORE-128 in the opposite direction. Both
+assertions kept their expectations. The 16 passing tests accounted
+for 24.760 s (2.70% of the run). Treat 114.435 s as an upper bound
+for this specific mix of successes and failures. The 205.648 s
+waiting for login counters before pytest are outside this calculation.
 
 Across 164 and 173, the same six tests failed in this group. Two individual
 CORE-128 outcomes swapped. The card missed a different tag, while both
@@ -55,14 +63,15 @@ review or the comparison of individual assertion outcomes.
 ## Replay
 
 From NextDish `tests_e2e/testence` with local ignored journals.
-Use the runtime from the Testence worktree. Four NextDish receipts
-under `docs/testcases/runs/2026-12-20-testence-ru{121,124,125,127}.yaml`
+Use the runtime from the Testence worktree. Five NextDish receipts
+under `docs/testcases/runs/2026-12-20-testence-ru{121,124,125,127,130}.yaml`
 record targets, environments and commands.
 
 ```powershell
 $tv="D:/Projects/testence-s873/.venv/Scripts/python.exe"
 $file="D:/Projects/testence-s873/docs/audits/2026-12-20/expiry-window/estimate.py"
 uv run --no-project --python $tv python $file runs/nd058-134 runs/nd058-154 runs/nd058-164 runs/nd058-173
+uv run --no-project --python $tv python $file runs/nd058-192
 ```
 
 ## Acceptance for a live trial
