@@ -1,0 +1,307 @@
+"""Directional diagnostics over two reconciled, plan-bound replays."""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .assurance import ASSERTION_ORACLES
+from .metrics import load_run
+
+Doc = dict[str, Any]
+Key = tuple[str, str]
+
+
+class ComparisonError(ValueError):
+    """The input cannot be compared without guessing at coverage."""
+
+
+@dataclass
+class _Check:
+    oracle: str
+    required: bool
+    outcome: str | None = None
+    expected: str = field(default="", repr=False)
+    event_id: str = ""
+
+    def describe(self) -> Doc:
+        return {"oracle": self.oracle, "required": self.required, "outcome": self.outcome}
+
+
+@dataclass
+class _Variant:
+    status: str
+    digests: dict[str, str]
+    checks: dict[Key, _Check]
+    first: Key | None = None
+
+    def failure(self) -> Doc | None:
+        if self.first is None:
+            return None
+        check = self.checks[self.first]
+        return dict(
+            claim_id=self.first[0],
+            assertion_id=self.first[1],
+            oracle=check.oracle,
+            event_id=check.event_id,
+        )
+
+
+@dataclass
+class _Replay:
+    run_id: str
+    project_id: str
+    variants: dict[Key, _Variant]
+
+    def summary(self) -> Doc:
+        required = [
+            check for v in self.variants.values() for check in v.checks.values() if check.required
+        ]
+        return dict(
+            run_id=self.run_id,
+            variants=len(self.variants),
+            failed=sum(v.status == "failed" for v in self.variants.values()),
+            required=len(required),
+            observed=sum(c.outcome is not None for c in required),
+        )
+
+
+def _id(doc: Doc, key: str) -> str:
+    value = doc.get(key)
+    if not isinstance(value, str) or not value.strip() or not value.isprintable():
+        raise ComparisonError(f"missing or invalid {key}")
+    return value
+
+
+_DIGESTS = ("plan_digest", "test_digest", "policy_digest")
+_BINDING = ("worker", "test", "attempt_id", "proof_id", *_DIGESTS)
+
+
+def _variant(start: Doc, observations: list[Doc], end: Doc) -> _Variant:
+    if (end["status"], end["assurance"]) not in {("passed", "verified"), ("failed", "violated")}:
+        raise ComparisonError("requires verified passes or violated failures")
+    if not start.get("assertions") or start["assertions"] != end.get("assertions"):
+        raise ComparisonError("missing or inconsistent assertion inventory")
+    for key in _BINDING:
+        value = _id(start, key)
+        if end.get(key) != value or any(e.get(key) != value for e in observations):
+            raise ComparisonError(f"inconsistent {key}")
+    checks: dict[Key, _Check] = {}
+    seen: set[str] = set()
+    for spec in start["assertions"]:
+        aid = _id(spec, "id")
+        required = spec.get("required", True)
+        oracle = _id(spec, "oracle")
+        if aid in seen or type(required) is not bool or oracle not in ASSERTION_ORACLES:
+            raise ComparisonError("duplicate or invalid assertion declaration")
+        seen.add(aid)
+        checks[_id(spec, "claim_id"), aid] = _Check(oracle, required)
+    if not any(check.required for check in checks.values()):
+        raise ComparisonError("no required assertions")
+    result = _Variant(end["status"], {k: start[k] for k in _DIGESTS}, checks)
+    # seq is local to the worker. Compare IDs across runs, never event numbers.
+    seq = start["seq"]
+    for event in sorted(observations, key=lambda e: e["seq"]):
+        proof = _id(event, "claim_id"), _id(event, "assertion_id")
+        check = checks.get(proof)
+        if (
+            not check
+            or check.outcome is not None
+            or event["oracle_kind"] != check.oracle
+            or event["outcome"] not in ("passed", "failed")
+            or not seq < event["seq"] < end["seq"]
+        ):
+            raise ComparisonError("ambiguous or incomplete assertion")
+        seq = event["seq"]
+        check.outcome = event["outcome"]
+        check.event_id = _id(event, "event_id")
+        check.expected = json.dumps(event["expected"], sort_keys=True, allow_nan=False)
+        if result.first is None and check.outcome == "failed":
+            result.first = proof
+    return result
+
+
+def _snapshot(events: list[Doc]) -> _Replay:
+    end = events[-1]
+    if (
+        end.get("integrity_errors")
+        or end.get("run_status") not in ("passed", "failed")
+        or any(end.get(k) for k in ("collection_errors", "deselected", "reruns"))
+    ):
+        raise ComparisonError("incomplete or damaged run, deselection or reruns")
+    run = _Replay(_id(end, "run_id"), _id(end, "project_id"), {})
+    pending: dict[Key, tuple[Doc, list[Doc]]] = {}
+    workers: set[str] = set()
+    for event in events:
+        kind = event["kind"]
+        if kind in (
+            "collection.error",
+            "collection.skip",
+            "collection.deselected",
+            "worker.crash",
+            "testplan.unresolved",
+        ):
+            raise ComparisonError("incomplete collection or worker failure")
+        if kind not in ("run.start", "test.start", "assertion", "test.end"):
+            continue
+        if event.get("project_id") != run.project_id or event.get("run_id") != run.run_id:
+            raise ComparisonError("inconsistent run identity")
+        if kind == "run.start":
+            worker = _id(event, "worker")
+            if event.get("control") is not None or worker in workers:
+                raise ComparisonError("control or duplicate run start")
+            workers.add(worker)
+            continue
+        key = _id(event, "case_id"), _id(event, "variant_id")
+        if kind == "test.start":
+            if key in pending or key in run.variants:
+                raise ComparisonError("repeated case and variant")
+            pending[key] = (event, [])
+        elif key not in pending:
+            raise ComparisonError("missing test start or late observation")
+        elif kind == "assertion":
+            pending[key][1].append(event)
+        else:
+            run.variants[key] = _variant(*pending.pop(key), event)
+    if pending or not run.variants or "controller" not in workers:
+        raise ComparisonError("empty or incomplete replay")
+    if (end["run_status"] == "failed") != any(
+        variant.status == "failed" for variant in run.variants.values()
+    ):
+        raise ComparisonError("run status disagrees with variant outcomes")
+    return run
+
+
+def _read(path: Path, side: str) -> _Replay:
+    try:
+        return _snapshot(load_run(path))
+    except ComparisonError as exc:
+        raise ComparisonError(f"{side}: {exc}") from exc
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        AttributeError,
+        OverflowError,
+        RecursionError,
+    ) as exc:
+        # Don't forward raw parser errors or ledger values to shared output.
+        raise ComparisonError(f"{side}: unreadable or malformed replay") from exc
+
+
+def _reasons(old: _Check | None, new: _Check | None) -> list[str]:
+    if not old or not new:
+        return ["declaration_added" if new else "declaration_removed"]
+    reasons = []
+    if old.required != new.required:
+        reasons.append("required_changed")
+    if old.oracle != new.oracle:
+        reasons.append("oracle_changed")
+    if old.outcome and new.outcome:
+        if old.outcome != new.outcome:
+            reasons.append("outcome_changed")
+        if old.expected != new.expected:
+            reasons.append("expected_changed")
+    elif old.outcome != new.outcome:
+        if old.required and new.required:
+            reasons.append("lost_required" if old.outcome else "restored_required")
+        else:
+            reasons.append("observation_removed" if old.outcome else "observation_added")
+    return reasons
+
+
+def compare_runs(baseline: Path, current: Path) -> Doc:
+    """Keep only a compact projection of the first ledger while reading the second."""
+    before = _read(baseline, "baseline")
+    after = _read(current, "current")
+    if before.project_id != after.project_id:
+        raise ComparisonError("different projects")
+    changes = []
+    counts: Counter[str] = Counter()
+    for key in sorted(before.variants.keys() | after.variants.keys()):
+        old, new = before.variants.get(key), after.variants.get(key)
+        row: Doc = dict(
+            case_id=key[0],
+            variant_id=key[1],
+            before=old.status if old else None,
+            after=new.status if new else None,
+        )
+        if not old or not new:
+            reasons = ["variant_added" if new else "variant_removed"]
+        else:
+            reasons = [k + "_changed" for k in _DIGESTS if old.digests[k] != new.digests[k]]
+            if old.status != new.status:
+                reasons.append("status_changed")
+            if old.first != new.first:
+                reasons.append("first_failure_changed")
+                row["first_failure"] = {"before": old.failure(), "after": new.failure()}
+            checks = []
+            for proof in sorted(old.checks.keys() | new.checks.keys()):
+                left, right = old.checks.get(proof), new.checks.get(proof)
+                if delta := _reasons(left, right):
+                    counts.update(delta)
+                    checks.append(
+                        dict(
+                            claim_id=proof[0],
+                            assertion_id=proof[1],
+                            reasons=delta,
+                            before=left.describe() if left else None,
+                            after=right.describe() if right else None,
+                        )
+                    )
+            if checks:
+                row["assertions"] = checks
+        if reasons or "assertions" in row:
+            counts.update(reasons)
+            changes.append({**row, "reasons": reasons})
+    return dict(
+        diagnostic_only=True,
+        project_id=before.project_id,
+        baseline=before.summary(),
+        current=after.summary(),
+        counts=dict(counts),
+        changes=changes,
+    )
+
+
+def _failure(item: Doc | None) -> str:
+    return f"{item['assertion_id']} ({item['oracle']}, {item['event_id']})" if item else "-"
+
+
+def _description(item: Doc | None) -> str:
+    if not item:
+        return "undeclared"
+    requirement = "required" if item["required"] else "optional"
+    return f"{item['oracle']} {requirement} {item['outcome'] or 'missing'}"
+
+
+def render_comparison(report: Doc) -> str:
+    lines = ["Assertion comparison (diagnostic only)"]
+    for side in ("baseline", "current"):
+        run = report[side]
+        lines.append(
+            f"{side} {run['run_id']}: {run['failed']}/{run['variants']} failed, "
+            f"{run['observed']}/{run['required']} required observed"
+        )
+    lines.append(", ".join(f"{k}={v}" for k, v in sorted(report["counts"].items())) or "No changes")
+    for row in report["changes"]:
+        lines.append(
+            f"{row['case_id']} [{row['variant_id']}] {row['before'] or '-'} -> "
+            f"{row['after'] or '-'} " + ", ".join(row["reasons"])
+        )
+        if first := row.get("first_failure"):
+            lines.append(
+                f"  first failed assertion: {_failure(first['before'])} -> {_failure(first['after'])}"
+            )
+        for item in row.get("assertions", []):
+            lines.append(
+                f"  {item['claim_id']} / {item['assertion_id']} "
+                f"({_description(item['before'])} -> {_description(item['after'])}) "
+                + ", ".join(item["reasons"])
+            )
+    return "\n".join(lines)

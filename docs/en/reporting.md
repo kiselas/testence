@@ -11,6 +11,28 @@ records — so a call site cannot forget to report, and there is no second versi
 what happened. The reasoning, the alternatives and the tripwires are in
 [ADR-0013](adr/0013-reporting-as-export.md).
 
+## Comparing assertions
+
+Run `testence inspect runs/after --compare runs/before --json` when two runs
+have the same failure count. The baseline is **before**. Follow the
+`first_failure` event IDs within each ledger to see which bound assertion
+failed first. An earlier failure can prevent later checks from running.
+
+The summary counts required observations, including failed ones. Within a
+shared case and variant, `lost_required` and `restored_required` refer to
+the same claim and assertion required on both sides. A check missing in
+both contributes to neither change count. The report lists additions and
+removals of whole variants separately from declaration, requirement, oracle,
+digest and outcome changes. `expected_changed` compares recorded, sanitized
+JSON expectations for checks reached in both runs. Seeds can change them.
+Neither expected nor actual values appear in the report. Zero counts are omitted.
+
+Use ordinary, complete runs of one project with one attempt per variant
+and bound assertions. Each variant must be a verified pass or a violated
+failure. Damaged ledgers, controls, deselections, ambiguous or incomplete
+attempts return exit code 2. Exit code 0 means the comparison ran, even
+when checks disappeared. Keep the approved UI plan and assurance gate.
+
 ## Stability across runs
 
 `testence metrics runs/r-a runs/r-b -o metrics.json` adds a `stability`

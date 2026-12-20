@@ -1,9 +1,12 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-137 with control cases and acceptance checks.
-S8-137 should surface lost assertions even when the same 26 cases fail.
-Only the second of two 134-case replays reached all 1,798 assertions.
+through S8-138 with control cases and acceptance checks.
+[S8-137](../audits/2026-12-20/assertion-comparison/README.md) adds
+`inspect RUN --compare BASELINE`. It identified all 25 lost observations
+despite the same 26 failures in two 134-case replays. S8-138 targets
+JSONL parsing and repeated strings (632.5 ms median in a 1114.1 ms pair).
+Compare time and peak memory while preserving malformed input rejection.
 The short pytest trace now identifies an earlier failed step when cleanup
 also fails (S8-135). S8-136 covers the active edit dialog above a mobile
 table menu and a touch control whose size is tracked separately.

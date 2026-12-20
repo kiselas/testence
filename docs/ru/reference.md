@@ -366,6 +366,7 @@ testence timing runs/r-1 --aggregate > timing.json
 | `testence explore PATH` | ARIA страницы, уникальные Target и строки китов |
 | `testence watch -- CMD` | перезапуск команды по сохранению |
 | `testence inspect RUN` | что сделал прогон, его пакеты и сборка цели |
+| `testence inspect RUN --compare BASELINE [--json]` | [изменения проверок](reporting.md#сравнение-проверок) от BASELINE к RUN |
 | `testence report RUN` | самодостаточный отчёт HTML |
 | `testence timing RUN [OTHER]` | setup, call, teardown, вызовы API и ожидания; сравнение |
 | `testence cases [--run RUN]` | ручные кейсы против тестов и итогов |
