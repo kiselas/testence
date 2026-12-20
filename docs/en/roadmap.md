@@ -1,7 +1,10 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-125 with control cases and acceptance checks.
+through S8-126 with control cases and acceptance checks.
+S8-126 calls for structured plan mismatch diagnostics. Separate review
+found six text mismatches across seven passing banquet tests. The corrected
+plans preserved all 289 observed comparisons.
 [S8-118](../audits/2026-12-20/invitations/README.md) now masks the first
 URL fragment parameter. Dynamic delivery has a local prototype.
 Track separate browser identities and wait times through closure (S8-121).
