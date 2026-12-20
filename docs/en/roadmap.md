@@ -1,10 +1,11 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-108 with control cases and acceptance checks.
+through S8-109 with control cases and acceptance checks.
 [S8-99 and S8-105](../audits/2026-12-20/bound-values/README.md) cover
 exact form values and isolation of UI observations across variants.
-Next, measure unavoidable product waits separately, account for secondary
+Next, [separate attempt and diagnostic time](../audits/2026-12-20/phase-time/README.md),
+measure mandatory product waits, account for secondary
 sessions and tie browser downloads to their triggering action.
 
 ## Measured work after 0.1.0
