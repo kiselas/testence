@@ -37,6 +37,17 @@ offer much less useful work in this group.
 | nd058-173 | 891.914 | 299.782 | 88.315 | 27.339 | 25.331 | 115.654 | 12.97% |
 | nd058-192 | 916.068 | 299.948 | 87.304 | 27.131 | 24.760 | 114.435 | 12.49% |
 | nd058-203 | 959.080 | 299.788 | 87.280 | 27.359 | 24.802 | 114.639 | 11.95% |
+| nd058-212 | 1023.950 | 299.284 | 89.283 | 27.055 | 25.977 | 116.339 | 11.36% |
+| nd058-214 | 1006.090 | 299.877 | 88.928 | 27.059 | 25.436 | 115.987 | 11.53% |
+
+Both 134-case runs used Testence `fa896f7` on NextDish application
+`04f436f9`. The [first run](https://github.com/Kiselas-Co/ai_rest_gid/blob/105681f7/docs/testcases/runs/2026-12-20-testence-ru134.yaml)
+missed 25 checks in CORE-263 outside the trial set. The
+[second run](https://github.com/Kiselas-Co/ai_rest_gid/blob/105681f7/docs/testcases/runs/2026-12-20-testence-ru134-clock.yaml)
+reached all 1,798. The 16 passing trial cases accounted for 2.53% of
+the second run. Both used the login preparation option before pytest.
+Neither overlapped guest tests with the report expiry step. To reproduce
+the estimates, pass `runs/nd058-212` and `runs/nd058-214` separately.
 
 The [133-case replay](https://github.com/Kiselas-Co/ai_rest_gid/blob/1e8b6dc1/docs/testcases/runs/2026-12-20-testence-ru133.yaml)
 on NextDish `3ab8ac11` with Testence `3a0eccc` matched all 1,623 previous

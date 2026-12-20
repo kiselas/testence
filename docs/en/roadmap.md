@@ -1,10 +1,16 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-134 with control cases and acceptance checks.
+through S8-137 with control cases and acceptance checks.
+S8-137 should surface lost assertions even when the same 26 cases fail.
+Only the second of two 134-case replays reached all 1,798 assertions.
+The short pytest trace now identifies an earlier failed step when cleanup
+also fails (S8-135). S8-136 covers the active edit dialog above a mobile
+table menu and a touch control whose size is tracked separately.
 Track time spent before pytest separately (S8-134). Running fresh readiness
 checks during the last 18 seconds of a login wait could save 17.47 seconds
-in the measured setup. Verify the estimate in a complete replay.
+in the measured setup. Both complete replays covered the last 18 seconds
+of the wait and neither received a 429.
 Record which browser observed a form rejection and when (S8-132).
 Check SVG positions before reload (S8-131) and the actual print output
 (S8-133). Each of the three controls caught a defect missed by the final
