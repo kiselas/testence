@@ -1,7 +1,10 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-133 with control cases and acceptance checks.
+through S8-134 with control cases and acceptance checks.
+Track time spent before pytest separately (S8-134). Running fresh readiness
+checks during the last 18 seconds of a login wait could save 17.47 seconds
+in the measured setup. Verify the estimate in a complete replay.
 Record which browser observed a form rejection and when (S8-132).
 Check SVG positions before reload (S8-131) and the actual print output
 (S8-133). Each of the three controls caught a defect missed by the final

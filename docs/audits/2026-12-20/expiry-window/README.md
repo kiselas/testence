@@ -36,6 +36,15 @@ offer much less useful work in this group.
 | nd058-164 | 905.141 | 299.838 | 88.753 | 27.864 | 25.903 | 116.617 | 12.88% |
 | nd058-173 | 891.914 | 299.782 | 88.315 | 27.339 | 25.331 | 115.654 | 12.97% |
 | nd058-192 | 916.068 | 299.948 | 87.304 | 27.131 | 24.760 | 114.435 | 12.49% |
+| nd058-203 | 959.080 | 299.788 | 87.280 | 27.359 | 24.802 | 114.639 | 11.95% |
+
+The [133-case replay](https://github.com/Kiselas-Co/ai_rest_gid/blob/1e8b6dc1/docs/testcases/runs/2026-12-20-testence-ru133.yaml)
+on NextDish `3ab8ac11` with Testence `3a0eccc` matched all 1,623 previous
+outcomes and sources. The six failing guest cases still account for
+89.837 seconds of the estimate. The 16 passing cases alone account for
+2.59% of total time. The 248.225 seconds of login cooldown before pytest
+are outside this window. See S8-134 for the separate readiness experiment.
+Use the replay command below with `runs/nd058-203` to repeat the estimate.
 
 The 130-case run on NextDish `64de7a1e` with Testence `76a8abd`
 reproduced the change in CORE-128 in the opposite direction. Both
