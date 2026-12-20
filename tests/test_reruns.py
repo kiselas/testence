@@ -123,6 +123,9 @@ def test_the_failure_pack_stays_with_the_attempt_that_failed(outcome):
     first, second = _ends(events, "test_flaky_once")
     assert first.get("pack")
     assert "pack" not in second
+    assert first["failure_capture"]["status"] == "saved"
+    assert 0 <= first["failure_capture"]["duration_ms"] <= first["duration_ms"]
+    assert second["failure_capture"] == {"status": "not_requested"}
 
 
 def test_steps_of_a_repeat_belong_to_the_repeat(outcome):

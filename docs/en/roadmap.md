@@ -1,12 +1,16 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-109 with control cases and acceptance checks.
+through S8-112 with control cases and acceptance checks.
 [S8-99 and S8-105](../audits/2026-12-20/bound-values/README.md) cover
 exact form values and isolation of UI observations across variants.
-Next, [separate attempt and diagnostic time](../audits/2026-12-20/phase-time/README.md),
-measure mandatory product waits, account for secondary
-sessions and tie browser downloads to their triggering action.
+[S8-109](../audits/2026-12-20/phase-time/implementation.md) measures
+attempt and failure capture time separately. Setup and teardown took
+19.2 s of 26.22 s in CORE-442. Next, measure shared process costs while
+keeping data and sessions isolated (S8-112), check manual attempt identity
+(S8-110) and help authors locate a labelled select (S8-111).
+Other work covers mandatory product waits, secondary
+sessions and tying browser downloads to their triggering action.
 
 ## Measured work after 0.1.0
 

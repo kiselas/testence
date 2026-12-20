@@ -93,6 +93,17 @@ a deterministic source-derived fallback that does not promise stability across r
 | `attachment` | a file of the test's own (`ex.attach`, `allure.attach`): `name`, `path` (run-relative, under the test directory's `attachments/`), `media_type`, `size`, `redaction` (`redacted` for text, `none` for binary) |
 | `ledger.damage` | reader-created `integrity_code`, `error`, optional shard `path`; raw ledgers remain unchanged |
 
+## Failure capture time
+
+The pytest runner adds `failure_capture` to `test.end`. A `saved` or
+`failed` capture has monotonic `duration_ms` from the start of failure
+diagnostics through the pack result, including proposal generation and
+settling. `no_engine` means a requested capture had no browser.
+`not_requested` means no capture was requested for that attempt. These
+two states contribute zero. A missing field in older ledgers represents
+unknown cost. Never infer this value from phase differences or the name
+of an operation. The field has no effect on execution or assurance.
+
 ## Execution and assurance
 
 Built-in `Actions.click` and `Actions.fill` add an `operation` object to their

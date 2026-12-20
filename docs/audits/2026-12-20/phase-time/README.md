@@ -111,7 +111,11 @@ The ignored local artifacts include `runs/nd058-134/run.jsonl` and
 `.local/nd058-134-{compare,op0,op1,inspect}.json`. See those receipts
 for failing assertion IDs, missing observations and commands.
 
-## Next implementation check
+## Implementation and verification
+
+The [implementation record](implementation.md) covers the two timing
+reports, compatibility with 244 prior attempts and the NextDish controls.
+The original acceptance criteria follow.
 
 Report enclosing attempt time alongside phase time. Instrument the
 diagnostic boundary explicitly before attributing elapsed time. Preserve

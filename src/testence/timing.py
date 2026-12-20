@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .timing_attempts import AttemptTimes, attempt_row, render_attempts
 from .timing_navigation import RouterProbes, probe_row
 from .timing_polling import Polling, measured_ms, polling_row
 from .timing_waits import WaitOutcomes, render_waits, wait_row
@@ -34,6 +35,7 @@ class TestTiming:
     polling: Polling = field(default_factory=Polling)
     probes: RouterProbes = field(default_factory=RouterProbes)
     waits: WaitOutcomes = field(default_factory=WaitOutcomes)
+    attempts: AttemptTimes = field(default_factory=AttemptTimes)
 
     @property
     def total_ms(self) -> float:
@@ -58,6 +60,7 @@ def load(
         workload = describe(raw, events)
     del raw
     tests: dict[str, TestTiming] = {}
+    attempts = AttemptTimes()
     wall_ms: float | None = None
     run_id = ""
     starts: Counter[str] = Counter()
@@ -82,8 +85,10 @@ def load(
         elif kind == "run.end" and event.get("duration_ms") is not None:
             wall_ms = float(event["duration_ms"])
         elif kind == "test.start":
-            timing = tests.get(str(event.get("nodeid") or event.get("test")))
+            attempts.observe(event)
+            timing = of(event)
             if timing is not None:
+                timing.attempts.observe(event)
                 timing.polling.first = None
         elif kind == "test.phase":
             timing = of(event)
@@ -109,8 +114,10 @@ def load(
                 timing.waits.observe(event)
                 timing.waited_ms += float(event.get("waited_ms") or 0.0)
         elif kind == "test.end":
+            attempts.observe(event)
             timing = of(event)
             if timing is not None:
+                timing.attempts.observe(event)
                 timing.status = str(event.get("status") or "")
                 timing.polling.first = None
     rows = sorted(tests.values(), key=lambda t: t.total_ms, reverse=True)
@@ -130,6 +137,7 @@ def load(
         "tests": len(rows),
         **({"workload": workload} if include_workload else {}),
         "phases_ms": totals,
+        "attempt_timing": attempt_row([attempts], complete=complete),
         "api": {
             "calls": polling["api_events"],
             "ms": round(sum(t.api_ms for t in rows), 1),
@@ -144,6 +152,7 @@ def load(
                 "test": t.test,
                 "status": t.status,
                 "ms": round(t.total_ms, 1),
+                "attempt_timing": attempt_row([t.attempts], complete=complete),
                 **{phase: round(t.phases.get(phase, 0.0), 1) for phase in PHASES},
                 "api_calls": t.api_calls,
                 "polling": polling_row([t.polling], complete=complete),
@@ -179,6 +188,7 @@ def compare(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
         "run_id",
         "wall_ms",
         "phases_ms",
+        "attempt_timing",
         "api",
         "waited_ms",
         "wait_outcomes",
@@ -223,6 +233,8 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
         before, after = document["before"], document["after"]
         lines.append(f"{before['run_id']} -> {after['run_id']}")
         lines.append(f"  wall      {_s(before['wall_ms'])} -> {_s(after['wall_ms'])}")
+        lines.append(f"  before    {render_attempts(before.get('attempt_timing'))}")
+        lines.append(f"  after     {render_attempts(after.get('attempt_timing'))}")
         if workload := document.get("workload"):
             from testence.timing_workload import render_comparison
 
@@ -253,6 +265,7 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
         return "\n".join(lines)
     phases = document["phases_ms"]
     lines.append(f"{document['run_id']}: {document['tests']} tests, wall {_s(document['wall_ms'])}")
+    lines.append(f"  {render_attempts(document.get('attempt_timing'))}")
     lines.append(
         "  setup {}, call {}, teardown {} (summed over tests)".format(
             _s(phases["setup"]), _s(phases["call"]), _s(phases["teardown"])
@@ -277,11 +290,21 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
             lines.append(f"  {_s(fallback['ms']):>8}  {fallback['n']} probes  {row['test']}")
     if probes and probes["unknown"]["n"]:
         lines.append(f"  open() probes with unknown outcome: {probes['unknown']['n']}")
-    lines.append("slowest tests (setup / call / teardown, api, waits):")
+    lines.append("slowest tests by phase time (setup / call / teardown, api, waits):")
     for row in document["by_test"][:top]:
+        attempts = row.get("attempt_timing")
+        detail = ""
+        if attempts:
+            capture = attempts["failure_capture"]
+            detail = f", attempt total {_s(attempts['ms'])}"
+            if capture["saved"] or capture["failed"] or capture["ms"] is None:
+                duration = capture["ms"]
+                detail += (
+                    ", capture unavailable" if duration is None else f", capture {duration:.1f} ms"
+                )
         lines.append(
             f"  {_s(row['ms']):>8}  {_s(row['setup'])} / {_s(row['call'])} / {_s(row['teardown'])}"
-            f", api {_api_line(row)}, waits {_s(row['waited_ms'])}"
+            f"{detail}, api {_api_line(row)}, waits {_s(row['waited_ms'])}"
             f"  {row['test']}"
         )
     if "profile" in document:

@@ -14,6 +14,7 @@ from .evidence import read_run_ledgers
 from .evidence.reconcile import reconcile_events
 from .profiling import PREPARATION
 from .timing import PHASES
+from .timing_attempts import AttemptTimes, attempt_row
 from .timing_navigation import RouterProbes, probe_row
 from .timing_polling import Polling, measured_ms, polling_row
 from .timing_waits import OPERATIONS, WaitOutcomes, wait_row
@@ -152,6 +153,7 @@ class _AttemptOrder:
 
 @dataclass
 class _Worker:
+    times: AttemptTimes = field(default_factory=AttemptTimes)
     order: _AttemptOrder = field(default_factory=_AttemptOrder)
     durations: list[float] = field(default_factory=list)
     phases: dict[str, float] = field(default_factory=lambda: defaultdict(float))
@@ -215,6 +217,8 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
         kind = event.get("kind")
         if kind in ("test.start", "test.phase", "test.end") and not event.get("synthetic"):
             workers[worker].order.observe(event)
+            if kind != "test.phase":
+                workers[worker].times.observe(event)
         if kind in ("ledger.damage", "worker.crash"):
             issues[kind] += 1
         elif kind == "test.start":
@@ -308,6 +312,7 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
     for name, row in zip(workers, rows, strict=True):
         w = workers[name]
         row["attempt_order"] = None if issues else w.order.row(w.durations)
+        row["attempt_timing"] = attempt_row([w.times], complete=not issues)
         row["polling"] = polling_row([polls[name]], complete=not issues)
         row["router_probes"] = probe_row([probes[name]], complete=not issues)
         if name in closes:
@@ -331,6 +336,7 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
         "workers": rows,
         "attempts": sum(w.started for w in workers.values()),
         "attempt_ms": round(total, 1),
+        "attempt_timing": attempt_row((w.times for w in workers.values()), complete=not issues),
         "phases_ms": {p: round(sum(w.phases[p] for w in workers.values()), 1) for p in PHASES},
         "outside_attempt_ms": round(max(0, capacity - total), 1) if capacity else None,
         "attempt_overhead_ms": round(max(0, total - phase_total), 1)

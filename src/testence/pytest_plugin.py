@@ -982,6 +982,7 @@ _KEPT_PAGE_KEY = pytest.StashKey[dict[str, Any]]()
 _FINGERPRINTS_KEY = pytest.StashKey[FingerprintStore]()
 _PACK_KEY = pytest.StashKey[str]()
 _PACK_ATTEMPTED_KEY = pytest.StashKey[bool]()
+_CAPTURE_KEY = pytest.StashKey[dict[str, Any]]()
 #: Earlier attempts of this test that were repeated (``--testence-reruns``).
 _RETRIES_KEY = pytest.StashKey[int]()
 #: Listens to ``allure.dynamic.*`` when the ``allure`` package is installed.
@@ -1399,6 +1400,7 @@ def _start_test(item: pytest.Item, state: _LifecycleState) -> None:
     item.stash[_REPORTS_KEY] = {}
     item.stash[_PACK_ATTEMPTED_KEY] = False
     item.stash[_PACK_KEY] = ""
+    item.stash[_CAPTURE_KEY] = {"status": "not_requested"}
     item.stash[_ERROR_KEY] = {}
     item.stash[_FINAL_SCREENSHOT_KEY] = ""
     dynamic = _allure_dynamic(item)
@@ -1544,8 +1546,11 @@ def _failure_pack(
     # A test that only used ``testence_api`` has a browser (its login) but no ``ex``:
     # it still gets a pack, whose history holds the calls it made. Healing needs ``ex``.
     if engine is None:
+        item.stash[_CAPTURE_KEY] = {"status": "no_engine"}
         return None
     engine._testence_state["any_failed"] = True  # type: ignore[attr-defined]
+    started = time.perf_counter()
+    status = "failed"
     try:
         heal = None
         failure = actions.last_failure if actions is not None else None
@@ -1560,7 +1565,9 @@ def _failure_pack(
             oracle_diff=state.writer.last_oracle_diff(test_id),
             heal=heal,
         )
-        return str(pack_dir.relative_to(state.writer.run_dir))
+        path = str(pack_dir.relative_to(state.writer.run_dir))
+        status = "saved"
+        return path
     except Exception as exc:  # Evidence collection must never replace the pytest result.
         state.writer.emit(
             "note",
@@ -1569,6 +1576,11 @@ def _failure_pack(
             error=f"{type(exc).__name__}: {exc}",
         )
         return None
+    finally:
+        item.stash[_CAPTURE_KEY] = {
+            "status": status,
+            "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+        }
 
 
 def _finalize_test(item: pytest.Item, state: _LifecycleState) -> None:
@@ -1607,6 +1619,7 @@ def _finalize_test(item: pytest.Item, state: _LifecycleState) -> None:
         "status": status,
         "phase": phase,
         "duration_ms": duration_ms,
+        "failure_capture": item.stash[_CAPTURE_KEY],
     }
     if error:
         payload["error"] = error

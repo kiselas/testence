@@ -263,6 +263,16 @@ with durations in milliseconds. Review the numbers before sharing.
 - `api`, `operations` and `lifecycle` rank recorded totals. They overlap with
   phases and each other. Unknown operation labels are grouped as `other`.
   An empty group means no samples were recorded.
+- Both timing modes report `attempt_timing` for the run, plus each test
+  in the regular report or each worker in the aggregate. Its `ms` sums
+  enclosing attempts, including retries. The existing per-test `ms` still
+  sums pytest phases. Attempts can overlap across workers.
+  `attempt_timing.failure_capture.ms` measures failure pack work inside
+  attempts. Do not add it to operation or attempt totals. The wait ledger
+  can include diagnostic browser work between phases. A missing capture
+  measurement in an older run yields null, even if a pack exists. Inspect
+  the status counts. An interrupted or unpaired attempt can suppress the
+  whole timing block. See [attempt boundaries](evidence-schema.md#failure-capture-time).
 - `polling` appears for the run and each worker. Compare `api_events`
   (including untimed requests) with `api_calls` to see how many calls
   the API client made. During a poll only the first and last calls are

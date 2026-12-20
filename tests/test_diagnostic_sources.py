@@ -16,7 +16,7 @@ from testence.report import render_report
 
 @pytest.fixture
 def browser():
-    engine = PlaywrightCdpEngine(headed=False, debug_port=0, timeout_ms=500)
+    engine = PlaywrightCdpEngine(headed=False, debug_port=0)
     try:
         engine.start()
         yield engine
@@ -24,7 +24,7 @@ def browser():
         engine.stop()
 
 
-def test_price_space_in_failed_step_and_ledger(browser, tmp_path):
+def test_price_space_in_failed_step_and_ledger(browser, tmp_path, monkeypatch):
     html = '<meta charset="utf-8"><b>560&nbsp;₽</b><i>560&#8239;₽</i>'
     browser.goto("data:text/html," + quote(html))
     writer = EvidenceWriter(tmp_path, worker="")
@@ -33,7 +33,10 @@ def test_price_space_in_failed_step_and_ledger(browser, tmp_path):
         for tag, space in (("b", "\u00a0"), ("i", "\u202f")):
             target = Target("css", tag)
             ex.expect_text(target, f"560{space}₽")
-            with pytest.raises(StepFailed) as caught:
+            # Only the deliberate mismatch needs a short wait. Leave navigation
+            # and the positive check on the normal engine budget.
+            with monkeypatch.context() as mismatch, pytest.raises(StepFailed) as caught:
+                mismatch.setattr(browser, "timeout_ms", 500)
                 ex.expect_text(target, "560 ₽")
             error = str(caught.value)
             assert "showing '560 ₽'" in error
