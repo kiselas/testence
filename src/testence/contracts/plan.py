@@ -226,7 +226,9 @@ class PlanSpec:
         )
         ui = doc.get("x-testence-ui")
         if isinstance(ui, dict) and any(
-            isinstance(entry, dict) and "transition_from" in entry for entry in ui.values()
+            isinstance(entry, dict)
+            and ("transition_from" in entry or entry.get("check") == "expect_value")
+            for entry in ui.values()
         ):
             from testence.ui_policy import ui_rules
 

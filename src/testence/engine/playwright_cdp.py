@@ -1951,6 +1951,70 @@ class PlaywrightCdpEngine(Engine):
             check,
         )
 
+    # One snapshot per poll. A separate visibility check can refer to an earlier
+    # field and allow a hidden replacement to supply the value. Only a verdict
+    # crosses back into the diagnostics, never the contents of the field.
+    _VISIBLE_VALUE = """(nodes, expected) => {
+        if (nodes.length !== 1) return nodes.length ? "ambiguous" : "missing";
+        const el = nodes[0];
+        const visible = node => {
+            const box = node.getBoundingClientRect();
+            return node.isConnected && box.width > 0 && box.height > 0 &&
+                node.checkVisibility({opacityProperty:true,visibilityProperty:true});
+        };
+        if (el.ownerDocument !== document || !visible(el)) return "hidden";
+        for (let win = window; win !== win.top; win = win.parent) {
+            const frame = win.frameElement;
+            if (!frame) return "unknown frame";
+            if (!visible(frame)) return "hidden frame";
+        }
+        // A controlled component can install an own value getter. Inspect the
+        // native control state rather than a view-model's shadow property.
+        const read = (proto, key) =>
+            Object.getOwnPropertyDescriptor(proto, key).get.call(el);
+        let proto;
+        if (el instanceof HTMLInputElement) {
+            proto = HTMLInputElement.prototype;
+            if (["radio","checkbox","file","button","image","submit","reset","hidden"]
+                    .includes(read(proto,"type"))) return "unsupported";
+        } else if (el instanceof HTMLTextAreaElement) {
+            proto = HTMLTextAreaElement.prototype;
+        } else if (el instanceof HTMLSelectElement) {
+            proto = HTMLSelectElement.prototype;
+            if (read(proto,"multiple")) return "unsupported";
+        } else return "unsupported";
+        return read(proto,"value") === expected ? "matched" : "different";
+    }"""
+
+    def expect_visible_value(
+        self, target: Target, value: str, timeout_ms: int | None = None
+    ) -> None:
+        """Check exact value and visibility together, preserving strict locator semantics."""
+        timeout = timeout_ms or self.timeout_ms
+
+        def check() -> None:
+            deadline = time.monotonic() + timeout / 1000
+            locator = self._locate(target)
+            index = 0
+            while True:
+                status = locator.evaluate_all(self._VISIBLE_VALUE, value)
+                if status == "matched":
+                    return
+                if status == "ambiguous":
+                    raise AssertionError("multiple controls match the target")
+                if status == "unsupported":
+                    raise AssertionError("expected an input, textarea or single-select control")
+                if status == "unknown frame":
+                    raise RuntimeError(f"cannot verify field value ({status})")
+                remaining = (deadline - time.monotonic()) * 1000
+                if remaining <= 0:
+                    raise AssertionError(f"visible field value not confirmed ({status})")
+                gap = _ENABLED_POLL_MS[min(index, len(_ENABLED_POLL_MS) - 1)]
+                self._require_page().wait_for_timeout(min(remaining, gap))
+                index += 1
+
+        self._assert_state("expect_value", target.describe(), timeout, check)
+
     def input_value(self, target: Target) -> str:
         with self._timed("input_value", target.describe()):
             return self._locate(target).input_value(timeout=self.timeout_ms)

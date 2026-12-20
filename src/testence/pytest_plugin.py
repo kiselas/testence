@@ -2660,6 +2660,7 @@ def ex(
         testence_engine,
         testence_writer,
         test_id,
+        plan=contract.plan if contract else None,
         store=testence_fingerprints,
         persistence=PersistenceTracker(contract.persistence, testence_settings.base_url)
         if contract and contract.persistence

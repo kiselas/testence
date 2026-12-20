@@ -30,7 +30,7 @@ def _validate_transition(
     if not isinstance(before, dict) or before.get("target") != after["target"]:
         raise ValueError(f"{label} requires a rule for the same target")
     pair = (before.get("check"), after["check"])
-    if pair == ("expect_text", "expect_text"):
+    if pair in (("expect_text", "expect_text"), ("expect_value", "expect_value")):
         first, last = expected[previous], expected[aid]
         if not (
             isinstance(first, str)
@@ -39,9 +39,10 @@ def _validate_transition(
             and last.strip()
             and first.strip() != last.strip()
         ):
-            raise ValueError(f"{label} requires distinct, non-empty exact text expectations")
+            noun = "text" if pair[0] == "expect_text" else "value"
+            raise ValueError(f"{label} requires distinct, non-empty exact {noun} expectations")
     elif pair not in (("expect_enabled", "expect_disabled"), ("expect_disabled", "expect_enabled")):
-        raise ValueError(f"{label} requires exact text or opposite enabled states")
+        raise ValueError(f"{label} requires exact text, exact values or opposite enabled states")
     else:
         for key in (previous, aid):
             desired = rules[key]["check"].removeprefix("expect_")
@@ -86,6 +87,9 @@ def ui_rules(plan: PlanSpec) -> dict[str, Any]:
                 raise ValueError(f"{aid}: only click and fill can be required")
             text(item, "target", aid)
     expected = {a.id: a.expected for a in plan.assertions}
+    for aid, rule in rules.items():
+        if rule["check"] == "expect_value" and not expected[aid]:
+            raise ValueError(f"{aid}: expect_value requires exact plan value")
     consumed: set[str] = set()
     for aid, previous in predecessors.items():
         if "transition_from" in rules[aid]:
@@ -300,6 +304,16 @@ def ui_plan_errors(run: LoadedRun, plan: PlanSpec) -> list[str]:
                         spec.expected is not None and expected.get("text") != spec.expected
                     ):
                         errors.append(f"{label}: expected exact plan text")
+                if rule["check"] == "expect_value":
+                    declared = [
+                        a.get("expected")
+                        for a in starts[0].get("assertions", [])
+                        if isinstance(a, dict) and a.get("id") == spec.id
+                    ]
+                    if observation["expected"].get("value_from_plan") is not True or declared != [
+                        spec.expected
+                    ]:
+                        errors.append(f"{label}: expected exact plan value")
                 if rule["check"] in ("expect_enabled", "expect_disabled"):
                     enabled = rule["check"] == "expect_enabled"
                     if (

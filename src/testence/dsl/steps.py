@@ -32,6 +32,7 @@ from testence.fingerprints import FingerprintStore
 
 if TYPE_CHECKING:
     from testence.api import Response
+    from testence.contracts import PlanSpec
     from testence.oracle import ExpectedState, OracleObservation
     from testence.persistence import PersistenceTracker
 
@@ -178,6 +179,7 @@ class Actions:
         *,
         fingerprints: str = "every-green",
         persistence: PersistenceTracker | None = None,
+        plan: PlanSpec | None = None,
     ) -> None:
         if fingerprints not in FINGERPRINT_POLICIES:
             raise ValueError(f"fingerprints must be one of {', '.join(FINGERPRINT_POLICIES)}")
@@ -189,6 +191,7 @@ class Actions:
         #: store holds the last green run; ``once``: only when the store lacks it.
         self.fingerprints = fingerprints
         self._persistence = persistence
+        self._plan = plan
         #: Set when a step raises; the runner reads it to build a heal proposal.
         self.last_failure: StepFailure | None = None
         self._step_no = 0
@@ -257,13 +260,16 @@ class Actions:
             **_step_source(self.test_id),
             **({"operation": _operation.to_json()} if _operation else {}),
         )
+        private_field = _operation is not None and _operation.method == "expect_value"
         started = time.perf_counter()
         try:
             yield
         except Exception as exc:
             matches = (
                 self._describe_matches(target)
-                if target is not None and not isinstance(exc, UnsupportedCapability)
+                if not private_field
+                and target is not None
+                and not isinstance(exc, UnsupportedCapability)
                 else ""
             )
             if destination is not None and not isinstance(exc, UnsupportedCapability):
@@ -302,7 +308,7 @@ class Actions:
             if isinstance(exc, UnsupportedCapability):
                 raise
             raise StepFailed(intent, exc, target, matches) from exc
-        fingerprint, kept = self._fingerprint(intent, target)
+        fingerprint, kept = self._fingerprint(intent, target, private_field=private_field)
         if kept:
             self._annotations[-1]["fingerprint_kept"] = kept
         self.writer.emit(
@@ -318,7 +324,9 @@ class Actions:
             **({"operation": _operation.to_json()} if _operation else {}),
         )
 
-    def _fingerprint(self, intent: str, target: Target | None) -> tuple[dict[str, Any] | None, str]:
+    def _fingerprint(
+        self, intent: str, target: Target | None, *, private_field: bool = False
+    ) -> tuple[dict[str, Any] | None, str]:
         """The element's fingerprint after a green step, and why none was taken.
 
         It is the baseline a heal proposal is measured against. By default
@@ -337,6 +345,9 @@ class Actions:
         ):
             return None, "stored"
         fingerprint = self.engine.element_fingerprint(target)
+        if private_field and fingerprint:
+            # Textarea textContent can be its initial value, even after an edit.
+            fingerprint = {**fingerprint, "text": ""}
         if fingerprint and self.store is not None:
             # Remember what "working" looked like: the only baseline a heal
             # proposal can honestly be measured against.
@@ -667,6 +678,8 @@ class Actions:
                 if method == "expect_text"
                 else expected
             )
+            if method == "expect_value":
+                actual = {"target": target.describe(), "matched": True, "visible": True}
 
             def observe() -> None:
                 button_state = method in ("expect_enabled", "expect_disabled")
@@ -984,8 +997,42 @@ class Actions:
         with self.step(intent or f"read value of {target.describe()}", target):
             return self.engine.input_value(target)
 
-    def expect_value(self, target: Target, value: str, intent: str | None = None) -> None:
-        """A form control holds exactly ``value`` (inputs have no text to match)."""
+    def expect_value(
+        self,
+        target: Target,
+        value: str,
+        intent: str | None = None,
+        *,
+        assertion_id: str | None = None,
+        claim_id: str | None = None,
+    ) -> None:
+        """Exact field value. Bound UI proof also requires a single visible control."""
+        if assertion_id is not None or claim_id is not None:
+            if not isinstance(value, str):
+                raise TypeError("expect_value requires a string")
+            reviewed = False
+            if self._plan is not None and assertion_id is not None:
+                rules = (self._plan.extensions or {}).get("x-testence-ui")
+                rule = rules.get(assertion_id) if isinstance(rules, dict) else None
+                if isinstance(rule, dict) and rule.get("check") == "expect_value":
+                    reviewed = any(
+                        spec.id == assertion_id
+                        and spec.claim_id == claim_id
+                        and spec.expected == value
+                        for spec in self._plan.assertions
+                    )
+                    if not reviewed:
+                        raise ValueError("expect_value differs from the exact plan value")
+            self._ui_check(
+                "expect_value",
+                target,
+                intent or f"expect exact visible value at {target.describe()}",
+                {"exact": True, "visible": True, "value_from_plan": reviewed},
+                lambda: self._engine_method("expect_visible_value")(target, value),
+                assertion_id,
+                claim_id,
+            )
+            return
         with self.step(
             intent or f"expect {target.describe()} to hold {value!r}", target, check=True
         ):

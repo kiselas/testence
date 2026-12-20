@@ -1,0 +1,312 @@
+"""An exact field check must observe one visible control, without logging its value."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from testence.assurance import ui_steps
+from testence.contracts import PlanSpec, load_plan
+from testence.contracts._validation import ContractError
+from testence.debug import debug
+from testence.dsl.steps import Actions, StepFailed
+from testence.engine import Target
+from testence.engine.playwright_cdp import PlaywrightCdpEngine
+from testence.export import LoadedRun
+from testence.metrics import load_run
+from testence.ui_policy import ui_plan_errors
+
+FIELD = Target("css", ".retention")
+BIND = {"assertion_id": "a.days", "claim_id": "retention"}
+
+
+@pytest.fixture(scope="module")
+def browser():
+    engine = PlaywrightCdpEngine(headed=False, debug_port=0)
+    try:
+        engine.start()
+        engine.timeout_ms = 400
+        yield engine
+    finally:
+        engine.stop()
+
+
+@pytest.fixture
+def observed(browser):
+    events = []
+    writer = SimpleNamespace(emit=lambda kind, **data: events.append({"kind": kind, **data}))
+    return Actions(browser, writer, "case"), events
+
+
+@pytest.mark.parametrize(
+    ("markup", "value"),
+    [
+        ('<input type="number" value="0">', "0"),
+        ("<textarea></textarea>", ""),
+        ("<textarea>  14  </textarea>", "  14  "),
+        ('<select><option value="14">two weeks</option></select>', "14"),
+        ('<input type="password" value="synthetic-sensitive">', "synthetic-sensitive"),
+        ("<textarea>synthetic-sensitive</textarea>", "synthetic-sensitive"),
+    ],
+)
+def test_one_exact_visible_observation(observed, markup, value):
+    ex, events = observed
+    ex.engine.native_page().set_content(markup.replace(">", ' class="retention">', 1))
+    ex.expect_value(FIELD, value, **BIND)
+    assert ui_steps(events)["a.days"] is events[0]
+    proof = events[1]
+    assert proof["outcome"] == "passed" and proof["oracle_kind"] == "ui"
+    assert proof["actual"] == {"target": FIELD.describe(), "matched": True, "visible": True}
+    assert "synthetic-sensitive" not in json.dumps([events, ex.engine.wait_ledger()])
+    proof["actual"]["visible"] = False
+    assert not ui_steps(events)
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<input hidden value="14">',
+        '<input style="visibility:hidden" value="14">',
+        '<input style="opacity:0" value="14">',
+        '<input type="number" value="21">',
+        '<input value=" 14 ">',
+        "<div>14</div>",
+        '<input value="14"><input hidden value="14">',
+        "<select multiple><option selected>14</option><option selected>20</option></select>",
+        '<input type="checkbox" value="14">',
+        "",
+    ],
+)
+def test_hidden_wrong_or_ambiguous_never_passes(observed, markup):
+    ex, events = observed
+    ex.engine.native_page().set_content(
+        markup.replace("<input", '<input class="retention"')
+        .replace("<select", '<select class="retention"')
+        .replace("<div", '<div class="retention"')
+    )
+    with pytest.raises(StepFailed):
+        ex.expect_value(FIELD, "14", **BIND)
+    assert ui_steps(events)["a.days"] is events[0]
+    assert events[1]["outcome"] == "failed"
+
+
+def test_replacement_during_wait_must_itself_be_visible(observed):
+    ex, events = observed
+    page = ex.engine.native_page()
+    page.set_content("<input class=retention value=21>")
+    page.evaluate("""() => setTimeout(()=>document.querySelector('input').outerHTML=
+        '<input hidden class=retention value=14>',30)""")
+    with pytest.raises(StepFailed):
+        ex.expect_value(FIELD, "14", **BIND)
+    page.evaluate("""() => setTimeout(()=>document.querySelector('input').hidden=false,30)""")
+    ex.expect_value(FIELD, "14", assertion_id="second", claim_id="retention")
+    assert [e["outcome"] for e in events if e["kind"] == "assertion"] == ["failed", "passed"]
+
+
+def test_failure_never_puts_field_contents_into_diagnostics(observed):
+    ex, events = observed
+    ex.engine.native_page().set_content("<textarea class=retention>synthetic-actual</textarea>")
+    with pytest.raises(StepFailed) as err:
+        ex.expect_value(FIELD, "synthetic-expected", **BIND)
+    record = json.dumps([events, ex.engine.wait_ledger(), str(err.value)])
+    assert "synthetic-actual" not in record and "synthetic-expected" not in record
+
+
+def test_unbound_compatibility_and_incomplete_identity(observed):
+    ex, events = observed
+    ex.engine.native_page().set_content('<input hidden class=retention value="0">')
+    ex.expect_value(FIELD, "0")
+    assert all(e["kind"] != "assertion" for e in events)
+    with pytest.raises(ValueError, match="supplied together"):
+        ex.expect_value(FIELD, "0", assertion_id="field")
+
+
+def test_transport_is_inconclusive(observed, monkeypatch):
+    ex, events = observed
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(ex.engine, "expect_visible_value", broken)
+    with pytest.raises(StepFailed):
+        ex.expect_value(FIELD, "14", **BIND)
+    assert events[1]["outcome"] == "inconclusive"
+
+
+def plan_doc():
+    return {
+        "schema": "testence/planspec/2",
+        "id": "coach",
+        "project_id": "audit",
+        "title": "Coach",
+        "scenarios": [{"id": "coach", "title": "Coach", "claims": ["retention"]}],
+        "claims": [dict(id="retention", statement="Set days", oracles=["ui"])],
+        "assertions": [
+            dict(id=k, claim_id="retention", oracle="ui", expected=v)
+            for k, v in (("before", "21"), ("after", "14"))
+        ],
+        "x-testence-ui": {
+            "before": dict(check="expect_value", target=FIELD.describe()),
+            "after": dict(
+                check="expect_value",
+                target=FIELD.describe(),
+                transition_from="before",
+                actions=[dict(method="fill", target=FIELD.describe())],
+            ),
+        },
+    }
+
+
+def test_reviewed_exact_value_transition(tmp_path):
+    doc = plan_doc()
+    (tmp_path / "testence.json").write_text(
+        json.dumps({"project_id": "audit", "base_url": "http://127.0.0.1:1"})
+    )
+    (tmp_path / "plan.json").write_text(json.dumps(doc))
+    (tmp_path / "test_coach.py").write_text("""import pytest
+from testence.engine import Target
+
+@pytest.mark.testence(plan="plan.json",case_id="coach",claims=["retention"])
+def test_days(ex):
+    ex.goto("data:text/html,<input class='retention' value='21'>")
+    target=Target("css",".retention")
+    ex.expect_value(target,"21",assertion_id="before",claim_id="retention")
+    ex.fill(target,"14")
+    ex.expect_value(target,"14",assertion_id="after",claim_id="retention")
+""")
+    result = debug(tmp_path, "test_coach.py::test_days")
+    assert result["exit_code"] == 0, result["output_tail"]
+    plan = load_plan(tmp_path / "plan.json")
+    run = LoadedRun.from_events(load_run(Path(result["run_dir"])))
+    assert not ui_plan_errors(run, plan)
+    proof = next(e for e in run.events if e.get("assertion_id") == "after")
+    assert proof["expected"]["value_from_plan"] is True
+    proof["expected"]["value_from_plan"] = False
+    assert ui_plan_errors(run, plan)
+    proof["expected"]["value_from_plan"] = True
+    start = next(e for e in run.events if e["kind"] == "test.start")
+    next(a for a in start["assertions"] if a["id"] == "after")["expected"] = "21"
+    assert ui_plan_errors(run, plan)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "project_id",
+        "run_id",
+        "attempt_id",
+        "variant_id",
+        "plan_digest",
+        "test_digest",
+        "policy_digest",
+    ],
+)
+@pytest.mark.parametrize("edge", [1, 2])
+def test_ui_step_cannot_mix_proof_identity(observed, key, edge):
+    ex, events = observed
+    ex.engine.native_page().set_content("<input class=retention value=14>")
+    ex.expect_value(FIELD, "14", **BIND)
+    for event in events:
+        event[key] = "original"
+    assert ui_steps(events)
+    events[edge][key] = "unrelated"
+    assert not ui_steps(events)
+    del events[edge][key]
+    assert not ui_steps(events)
+
+
+def test_matching_field_with_wrong_declared_literal_is_not_proof(observed):
+    ex, events = observed
+    ex.engine.native_page().set_content("<input class=retention value=12>")
+    action = Actions(ex.engine, ex.writer, "case", plan=PlanSpec.from_dict(plan_doc()))
+    with pytest.raises(ValueError, match="differs from the exact plan value"):
+        action.expect_value(FIELD, "12", assertion_id="after", claim_id="retention")
+    assert not events
+
+
+def test_no_implicit_literal_for_reviewed_field():
+    doc = plan_doc()
+    doc["x-testence-ui"].pop("after")
+    del doc["assertions"][0]["expected"]
+    with pytest.raises(ContractError, match="exact plan value"):
+        PlanSpec.from_dict(doc)
+
+
+def test_changed_value_after_reload_and_shadow_control(observed):
+    ex, events = observed
+    page = ex.engine.native_page()
+    page.goto(
+        "data:text/html,<div></div><script>document.querySelector('div').attachShadow({mode:'open'}).innerHTML=\u0060<input class=retention value=21>\u0060</script>"
+    )
+    page.locator(".retention").fill("14")
+    ex.expect_value(FIELD, "14", **BIND)
+    page.reload()
+    with pytest.raises(StepFailed):
+        ex.expect_value(FIELD, "14", assertion_id="restored", claim_id="retention")
+    assert [e["outcome"] for e in events if e["kind"] == "assertion"] == ["passed", "failed"]
+
+
+def test_reading_does_not_change_field(observed):
+    ex, events = observed
+    page = ex.engine.native_page()
+    page.set_content(
+        """<input class=retention value="14" oninput="this.remove()" onchange="this.remove()">"""
+    )
+    ex.expect_value(FIELD, "14", **BIND)
+    assert page.locator(".retention").input_value() == "14"
+    assert len(events) == 3
+
+
+def test_script_property_cannot_impersonate_displayed_input(observed):
+    ex, events = observed
+    page = ex.engine.native_page()
+    page.set_content("<input class=retention value=21>")
+    page.evaluate(
+        """Object.defineProperty(document.querySelector('input'),'value',{get:()=> '14'})"""
+    )
+    with pytest.raises(StepFailed):
+        ex.expect_value(FIELD, "14", **BIND)
+    assert events[1]["outcome"] == "failed"
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+def test_parent_frame_visibility(observed, hidden):
+    ex, events = observed
+    page = ex.engine.native_page()
+    page.set_content("""<iframe srcdoc="<input class=retention value=14>"></iframe>""")
+    if hidden:
+        page.locator("iframe").evaluate("el=>el.style.opacity=0")
+    with ex.engine.frame(Target("css", "iframe")):
+        if hidden:
+            with pytest.raises(StepFailed):
+                ex.expect_value(FIELD, "14", **BIND)
+        else:
+            ex.expect_value(FIELD, "14", **BIND)
+    assert events[1]["outcome"] == ("failed" if hidden else "passed")
+
+
+def test_late_answer_is_not_a_pass(observed, monkeypatch):
+    ex, events = observed
+    page = ex.engine.native_page()
+    page.set_content("<input class=retention value=14>")
+    cls = type(page.locator("input"))
+
+    def late(*args):
+        page.wait_for_timeout(125)
+        return "matched"
+
+    monkeypatch.setattr(cls, "evaluate_all", late)
+    monkeypatch.setattr(ex.engine, "timeout_ms", 80)
+    with pytest.raises(StepFailed):
+        ex.expect_value(FIELD, "14", **BIND)
+    assert events[1]["outcome"] == "failed"
+
+
+def test_same_value_transition_refused():
+    doc = plan_doc()
+    doc["assertions"][1]["expected"] = "21"
+    with pytest.raises(ContractError, match="distinct"):
+        PlanSpec.from_dict(doc)

@@ -30,7 +30,31 @@ DEFAULT_POLICY = {**_PREVIOUS_POLICY, "ui_proof": "bound-check-step"}
 POLICY_DIGEST = _digest(DEFAULT_POLICY)
 
 UI_CHECKS = frozenset(
-    {"expect_text", "expect_visible", "expect_enabled", "expect_disabled", "expect_screenshot"}
+    {
+        "expect_text",
+        "expect_value",
+        "expect_visible",
+        "expect_enabled",
+        "expect_disabled",
+        "expect_screenshot",
+    }
+)
+
+
+_UI_IDENTITY = (
+    "step",
+    "worker",
+    "test",
+    "proof_id",
+    "case_id",
+    "attempt",
+    "project_id",
+    "run_id",
+    "attempt_id",
+    "variant_id",
+    "plan_digest",
+    "test_digest",
+    "policy_digest",
 )
 
 
@@ -59,11 +83,7 @@ def ui_steps(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                 method not in UI_CHECKS
                 or not start.get("step")
                 or check.get("oracle_kind") != "ui"
-                or any(
-                    start.get(k) != e.get(k)
-                    for e in (check, event)
-                    for k in ("step", "worker", "test", "proof_id", "case_id", "attempt")
-                )
+                or any(start.get(k) != e.get(k) for e in (check, event) for k in _UI_IDENTITY)
                 or op.get("producer") != f"testence.dsl.steps.Actions.{method}"
                 or not isinstance(op.get("engine_type"), str)
                 or not op["engine_type"]
@@ -90,6 +110,24 @@ def ui_steps(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                 or expected.get("target") != start["target"]
             ):
                 continue
+            if method == "expect_value":
+                actual = check.get("actual")
+                if (
+                    not isinstance(expected, dict)
+                    or expected.get("exact") is not True
+                    or expected.get("visible") is not True
+                    or not isinstance(expected.get("value_from_plan"), bool)
+                    or (
+                        outcome == "passed"
+                        and (
+                            not isinstance(actual, dict)
+                            or actual.get("target") != start["target"]
+                            or actual.get("matched") is not True
+                            or actual.get("visible") is not True
+                        )
+                    )
+                ):
+                    continue
             steps[str(check.get("assertion_id"))] = start
     return steps
 

@@ -52,7 +52,7 @@ Set the first `expected` to `Saved`. The second value comes from the test seed.
 Supply both `claim_id` and `assertion_id`.
 
 Testence matches a UI observation to its DSL step in the same attempt. Supported
-checks are `expect_text`, `expect_visible`, `expect_enabled`, `expect_disabled` and
+checks are `expect_text`, `expect_visible`, `expect_enabled`, `expect_disabled`, `expect_value` and
 `expect_screenshot` with an accepted baseline. Bound button state checks also
 require visibility. With `verify(..., oracle_kind="ui")`, pytest may pass while
 assurance is `unverified` and quality exits 10. Replay old UI runs to produce
@@ -122,7 +122,7 @@ at the PlanSpec root. Here the click must precede the text check.
 ```
 
 Use `Target.describe()` strings. Actions support ordered `fill` and `click`
-with intervening steps allowed. The four DOM checks above are supported.
+with intervening steps allowed. The five DOM checks above are supported.
 Text must be exact and match the plan's `expected` when supplied. Without
 a rule the gate checks coverage and provenance, leaving target choice to review.
 
@@ -198,6 +198,29 @@ strings, generated IDs and deferred writes outside the click are unsupported.
 This checks provenance. Keep negative controls for wrong values and UI
 messages that were already visible before the click.
 
+## Verify a field after saving
+
+After reloading, check the exact value and the visibility of one control
+in a single observation. Keep a fresh independent read for persistence.
+
+```python
+ex.expect_value(Target("testid", "days"), "14",
+                assertion_id="a.days", claim_id="retention")
+```
+
+For a reviewed rule set `a.days` to
+`{"check":"expect_value","target":"testid='days'"}` in `x-testence-ui`
+and set the assertion's `expected` to the nonempty string `"14"`. Use
+only public examples since expectations appear in the plan and run declaration.
+Playwright checks the native value of an input, textarea or single select
+(the option value can differ from its label). A hidden or ambiguous match
+cannot pass. Supply both IDs together.
+Omit both for the original unbound value check without visibility proof.
+
+The bound check omits field values from the assertion and wait log, suppresses
+failure previews and clears fingerprint text. Keep secrets out of selectors,
+labels and intents. Screenshots, traces and other steps have separate policies.
+
 ## Require a visible change
 
 To rule out a pre-existing success message, require both UI claims
@@ -232,7 +255,8 @@ and notes can occur between steps. Errors name the variant, final assertion
 and unexpected step ID when available. Check the CI quality exit code even
 when the attempt is verified.
 
-Both checks must target the same locator. Use distinct exact texts or
+Both checks must target the same locator. Use distinct exact texts, two
+distinct nonempty values with `expect_value` and reviewed rules, or
 opposite `expect_enabled` and `expect_disabled` states. For the latter the
 optional plan expectations are `enabled` and `disabled`. The initial check
 needs no action of its own. Use a fresh initial assertion per transition.
