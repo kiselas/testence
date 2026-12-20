@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     # urllib.request and http.client cost start-up that a run without the API
     # fixture never uses; the fixture imports the client when it is requested.
     from testence.api import ApiClient, Recorder
+    from testence.fixture_profile import FixtureTimings
     from testence.profiling import Profiler
 
 _WARM_ENGINE: Engine | None = None
@@ -114,6 +115,11 @@ def close_warm_engine() -> None:
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("testence")
+    group.addoption(
+        "--testence-fixture-timing",
+        action="store_true",
+        help="measure fixture setup and request finalizers by scope and name",
+    )
     group.addoption(
         "--testence-base-url", default=None, help="target server; overrides settings/env"
     )
@@ -336,6 +342,7 @@ def _asked_to_record(config: pytest.Config) -> bool:
 #: Options that configure a Testence session. The two Allure test plan policies are
 #: not among them: they only matter to a session that is already recording.
 _RECORDING_OPTIONS = (
+    "--testence-fixture-timing",
     "--testence-base-url",
     "--testence-profile",
     "--testence-auth",
@@ -966,6 +973,7 @@ class _LifecycleState:
     target_spec: Any = None
     target_start: dict[str, Any] | None = None
     profiler: Profiler | None = None
+    fixture_timings: FixtureTimings | None = None
 
 
 _LIFECYCLE_KEY = pytest.StashKey[_LifecycleState]()
@@ -1149,6 +1157,11 @@ def pytest_sessionstart(session: pytest.Session | None) -> None:
         session.config.stash[_SETTINGS_ERROR_KEY] = str(exc)
         return
     session.config.stash[_LIFECYCLE_KEY] = state
+    if session.config.getoption("--testence-fixture-timing", default=False):
+        from .fixture_profile import FixtureTimings
+
+        state.fixture_timings = FixtureTimings()
+        session.config.pluginmanager.register(state.fixture_timings, "testence-fixture-timing")
     _ACTIVE_STATE = state
 
 
@@ -1759,8 +1772,12 @@ def _close_lifecycle(state: _LifecycleState, exitstatus: int | pytest.ExitCode) 
         end = target_info.read(state.target_spec, state.settings)
         moved = target_info.changed(state.target_start, end)
         state.writer.emit("target.info", phase="end", changed=moved, **end)
+    extra: dict[str, Any] = {}
+    if state.fixture_timings is not None:
+        extra["fixture_timing"] = state.fixture_timings.snapshot()
     state.writer.emit(
         "run.end",
+        **extra,
         duration_ms=round((time.perf_counter() - state.started_at) * 1000, 1),
         exit_code=int(exitstatus),
         run_status=_run_status(exitstatus),

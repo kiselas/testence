@@ -263,6 +263,17 @@ with durations in milliseconds. Review the numbers before sharing.
 - `api`, `operations` and `lifecycle` rank recorded totals. They overlap with
   phases and each other. Unknown operation labels are grouped as `other`.
   An empty group means no samples were recorded.
+- To separate shared resource costs, run
+  `testence run --project . --run-id fixture-trial -- tests --testence-fixture-timing`
+  and then `testence timing runs/fixture-trial`. Use a fresh run ID. The
+  pytest option is off by default. It records exclusive setup and finalizer
+  times by scope and fixture name. A module fixture can charge setup to the
+  first test and cleanup to the last. Check its row before attributing
+  the cost to either test. These measurements overlap the existing totals.
+  The normal JSON report includes `fixture_timing.by_fixture`. The aggregate
+  exposes only counts and times by scope, including each worker. Pytest
+  also processes direct parameters as fixtures. A parameter can have
+  several setups and no cleanup. See [coverage and limitations](evidence-schema.md#fixture-timing).
 - Both timing modes report `attempt_timing` for the run, plus each test
   in the regular report or each worker in the aggregate. Its `ms` sums
   enclosing attempts, including retries. The existing per-test `ms` still

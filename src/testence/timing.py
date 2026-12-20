@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .timing_attempts import AttemptTimes, attempt_row, render_attempts
+from .timing_fixtures import fixture_report, render_fixtures
 from .timing_navigation import RouterProbes, probe_row
 from .timing_polling import Polling, measured_ms, polling_row
 from .timing_waits import WaitOutcomes, render_waits, wait_row
@@ -53,6 +54,7 @@ def load(
     raw = read_raw_run(Path(run_dir))
     # Reconciliation collapses shard ends into one logical run.end.
     ends = Counter(str(e.get("worker") or "controller") for e in raw if e.get("kind") == "run.end")
+    fixtures = [e.get("fixture_timing") for e in raw if e.get("kind") == "run.end"]
     events = reconcile_events(raw)
     if include_workload:
         from testence.timing_workload import describe
@@ -138,6 +140,7 @@ def load(
         **({"workload": workload} if include_workload else {}),
         "phases_ms": totals,
         "attempt_timing": attempt_row([attempts], complete=complete),
+        "fixture_timing": fixture_report(fixtures, complete=complete, names=True),
         "api": {
             "calls": polling["api_events"],
             "ms": round(sum(t.api_ms for t in rows), 1),
@@ -189,6 +192,7 @@ def compare(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
         "wall_ms",
         "phases_ms",
         "attempt_timing",
+        "fixture_timing",
         "api",
         "waited_ms",
         "wait_outcomes",
@@ -235,6 +239,8 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
         lines.append(f"  wall      {_s(before['wall_ms'])} -> {_s(after['wall_ms'])}")
         lines.append(f"  before    {render_attempts(before.get('attempt_timing'))}")
         lines.append(f"  after     {render_attempts(after.get('attempt_timing'))}")
+        lines.extend(render_fixtures(before.get("fixture_timing"), top, "before fixtures"))
+        lines.extend(render_fixtures(after.get("fixture_timing"), top, "after fixtures"))
         if workload := document.get("workload"):
             from testence.timing_workload import render_comparison
 
@@ -266,6 +272,7 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
     phases = document["phases_ms"]
     lines.append(f"{document['run_id']}: {document['tests']} tests, wall {_s(document['wall_ms'])}")
     lines.append(f"  {render_attempts(document.get('attempt_timing'))}")
+    lines.extend(render_fixtures(document.get("fixture_timing"), top))
     lines.append(
         "  setup {}, call {}, teardown {} (summed over tests)".format(
             _s(phases["setup"]), _s(phases["call"]), _s(phases["teardown"])

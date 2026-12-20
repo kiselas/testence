@@ -15,6 +15,7 @@ from .evidence.reconcile import reconcile_events
 from .profiling import PREPARATION
 from .timing import PHASES
 from .timing_attempts import AttemptTimes, attempt_row
+from .timing_fixtures import fixture_report
 from .timing_navigation import RouterProbes, probe_row
 from .timing_polling import Polling, measured_ms, polling_row
 from .timing_waits import OPERATIONS, WaitOutcomes, wait_row
@@ -197,6 +198,7 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
     waits = WaitOutcomes()
     starts: Counter[str] = Counter()
     ends: Counter[str] = Counter()
+    fixtures: dict[str, Any] = {}
     issues: Counter[str] = Counter()
     groups: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     counts: dict[str, Counter[str]] = defaultdict(Counter)
@@ -210,6 +212,7 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
                 workers[worker]
         elif kind == "run.end":
             ends[worker] += 1
+            fixtures[worker] = event.get("fixture_timing")
             if worker == "controller":
                 wall = measured_ms(event.get("duration_ms"))
     for event in reconcile_events(events):
@@ -313,6 +316,7 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
         w = workers[name]
         row["attempt_order"] = None if issues else w.order.row(w.durations)
         row["attempt_timing"] = attempt_row([w.times], complete=not issues)
+        row["fixture_timing"] = fixture_report([fixtures.get(name)], complete=not issues)
         row["polling"] = polling_row([polls[name]], complete=not issues)
         row["router_probes"] = probe_row([probes[name]], complete=not issues)
         if name in closes:
@@ -337,6 +341,7 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
         "attempts": sum(w.started for w in workers.values()),
         "attempt_ms": round(total, 1),
         "attempt_timing": attempt_row((w.times for w in workers.values()), complete=not issues),
+        "fixture_timing": fixture_report(fixtures.values(), complete=not issues),
         "phases_ms": {p: round(sum(w.phases[p] for w in workers.values()), 1) for p in PHASES},
         "outside_attempt_ms": round(max(0, capacity - total), 1) if capacity else None,
         "attempt_overhead_ms": round(max(0, total - phase_total), 1)

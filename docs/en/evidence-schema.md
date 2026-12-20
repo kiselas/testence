@@ -93,6 +93,31 @@ a deterministic source-derived fallback that does not promise stability across r
 | `attachment` | a file of the test's own (`ex.attach`, `allure.attach`): `name`, `path` (run-relative, under the test directory's `attachments/`), `media_type`, `size`, `redaction` (`redacted` for text, `none` for binary) |
 | `ledger.damage` | reader-created `integrity_code`, `error`, optional shard `path`; raw ledgers remain unchanged |
 
+## Fixture timing
+
+With `--testence-fixture-timing`, each raw `run.end` can contain a
+`fixture_timing` array. Before shard reconciliation the reader sums
+rows by `scope` and `name` within the run. Identically named definitions
+in the same scope share a row. A label must be an ASCII identifier of
+at most 128 characters or it becomes `<other>`. The profiler records
+no arguments, parameter values, fixture results or exception text.
+Use non-sensitive fixture names. The aggregate omits all fixture names.
+
+Each setup hook execution adds one to `setups`. Reusing a cached
+fixture adds nothing. An activation with at least one executed cleanup
+adds one to `teardowns`, with individual calls counted in `callbacks`.
+The plugin times callbacks registered through the fixture request's
+`addfinalizer`, including pytest's yield cleanup. It temporarily wraps
+that method on the individual request. Direct plugin registrations on
+nodes or fixture definitions bypass this measurement. `setup_failed`,
+`setup_skipped`, `teardown_failed` and `teardown_skipped` count affected
+activations. A failure takes precedence over a skip in the same cleanup.
+
+Monotonic `setup_ns` and `teardown_ns` exclude time inside other timed
+fixture intervals. Reports convert sums to milliseconds. Workers can
+overlap. A missing shard measurement, incomplete lifecycle or invalid
+row suppresses the combined estimate. Metrics do not establish assurance.
+
 ## Failure capture time
 
 The pytest runner adds `failure_capture` to `test.end`. A `saved` or

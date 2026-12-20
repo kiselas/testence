@@ -1,16 +1,18 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-114 with control cases and acceptance checks.
+through S8-115 with control cases and acceptance checks.
 [S8-99 and S8-105](../audits/2026-12-20/bound-values/README.md) cover
 exact form values and isolation of UI observations across variants.
 [S8-109](../audits/2026-12-20/phase-time/implementation.md) measures
 attempt and failure capture time separately. Sharing server processes
 with isolated data and sessions saved 32.49 s and 32.10 s on two paired
-banquet runs. Prioritize measuring shared fixture costs across tests
-(S8-112). Check manual attempt identity (S8-110), help authors locate a
-labelled select (S8-111), verify multi-plan summaries (S8-113) and relate
-console events to an expected request failure (S8-114).
+banquet runs. The [opt-in fixture profile](../audits/2026-12-20/fixture-time/README.md)
+measured one shared activation in each case order (S8-112). A local
+NextDish review now counts UI checks across plans (S8-113). Check manual
+attempt identity (S8-110), help authors locate a labelled select (S8-111),
+relate console events to an expected request failure (S8-114) and account
+for unreached checks after the first violation (S8-115).
 Other work covers mandatory product waits, secondary
 sessions and tying browser downloads to their triggering action.
 
