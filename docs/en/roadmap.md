@@ -1,13 +1,17 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-121 with control cases and acceptance checks.
+through S8-123 with control cases and acceptance checks.
 [S8-118](../audits/2026-12-20/invitations/README.md) now masks the first
 URL fragment parameter. Dynamic delivery has a local prototype.
 Track separate browser identities and wait times through closure (S8-121).
-All 1,423 required checks were reached in 124 local scenarios. Investigate
-concurrent waits for independent assertions (S8-119), dynamic invitation
-redaction (S8-118) and explicit expected-value changes across runs (S8-120).
+All 1,441 required checks were reached in 125 local scenarios. Investigate
+independent work during real link expiry (S8-106), [783 clicks](../audits/2026-12-20/nextdish-clicks/README.md)
+and concurrent waits (S8-119). The local comparison found 59 changed
+expectations across 1,423 matching outcomes (S8-120).
+[S8-122](../audits/2026-12-20/email-boundary/README.md) fixes email masking
+next to non-ASCII labels. Exercise concurrent edits from separate browsers
+and check the visible state of each participant (S8-123).
 [S8-99 and S8-105](../audits/2026-12-20/bound-values/README.md) cover
 exact form values and isolation of UI observations across variants.
 [S8-109](../audits/2026-12-20/phase-time/implementation.md) measures
