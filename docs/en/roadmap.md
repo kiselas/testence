@@ -1,5 +1,8 @@
 # Roadmap
 
+The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
+through S8-104 with control cases and acceptance checks.
+
 ## Measured work after 0.1.0
 
 1. **Replay speed.** [S8-73/74](../audits/2026-12-19/outcome-scopes/README.md)
@@ -59,9 +62,15 @@
    an enabled control still failed their bound state assertion.
    Moving five local logins earlier left zero seconds on the login
    counters at completion versus 271 s observed after the baseline.
-   All 1,151 outcomes matched. Keep scheduling opt-in. Next, S8-97
-   should profile the 37.54 ms median fingerprint capture on a loaded
-   dashboard and reject stale evidence after a control is replaced.
+   All 1,151 outcomes matched. Keep scheduling opt-in.
+   [S8-97 and S8-98](../audits/2026-12-20/loaded-fingerprints/README.md)
+   now discard detached diagnostic snapshots. For 16 checks using
+   exact CSS attributes, median paired time fell 12.95% across 36 pairs.
+   One process had a worse p95. Measure active login and scoped buttons
+   separately. Require parity for duplicate parents and open shadow roots.
+   S8-99 should bind form value assertions directly to the plan. Exercise
+   stale values after reload, hidden fields and numeric zero before
+   replacing the two separate observations used by NextDish CORE-268.
 2. **Missed defects.** Keep stale results, simultaneous outcomes and lost
    writes as negative controls. A 1,225 px overflow failed the bound mobile
    layout assertion while three ordinary layouts passed. A late stale dish
