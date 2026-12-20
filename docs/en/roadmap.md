@@ -1,7 +1,10 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-120 with control cases and acceptance checks.
+through S8-121 with control cases and acceptance checks.
+[S8-118](../audits/2026-12-20/invitations/README.md) now masks the first
+URL fragment parameter. Dynamic delivery has a local prototype.
+Track separate browser identities and wait times through closure (S8-121).
 All 1,423 required checks were reached in 124 local scenarios. Investigate
 concurrent waits for independent assertions (S8-119), dynamic invitation
 redaction (S8-118) and explicit expected-value changes across runs (S8-120).

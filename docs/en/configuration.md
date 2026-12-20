@@ -340,7 +340,12 @@ Projects extend these rules in `testence.json`:
 
 - `keys` adds field names or name parts; `allow_keys` exempts a field that the rules
   would otherwise hide.
-- `url_params` adds query parameter names.
+- `url_params` adds names in URL queries and parameter-style fragments
+  such as `#ticket=…`. A single layer of percent encoding in a parameter
+  name is recognized. The URL parameter `invite` is hidden by default.
+  An ordinary data field called `invite` needs a `keys` rule. If the same
+  value appears without its field name, register the value before it can
+  reach evidence. Use separate controls for screenshots, video and traces.
 - `env` names environment variables whose values are replaced wherever they appear, in
   addition to the login and password variables. The values are never written.
 - `auto_env` (default `true`) also masks, without listing them, the values of

@@ -76,9 +76,8 @@ _KEY_QUALIFIERS = frozenset(
 # Evidence field names Testence writes itself whose values are counts or timings, not
 # credentials. They would otherwise match a rule (``sections_est_tokens``, ``session_ms``).
 _INTERNAL_KEYS = frozenset({"sectionsesttokens", "esttokens", "sessionms"})
-# Query parameters that carry a credential only in a URL: an OAuth authorization
-# ``code`` or a bare ``key``.
-_URL_ONLY_PARAMS = frozenset({"code", "key", "xamzsignature", "xamzcredential"})
+# URL-only credentials include invite links and OAuth callback fragments.
+_URL_ONLY_PARAMS = frozenset({"code", "key", "invite", "xamzsignature", "xamzcredential"})
 _PII_KINDS = frozenset({"email", "phone"})
 # A record that names its field in data rather than in its key: an oracle diff
 # ``{"field": "authToken", "ui": ...}`` or a HAR header ``{"name": "Authorization",
@@ -99,7 +98,8 @@ _PEM_PRIVATE_KEY = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S
 )
 _COOKIE_HEADER = re.compile(r"(?im)(\b(?:cookie|set-cookie)\s*:\s*)[^\r\n]+")
-_QUERY_PARAM = re.compile(r"(?P<prefix>[?&;])(?P<name>[^=&#\s?;]{1,64})=(?P<value>[^&#\s\"']*)")
+_URL_PARAM = re.compile(r"[?#&;]([^=&#\s?;]{1,192})=")
+_URL_VALUE = re.compile(r"[^&#\s\"']+")
 # Only ``name`` and ``sep`` are consumed; the value is a lookahead. ``console: token=x``
 # must still see ``token`` as the next name instead of swallowing it as a value.
 # A name may follow an escaped line break: in a repr()ed string `\npin: 1234` the `n`
@@ -263,6 +263,32 @@ def _is_sensitive_param(name: str, policy: RedactionPolicy) -> bool:
     )
 
 
+def _redact_url_params(text: str, policy: RedactionPolicy) -> str:
+    """Scan query and fragment fields without consuming nested URLs in ordinary values."""
+    if "=" not in text:
+        return text
+    parts: list[str] = []
+    cursor = 0
+    for param in _URL_PARAM.finditer(text):
+        if param.start() < cursor:
+            continue
+        name = param[1]
+        # A 64-character ASCII name can occupy 192 characters when percent encoded.
+        if not _is_sensitive_param(name, policy) and not (
+            "%" in name and _is_sensitive_param(urllib.parse.unquote_plus(name), policy)
+        ):
+            continue
+        value = _URL_VALUE.match(text, param.end())
+        if value is not None:
+            parts.append(text[cursor : param.end()])
+            parts.append(REDACTED)
+            cursor = value.end()
+    if not parts:
+        return text
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
 def _luhn(digits: str) -> bool:
     total = 0
     for index, char in enumerate(reversed(digits)):
@@ -400,14 +426,7 @@ def sanitize_text(
     safe = _TOKEN_PREFIX.sub(REDACTED, safe)
     safe = _AUTH_VALUE.sub(lambda match: f"{match.group(1)} {REDACTED}", safe)
     safe = _COOKIE_HEADER.sub(lambda match: f"{match.group(1)}{REDACTED}", safe)
-    safe = _QUERY_PARAM.sub(
-        lambda match: (
-            f"{match.group('prefix')}{match.group('name')}={REDACTED}"
-            if match.group("value") and _is_sensitive_param(match.group("name"), policy)
-            else match.group(0)
-        ),
-        safe,
-    )
+    safe = _redact_url_params(safe, policy)
     if ":" in safe or "=" in safe:
         safe = _redact_assignments(safe, policy)
     safe = _CARD.sub(_card, safe)
