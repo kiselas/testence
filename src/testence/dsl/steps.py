@@ -50,6 +50,9 @@ class StepFailed(AssertionError):
         self.target = target
         #: What the target resolved to when the step failed, or "" if unknown.
         self.matches = matches
+        # A previous hard failure can be obscured by a later cleanup exception.
+        # Keep only a ledger reference, never its message, target or traceback.
+        self.earlier_step: int | None = None
 
 
 @dataclass
@@ -194,6 +197,7 @@ class Actions:
         self._plan = plan
         #: Set when a step raises; the runner reads it to build a heal proposal.
         self.last_failure: StepFailure | None = None
+        self._first_failed_step: int | None = None
         self._step_no = 0
         #: Child counters, one per open step. An ActionMap method composes
         #: primitives, so steps nest — and a composite step's duration *contains*
@@ -305,9 +309,19 @@ class Actions:
                 assert self._soft is not None
                 self._soft.append(self.last_failure)
                 return
+            number = int(step_id[1:])
+            if self._first_failed_step is None:
+                self._first_failed_step = number
             if isinstance(exc, UnsupportedCapability):
                 raise
-            raise StepFailed(intent, exc, target, matches) from exc
+            failure = StepFailed(intent, exc, target, matches)
+            # A parent starts before its children. Propagating the same failure
+            # through it does not mean that two independent steps failed.
+            if number > self._first_failed_step or (
+                isinstance(exc, StepFailed) and exc.earlier_step == self._first_failed_step
+            ):
+                failure.earlier_step = self._first_failed_step
+            raise failure from exc
         fingerprint, kept = self._fingerprint(intent, target, private_field=private_field)
         if kept:
             self._annotations[-1]["fingerprint_kept"] = kept

@@ -884,7 +884,15 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]):
     report = outcome.get_result()
     _apply_expiry(item, report, call)
     if hidden and report.failed and hasattr(report.longrepr, "addsection"):
-        report.longrepr.addsection("testence", f"{hidden} {FULL_TRACE_HINT}")
+        from testence.dsl.steps import StepFailed
+
+        message = f"{hidden} {FULL_TRACE_HINT}"
+        exc = call.excinfo.value if call.excinfo is not None else None
+        if isinstance(exc, StepFailed) and type(exc.earlier_step) is int:
+            message = (
+                f"Earlier failed step: s{exc.earlier_step} (see step.end in run.jsonl)\n" + message
+            )
+        report.longrepr.addsection("testence", message)
     item.stash.setdefault(_REPORTS_KEY, {})[report.when] = report  # type: ignore[misc]
     state = item.config.stash.get(_LIFECYCLE_KEY, None)
     if state is None or state.closed:
