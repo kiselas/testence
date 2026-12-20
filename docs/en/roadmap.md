@@ -1,7 +1,12 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-130 with control cases and acceptance checks.
+through S8-133 with control cases and acceptance checks.
+Record which browser observed a form rejection and when (S8-132).
+Check SVG positions before reload (S8-131) and the actual print output
+(S8-133). Each of the three controls caught a defect missed by the final
+database state. The local PDF check took 673 ms instead of 996 ms in
+paired measurements on one document.
 CORE-450 exposed a fully offscreen alert that passed a visibility check.
 Track viewport position before scrolling (S8-129). Explicit check steps
 in a [group of comparisons](testing-a-feature.md) restored five missing
