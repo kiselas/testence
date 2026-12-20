@@ -51,9 +51,17 @@
    [S8-92](../audits/2026-12-20/readiness-window/README.md) measured
    31.98% median paired savings in four pairs of 46 complete preparations.
    All non-timing fields and 1,054 bound outcomes matched. The single
-   full replay took 20.13 s longer. Keep HTTP overlap opt-in. S8-93
-   should measure dashboard render and observation latency separately
-   while retaining owner and venue checks.
+   full replay took 20.13 s longer. Keep HTTP overlap opt-in.
+   [S8-93 to S8-96](../audits/2026-12-20/dashboard-observation/README.md)
+   measured 38.79% median paired savings opening the bundled dashboard,
+   including the owner and venue checks. In a separate read-only scenario
+   26 redundant visibility steps took 291.5 ms. Both a missing control and
+   an enabled control still failed their bound state assertion.
+   Moving five local logins earlier left zero seconds on the login
+   counters at completion versus 271 s observed after the baseline.
+   All 1,151 outcomes matched. Keep scheduling opt-in. Next, S8-97
+   should profile the 37.54 ms median fingerprint capture on a loaded
+   dashboard and reject stale evidence after a control is replaced.
 2. **Missed defects.** Keep stale results, simultaneous outcomes and lost
    writes as negative controls. A 1,225 px overflow failed the bound mobile
    layout assertion while three ordinary layouts passed. A late stale dish

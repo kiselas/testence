@@ -24,6 +24,14 @@ viewport position, contrast, clipping or freedom from overlays. If those
 matter, add an appropriate visual check. Replay older text checks to obtain
 this evidence. Reopening an old report cannot inspect the original page.
 
+For enabled and disabled controls, bind `expect_enabled` or `expect_disabled`
+with both IDs. Testence waits for visibility before checking the state and
+checks visibility again afterwards. An immediate extra `expect_visible`
+on the same target can duplicate the wait, including a full timeout on a
+missing control. Keep any separate required visibility assertion and any
+check of a different moment, such as before a click. An unbound state
+check alone does not establish visibility.
+
 ## Bind the result
 
 This fragment follows form entry. The test has reserved a unique `path` and
