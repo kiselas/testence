@@ -207,7 +207,7 @@ never appears within the timeout raises `AssertionError`, which reports file as
 | Navigate | `goto(url)`, `navigate(url, hard=False)` |
 | Act | `click`, `fill`, `press(key, target=None)`, `check`, `uncheck`, `hover`, `drag(source, destination)`, `select(target, value)` or `select(target, label=...)`, `focus`, `scroll_into_view`, `upload`, `download`, `popup`, `dialog`, `with frame(...)` |
 | Check the page | `expect_text(target, text, exact=True)`, `expect_value`, `expect_count`, `expect_visible`, `expect_hidden`, `expect_enabled`, `expect_disabled`, `expect_checked(checked=True)`, `expect_attribute(target, name, value)`, `expect_url(contains=... \| equals=...)`, `expect_screenshot` |
-| Several checks at once | `with ex.soft("the order summary"):` runs every check inside and fails once at the end, listing each failed one; actions and browser errors still stop the test |
+| Several checks at once | `with ex.soft("the order summary"):` collects assertion failures from check steps and raises them together. Actions and browser errors still stop the test. |
 | Tabs | `switch_page(index)`, `switch_page(url_contains=...)` (waits for a tab the app is opening), `close_page()` |
 | Time | `ex.clock.install(time=None)`, `run_for(ticks)`, `fast_forward(ticks)`, `pause_at(time)`, `resume()`, `set_fixed_time(time)` — instead of sleeping through a timer. `run_for` fires every timer on the way, including ones they schedule (a countdown); `fast_forward` jumps and fires each due timer once |
 | Check the data | `verify`, `verify_state` (section 4 above) |
@@ -216,6 +216,22 @@ never appears within the timeout raises `AssertionError`, which reports file as
 `expect_url(equals="/cart")` resolves a relative URL against `base_url`, as `goto`
 does. `press("Enter", target=SEARCH)` focuses the target first, so the key lands where
 the test says.
+
+For independent measurements already collected, give each `ex.verify`
+its own check step. A bare `ex.verify` stops at the first mismatch even
+inside `ex.soft`. Keep actions and data collection outside these steps.
+
+```python
+with ex.soft("Mobile layout"):
+    for key, actual in measurements.items():
+        with ex.step(key, check=True):
+            ex.verify(key, expected[key], actual, oracle_kind="custom",
+                      claim_id=claim, assertion_id=assertions[key])
+```
+
+`expect_visible` alone cannot prove that a notice was within the
+viewport when it appeared. If that distinction matters, measure its
+position before scrolling. Check readability after scrolling separately.
 
 Steps whose shape is not the obvious one:
 

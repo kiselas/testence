@@ -1,7 +1,11 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-128 with control cases and acceptance checks.
+through S8-130 with control cases and acceptance checks.
+CORE-450 exposed a fully offscreen alert that passed a visibility check.
+Track viewport position before scrolling (S8-129). Explicit check steps
+in a [group of comparisons](testing-a-feature.md) restored five missing
+measurements on a failing control ([S8-130 timing](../audits/2026-12-20/soft-comparisons/README.md)).
 S8-128 calls for measuring how long a failed UI wait continues after a
 rejected login. Eight 429 responses matched steps totalling 80.162 s.
 Response timestamps are still missing. [Batch plan review S8-127](../audits/2026-12-20/ui-plan-batch/README.md)

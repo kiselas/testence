@@ -205,7 +205,7 @@ synchronization, assertions или evidence capture.
 | Навигация | `goto(url)`, `navigate(url, hard=False)` |
 | Действия | `click`, `fill`, `press(key, target=None)`, `check`, `uncheck`, `hover`, `drag(source, destination)`, `select(target, value)` или `select(target, label=...)`, `focus`, `scroll_into_view`, `upload`, `download`, `popup`, `dialog`, `with frame(...)` |
 | Проверки страницы | `expect_text(target, text, exact=True)`, `expect_value`, `expect_count`, `expect_visible`, `expect_hidden`, `expect_enabled`, `expect_disabled`, `expect_checked(checked=True)`, `expect_attribute(target, name, value)`, `expect_url(contains=... \| equals=...)`, `expect_screenshot` |
-| Несколько проверок сразу | `with ex.soft("the order summary"):` выполняет все проверки внутри и падает один раз в конце со списком провалившихся; действия и ошибки браузера по-прежнему останавливают тест |
+| Несколько проверок сразу | `with ex.soft("the order summary"):` собирает нарушения в шагах проверки и сообщает о них вместе. Ошибки действий и браузера по-прежнему останавливают тест. |
 | Вкладки | `switch_page(index)`, `switch_page(url_contains=...)` (ждёт вкладку, которую открывает приложение), `close_page()` |
 | Время | `ex.clock.install(time=None)`, `run_for(ticks)`, `fast_forward(ticks)`, `pause_at(time)`, `resume()`, `set_fixed_time(time)` — вместо ожидания таймера через sleep. `run_for` запускает все таймеры по пути, включая запланированные ими (обратный отсчёт); `fast_forward` перескакивает и запускает каждый наступивший таймер один раз |
 | Проверки данных | `verify`, `verify_state` (выше в разделе 4) |
@@ -214,6 +214,23 @@ synchronization, assertions или evidence capture.
 `expect_url(equals="/cart")` разрешает относительный URL относительно `base_url`, как
 `goto`. `press("Enter", target=SEARCH)` сначала фокусирует цель, чтобы клавиша попала
 туда, куда указывает тест.
+
+Для независимых измерений, которые уже собраны, выделите каждому
+`ex.verify` отдельный шаг проверки. Прямой вызов `ex.verify` прервёт
+блок `ex.soft` при первом несовпадении. Действия и сбор данных оставьте
+за пределами этих шагов.
+
+```python
+with ex.soft("Мобильная вёрстка"):
+    for key, actual in measurements.items():
+        with ex.step(key, check=True):
+            ex.verify(key, expected[key], actual, oracle_kind="custom",
+                      claim_id=claim, assertion_id=assertions[key])
+```
+
+Одного `expect_visible` недостаточно, чтобы подтвердить, что сообщение
+появилось в видимой области экрана. Если это важно, измерьте его положение
+до прокрутки. Читаемость после прокрутки проверяйте отдельно.
 
 Шаги с неочевидной формой:
 
