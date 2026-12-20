@@ -2916,7 +2916,16 @@ class PlaywrightCdpEngine(Engine):
     }"""
     # Only the constant function above is interpolated. The locator and
     # everything read from the page remain data, never JavaScript source.
-    _FIRST_FINGERPRINT = f"elements => elements.length ? ({_FINGERPRINT_FN})(elements[0]) : null"
+    # A locator's match array can outlive the element while Playwright dispatches
+    # the evaluation. Never save a detached node or one adopted by another frame.
+    # Do not retry on a replacement: it did not participate in this observation.
+    _CURRENT_FINGERPRINT = """el => {
+        const snapshot = (__FINGERPRINT__)(el);
+        return el.isConnected && el.ownerDocument === document ? snapshot : null;
+    }""".replace("__FINGERPRINT__", _FINGERPRINT_FN)
+    _FIRST_FINGERPRINT = (
+        f"elements => elements.length ? ({_CURRENT_FINGERPRINT})(elements[0]) : null"
+    )
     # Diagnostic snapshot only. Look for an exact match in the light DOM
     # before visiting open shadow trees in host order. Never wait for a node.
     _DIRECT_FINGERPRINT = """([id, css]) => {
@@ -2948,7 +2957,7 @@ class PlaywrightCdpEngine(Engine):
         };
         const element = first(document);
         return element && (__FINGERPRINT__)(element);
-    }""".replace("__FINGERPRINT__", _FINGERPRINT_FN)
+    }""".replace("__FINGERPRINT__", _CURRENT_FINGERPRINT)
 
     def describe_matches(self, target: Target) -> str:
         """What the target resolves to right now, for a failure message.

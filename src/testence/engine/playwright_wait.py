@@ -12,14 +12,17 @@ except ImportError:
 
 
 _VISIBLE_FILTER = "visible" in signature(Locator.filter).parameters
+_COMPOUND = r"[.#]?[A-Za-z_][A-Za-z0-9_-]*(?:[.#][A-Za-z_][A-Za-z0-9_-]*)*"
+# No whitespace, escapes, selector chains or flags inside the attribute. The
+# snapshot script can still split on a single space to find the ancestor.
+_ATTRIBUTE = r'\[[A-Za-z_][A-Za-z0-9_-]*="[A-Za-z0-9_./-]+"\]'
 _SIMPLE_CSS = re.compile(
-    r"(?:[.#][A-Za-z_][A-Za-z0-9_-]* )?"
-    r"[.#]?[A-Za-z_][A-Za-z0-9_-]*(?:[.#][A-Za-z_][A-Za-z0-9_-]*)*"
+    rf"(?:[.#][A-Za-z_][A-Za-z0-9_-]* )?(?:{_COMPOUND}(?:{_ATTRIBUTE})?|{_ATTRIBUTE})"
 )
 
 
 def is_simple_css(locator: Locator, value: str) -> bool:
-    """One native compound, optionally under one class or ID ancestor."""
+    """A native compound with at most one exact attribute and one class or ID ancestor."""
     return (
         _driver_version == "1.62.0"
         and type(locator) is Locator

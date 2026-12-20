@@ -444,3 +444,126 @@ def test_green_css_reads_keep_the_latest_fingerprint(browser, tmp_path, monkeypa
         page.locator("#ready").evaluate("el => el.remove()")
         actions.expect_hidden(target, "visible")
         assert store.get("test", "visible")["text"] == "Second"
+
+
+@pytest.mark.parametrize("change", ["remove", "replace", "adopt"])
+def test_detached_snapshot_does_not_overwrite_green_baseline(
+    browser, tmp_path, monkeypatch, change
+):
+    """The match array can outlive a re-render before evaluate_all reads its first node."""
+    page = browser._require_page()
+    page.goto("about:blank")
+    page.set_content('<button id="known">Save</button><iframe></iframe>')
+    store = FingerprintStore(tmp_path / "fingerprints.json")
+    locator_cls = type(page.locator("button"))
+    original = locator_cls.evaluate_all
+    mutations = {
+        "remove": "node.remove()",
+        "replace": "node.replaceWith(Object.assign(node.cloneNode(true), {id:'replacement'}))",
+        "adopt": "document.querySelector('iframe').contentDocument.body.append(node)",
+    }
+    calls = []
+
+    def interrupted(locator, expression):
+        calls.append(expression)
+        return original(
+            locator,
+            "nodes => { const node=nodes[0]; "
+            + mutations[change]
+            + "; return ("
+            + expression
+            + ")(nodes); }",
+        )
+
+    with EvidenceWriter(tmp_path) as writer:
+        actions = Actions(browser, writer, "case", store=store)
+        actions.expect_visible(SAVE, "save")
+        known = store.get("case", "save")
+        assert known and known["id"] == "known"
+        page.locator("button").evaluate("el => el.id='obsolete'")
+        with monkeypatch.context() as patch:
+            patch.setattr(locator_cls, "evaluate_all", interrupted)
+            actions.expect_visible(SAVE, "save")
+        assert len(calls) == 1
+        assert store.get("case", "save") == known
+        ends = [
+            event
+            for event in map(json.loads, writer.path.read_text(encoding="utf-8").splitlines())
+            if event["kind"] == "step.end"
+        ]
+        assert len(ends) == 2 and not ends[1].get("fingerprint")
+        if change == "replace":
+            actions.expect_visible(SAVE, "save")
+            assert store.get("case", "save")["id"] == "replacement"
+        else:
+            assert browser.element_fingerprint(SAVE) == {}
+
+
+@pytest.mark.parametrize(
+    ("selector", "markup"),
+    [
+        ('a.nav-link[href="/dishes"]', '<a class="nav-link" href="/dishes">Label</a>'),
+        ('.panel span[aria-live="polite"]', '<span aria-live="polite">Label</span>'),
+        ('.panel [type="password"]', '<input type="PASSWORD" id="password">'),
+        ('[data-code="a.b_7"]', '<button data-code="a.b_7">Label</button>'),
+    ],
+)
+def test_exact_attribute_fingerprint_uses_one_fresh_read(browser, monkeypatch, selector, markup):
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser._require_page()
+    page.goto("about:blank")
+    page.set_content('<!doctype html><main class="panel"><div></div></main>')
+    page.evaluate(
+        """html => {
+        const root = document.querySelector("main");
+        const outer = root.querySelector("div").attachShadow({mode:"open"});
+        outer.innerHTML = "<article></article>" + html;
+        outer.querySelector("article").attachShadow({mode:"open"}).innerHTML = html;
+        root.insertAdjacentHTML("beforeend", html);
+    }""",
+        markup,
+    )
+    locator = page.locator(selector)
+    evaluate = page.evaluate
+    calls = []
+
+    def count(expression, arg):
+        calls.append(arg)
+        return evaluate(expression, arg)
+
+    monkeypatch.setattr(page, "evaluate", count)
+    for remaining in (3, 2, 1, 0):
+        assert locator.count() == remaining
+        if remaining:
+            locator.first.evaluate("(node, n) => node.id='node-' + n", remaining)
+        reference = locator.evaluate_all(browser._FIRST_FINGERPRINT) or {}
+        assert reference.get("id") == (f"node-{remaining}" if remaining else None)
+        assert browser.element_fingerprint(Target("css", selector)) == reference
+        if remaining:
+            locator.first.evaluate("node => node.remove()")
+    assert calls == [[None, selector]] * 4
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        '[aria-label="Two words"]',
+        "[id=pay]",
+        '[id="a" i]',
+        '[id*="pay"]',
+        '[id="one"][title="two"]',
+        'a[href="a >> b"]',
+        '[data-id="a\\2e b"]',
+        '[name="first"] .later',
+        '[data-id="x"],.other',
+        '[type="text"]:visible',
+    ],
+)
+def test_complex_attributes_stay_on_locator(browser, monkeypatch, selector):
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    locator = browser._require_page().locator(selector)
+    assert not playwright_wait.is_simple_css(locator, selector)
