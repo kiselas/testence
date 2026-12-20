@@ -1,7 +1,7 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-115 with control cases and acceptance checks.
+through S8-117 with control cases and acceptance checks.
 [S8-99 and S8-105](../audits/2026-12-20/bound-values/README.md) cover
 exact form values and isolation of UI observations across variants.
 [S8-109](../audits/2026-12-20/phase-time/implementation.md) measures
@@ -13,6 +13,10 @@ NextDish review now counts UI checks across plans (S8-113). Check manual
 attempt identity (S8-110), help authors locate a labelled select (S8-111),
 relate console events to an expected request failure (S8-114) and account
 for unreached checks after the first violation (S8-115).
+The local review located all six stops. Nine additional observations
+exposed five more violations. Investigate independent `verify` mismatches
+inside soft blocks (S8-116) and keep user print events separate from PDF
+generation in [S8-117](../audits/2026-12-20/printing/README.md).
 Other work covers mandatory product waits, secondary
 sessions and tying browser downloads to their triggering action.
 
