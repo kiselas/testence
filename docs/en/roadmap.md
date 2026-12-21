@@ -1,7 +1,10 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-150 with control cases and acceptance checks.
+through S8-151 with control cases and acceptance checks.
+[Four NextDish menu runs](../audits/2026-12-21/visibility-window/menu-text.md)
+saved 7.93% on successful text calls. Total pytest time rose 1.81%.
+S8-151 will separate dish count rendering from detection latency.
 [S8-150](../audits/2026-12-21/visibility-window/count.md) rejected
 the counting alternative. It increased renderer CPU by 1.10% and
 missed the latency target during redraw.
