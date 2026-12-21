@@ -32,6 +32,40 @@ missing control. Keep any separate required visibility assertion and any
 check of a different moment, such as before a click. An unbound state
 check alone does not establish visibility.
 
+## Check the right row after an update
+
+Playwright's `expect_text` narrows the target by text before checking
+strictness. Two copies of the report can show Pending and Ready. Only
+one matches Ready. If uniqueness matters, follow the text check with
+separate bound `expect_visible` checks on the row and its status field,
+without filtering either by the expected state. This catches persistent
+duplicates even when one row has no status. These are separate observations,
+so they cannot prove that no transient duplicate ever appeared.
+
+Prefer a stable role, label or test ID. On a large flat list with one
+unique heading per row, you can also start at the exact heading and
+select its nearest enclosing list item. Use an isolated region, re-resolve
+the targets after updates and check the heading itself. For example,
+given a known report label and the corresponding IDs in the plan,
+
+```python
+heading = '.history li strong:text-is("#42 · XLSX")'
+row = Target("css", f"{heading} >> xpath=ancestor::li[1]")
+status = Target("css", ".status-pill", within=row)
+ex.expect_text(status, "Ready", assertion_id="ready", claim_id="state")
+ex.expect_visible(row, assertion_id="one-row", claim_id="identity")
+ex.expect_visible(status, assertion_id="one-state", claim_id="state")
+ex.expect_text(Target("css", "strong", within=row), "#42 · XLSX",
+               assertion_id="after", claim_id="identity")
+```
+
+`[1]` selects the nearest ancestor for each heading. It must never pick
+the first of several matching reports. Check the DOM structure first.
+Avoid this pattern for nested lists, portals and shadow boundaries.
+Keep the initial state, user action and independent persistence checks.
+The [synthetic comparison](../audits/2026-12-21/visibility-window/rows.md)
+shows why the extra traversal may cost more on small lists.
+
 ## Bind the result
 
 This fragment follows form entry. The test has reserved a unique `path` and

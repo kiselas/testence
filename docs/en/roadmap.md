@@ -1,11 +1,14 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-146 with control cases and acceptance checks.
+through S8-147 with control cases and acceptance checks.
+[S8-146](../audits/2026-12-21/visibility-window/rows.md) saved 48.50%
+on an eight-step synthetic workflow with 1000 rows. Short lists showed
+no consistent gain. A duplicate with conflicting text passed a text-only
+check. S8-147 will investigate uniqueness during the same observation.
 [S8-145](../audits/2026-12-21/visibility-window/early.md) charges
 text locator and filter setup to the assertion deadline. Longer initial
 probes helped expensive ready lookups but regressed delayed updates.
-S8-146 will measure selector cost on a flat report history.
 [S8-143](../audits/2026-12-21/visibility-window/cost.md) measured extra
 CPU work on a 1000-row timeout. Slower polling missed a notification.
 [S8-142](../audits/2026-12-21/visibility-window/nextdish.md) verified
