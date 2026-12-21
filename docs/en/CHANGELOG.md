@@ -5,6 +5,11 @@ See [PyPI](https://pypi.org/project/testence/) for published versions and
 
 ## Unreleased
 
+- Ordinary `expect_text` can confirm rendered text in one Playwright
+  query. Duplicate matches retain native diagnostics, including hidden
+  copies. On Playwright 1.49.0 shorter polling windows reduce missed
+  late notifications at the cost of more calls on long waits.
+
 - [`ex.expect_text(..., unique=True)`](ui-quality.md) checks the rendered
   result and uniqueness of the target and its `within` scopes together.
   A reviewed text rule can require this with `"unique": true`.

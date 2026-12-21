@@ -31,6 +31,11 @@ def is_simple_css(locator: Locator, value: str) -> bool:
     )
 
 
+def has_fixed_visibility_backoff(locator: Locator) -> bool:
+    """This native driver switches to 500 ms polls even on a short wait."""
+    return _driver_version == "1.49.0" and type(locator) is Locator
+
+
 def visible_only(locator: Locator) -> Locator:
     """Filter the resolved element directly when the installed binding supports it."""
     if _VISIBLE_FILTER and type(locator) is Locator:

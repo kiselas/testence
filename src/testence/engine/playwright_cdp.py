@@ -46,12 +46,13 @@ from testence._process import ProcessTree
 from testence.config import default_browser_channel
 from testence.engine import outcome_snapshot
 from testence.engine.playwright_wait import (
+    has_fixed_visibility_backoff,
     is_default_test_id,
     is_simple_css,
     visible_only,
     wait_text_candidate,
 )
-from testence.engine.rendered_text import SELECTOR, rendered_text
+from testence.engine.rendered_text import SELECTOR, rendered_text, text_collection
 
 from .capabilities import Capability
 from .native_routes import NativeRoutes
@@ -83,6 +84,9 @@ _CLOSE_DEADLINE_S = 20.0
 # Limit the number of additional reads even for caller budgets above 10 s.
 _LONG_VISIBILITY_MS = 2450
 _LONG_VISIBILITY_WINDOWS = (_LONG_VISIBILITY_MS,) * 3
+# The 1.49.0 driver polls at 0, 20, 70, 170 and 270 ms, then every
+# 500 ms. Bound the last gap in each slice and cap extra calls at 10 s.
+_FIXED_BACKOFF_WINDOWS = (375,) * 21
 #: Any scheme means the caller addressed a document directly: http(s), file, data,
 #: about. Matching only "http"/"file:" prefixed base_url onto everything else.
 _URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -1767,7 +1771,7 @@ class PlaywrightCdpEngine(Engine):
         text: bool = False,
     ) -> None:
         if text and state == "visible":
-            # The full locator is resolved again to confirm rendered text.
+            # Confirmation needs only the wait result, never an ElementHandle.
             wait_text_candidate(locator, timeout_ms)
         elif state == "attached":
             # A bounded, strict read resolves the element without transferring
@@ -1817,7 +1821,13 @@ class PlaywrightCdpEngine(Engine):
         # Keep one more window at 20 ms polls for delayed outcomes,
         # then return to the cheaper cadence for long waits.
         first_late = 245 if outcome else 250
-        tail = _LONG_VISIBILITY_WINDOWS if state == "visible" and not outcome else ()
+        tail: tuple[int, ...] = ()
+        if state == "visible" and not outcome:
+            tail = (
+                _FIXED_BACKOFF_WINDOWS
+                if has_fixed_visibility_backoff(locator)
+                else _LONG_VISIBILITY_WINDOWS
+            )
         for window in (*early, 100, 100, first_late, 250, 250, 250, 250, 250, *tail):
             if remaining <= window or (window == _LONG_VISIBILITY_MS and remaining < 2500):
                 break
@@ -1847,6 +1857,14 @@ class PlaywrightCdpEngine(Engine):
             try:
                 matcher: Any = re.compile(rf"^\s*{re.escape(text)}\s*$") if exact else text
                 locator = self._locate(target).filter(has_text=matcher)
+                combined = text_collection(self._scope, target, locator, text, exact)
+                if combined is not None:
+                    remaining = self._remaining_read_budget(deadline, budget, "rendered text")
+                    self._wait_for_visibility(combined, remaining, text=True)
+                    if budget and time.monotonic() > deadline:
+                        raise PlaywrightTimeoutError("late rendered text")
+                    return
+                # Wrappers and raw frame transitions keep the two-stage read.
                 self._wait_for_visibility(
                     locator,
                     self._remaining_read_budget(deadline, budget, "text candidate"),

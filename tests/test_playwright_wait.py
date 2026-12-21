@@ -154,6 +154,37 @@ def test_visibility_filter_preserves_scope_and_never_replays_errors(monkeypatch,
     assert calls == ([":scope:visible"] if kind in {"older", "wrapper"} else [True])
 
 
+@pytest.mark.parametrize("text", [False, True])
+@pytest.mark.parametrize("budget", [2100, 4750, 7250, 10000, 30000])
+def test_fixed_backoff_limits_late_gaps_and_keeps_a_total_budget(monkeypatch, text, budget):
+    engine = playwright_cdp.PlaywrightCdpEngine()
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.49.0")
+    monkeypatch.setattr(playwright_wait, "Locator", Candidate)
+    clock = SimpleNamespace(now=0)
+    monkeypatch.setattr(playwright_cdp, "time", SimpleNamespace(monotonic=lambda: clock.now / 1000))
+    calls = []
+
+    def miss(locator, state, timeout_ms, **kwargs):
+        assert state == "visible" and kwargs["text"] is text
+        assert timeout_ms > 0
+        calls.append(timeout_ms)
+        clock.now += timeout_ms
+        raise playwright_cdp.PlaywrightTimeoutError("absent")
+
+    monkeypatch.setattr(engine, "_wait_for_node", miss)
+    with pytest.raises(playwright_cdp.PlaywrightTimeoutError):
+        engine._wait_for_visibility(Candidate(), budget, text=text)
+    early = ([15, 85] if text else [100]) + [100, 100] + [250] * 6
+    assert calls[: len(early)] == early
+    late = calls[len(early) :]
+    assert len(late) <= 22 and late[:-1] == [375] * (len(late) - 1)
+    if budget <= 10000:
+        assert late[-1] <= 375
+    else:
+        assert len(late) == 22
+    assert budget <= clock.now <= budget + 1
+
+
 def test_live_visibility_filter_matches_scope_in_shadow_and_excludes_hidden_ancestor():
     engine = playwright_cdp.PlaywrightCdpEngine(headed=False, debug_port=0)
     engine.start()

@@ -1,10 +1,13 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-149 with control cases and acceptance checks.
+through S8-150 with control cases and acceptance checks.
+[S8-149](../audits/2026-12-21/visibility-window/strict.md) preserved
+native duplicate diagnostics and saved 19.45% on ready bound text
+assertions and 7.52% on mixed synthetic waits. S8-150 targets renderer
+CPU on delayed single-row updates, up 9.01% for delays above 99 ms.
 [S8-148](../audits/2026-12-21/visibility-window/collection.md) saved
-8.46% across 360 synthetic collection waits in a prototype. S8-149
-will check strictness diagnostics, version compatibility and CPU cost.
+8.46% across 360 synthetic collection waits in a prototype.
 [S8-147](../audits/2026-12-21/visibility-window/unique.md) adds an
 optional unique text check with a pinned plan rule. On 1000 synthetic
 rows, three bound checks saved 9.23–13.46% with one traversal.
