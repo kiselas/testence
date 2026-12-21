@@ -47,7 +47,9 @@ class Local:
     async def fetch(self, sql, *values):
         rows = self.query(sql, *values)["rows"]
         for row in rows:
-            row["completed"] = datetime.fromisoformat(row["completed"])
+            for key in ("completed", "due", "finished", "course_finished", "lesson_finished"):
+                if row.get(key) is not None:
+                    row[key] = datetime.fromisoformat(row[key])
         return rows
 
     async def fetchrow(self, sql, *values):
@@ -191,7 +193,7 @@ async def compare(db):
         )
 
 
-def main():
+def main(experiment=compare):
     node = shutil.which("node")
     check(node is not None, "Node missing")
     with subprocess.Popen(  # noqa: S603 - local in-memory driver
@@ -202,7 +204,7 @@ def main():
         encoding="utf-8",
     ) as process:
         try:
-            asyncio.run(compare(Local(process)))
+            asyncio.run(experiment(Local(process)))
         finally:
             process.stdin.close()
             process.wait(timeout=10)
