@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+from contextlib import redirect_stdout
 from importlib.resources import files
 from pathlib import Path
 from types import SimpleNamespace
@@ -471,6 +473,26 @@ def test_test_bug_requires_a_proven_claim():
     document["verdict"] = "test_bug"
     with pytest.raises(ContractError, match="passed claim"):
         Verdict.from_dict(document)
+
+
+@pytest.mark.parametrize(
+    ("encoding", "errors"),
+    [("cp1251", "strict"), ("cp1252", "replace"), ("ascii", "strict"), ("utf-8", "strict")],
+)
+def test_plan_cli_redirected_json_preserves_unicode(tmp_path, encoding, errors):
+    document = _plan_document()
+    document["title"] = 'Меню 390×844 🍽 "стол" \\u0041'
+    path = _write_plan(tmp_path / "specs" / "меню.md", document)
+    expected = load_plan(path).summary()
+    raw = io.BytesIO()
+    with io.TextIOWrapper(raw, encoding=encoding, errors=errors, write_through=True) as output:
+        with redirect_stdout(output):
+            assert main(["plan", "validate", str(path), "--json"]) == 0
+        assert output.encoding == encoding
+        text = raw.getvalue().decode("utf-8")
+    assert len(text.splitlines()) == 1
+    assert json.loads(text) == expected
+    assert ("Меню 390×844 🍽" in text) == (encoding == "utf-8")
 
 
 def test_contract_cli_has_machine_readable_success_and_clean_errors(tmp_path, capsys):

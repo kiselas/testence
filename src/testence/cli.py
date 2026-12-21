@@ -28,6 +28,14 @@ from .report.html import render_report
 _WATCH_POLL_S = 0.4
 
 
+def _print_json(value: Any, *, indent: int | None = None) -> None:
+    """Keep UTF-8 readable and use lossless JSON escapes on legacy stdout streams."""
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    escape = encoding.lower().replace("-", "") != "utf8"
+    separators = None if indent is not None else (",", ":")
+    print(json.dumps(value, ensure_ascii=escape, separators=separators, indent=indent))
+
+
 def _snapshot(roots: list[Path], patterns: list[str]) -> dict[Path, float]:
     seen: dict[Path, float] = {}
     for root in roots:
@@ -814,7 +822,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"timing failed: {exc}", file=sys.stderr)
             return 2
         if args.json_output:
-            print(json.dumps(document, ensure_ascii=False, separators=(",", ":")))
+            _print_json(document)
         else:
             print(timing.render(document, top=max(1, args.top)))
         return 0
@@ -852,7 +860,7 @@ def main(argv: list[str] | None = None) -> int:
             else lambda message: print(message, file=sys.stderr, flush=True),
         )
         if args.json_output:
-            print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+            _print_json(result)
         else:
             for check in result["checks"]:
                 print(f"{'ok' if check['ok'] else 'FAIL':4} {check['name']}: {check['detail']}")
@@ -867,7 +875,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"init failed: {exc}", file=sys.stderr)
             return 2
         if args.json_output:
-            print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+            _print_json(result)
         else:
             print(f"initialized {result['project_id']}: {result['manifest']}")
         return 0
@@ -929,7 +937,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"prove failed: {exc}", file=sys.stderr)
             return 2
         if args.json_output:
-            print(json.dumps(proved, ensure_ascii=False, separators=(",", ":")))
+            _print_json(proved)
         return int(proved["final_exit"])
 
     if args.command in ("debug", "status"):
@@ -1001,7 +1009,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"inspect failed: {exc}", file=sys.stderr)
             return 2
         if args.json_output:
-            print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+            _print_json(result)
         else:
             # Execution first, as pytest reports it: an assurance-only line ("2
             # unverified") read as a failure to a reader whose two tests passed.
@@ -1077,7 +1085,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         result = report(cases, tests, problems=problems, target=target, source=source)
         if args.json_output:
-            print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+            _print_json(result)
         elif args.markdown:
             print(render_markdown(result))
         else:
@@ -1094,7 +1102,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"oracle suggest failed: {exc}", file=sys.stderr)
             return 2
         if args.json_output:
-            print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+            _print_json(result)
         else:
             print(render(result))
         return 0
@@ -1117,7 +1125,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"auth export failed: {exc}", file=sys.stderr)
             return 2
         if args.json_output:
-            print(json.dumps(saved, ensure_ascii=False, separators=(",", ":")))
+            _print_json(saved)
         else:
             print(
                 f"saved {saved['path']}: {len(saved['cookies'])} cookies, "
@@ -1138,7 +1146,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"demo failed: {exc}", file=sys.stderr)
             return 2
         if args.json_output:
-            print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+            _print_json(result)
         else:
             for item in result["runs"]:
                 print(
@@ -1158,7 +1166,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         result = capability_document(engine, backend=args.backend)
         if args.json_output:
-            print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+            _print_json(result)
         else:
             print(f"{result['backend']}: {', '.join(result['capabilities'])}")
         return 0
@@ -1195,9 +1203,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"quality {args.quality_command} failed: {exc}", file=sys.stderr)
             return 2
         if args.json_output:
-            print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+            _print_json(result)
         else:
-            print(json.dumps(result, ensure_ascii=False, indent=2))
+            _print_json(result, indent=2)
         return 3 if result.get("status") == "conflict" else 0
 
     if args.command == "agent":
@@ -1212,7 +1220,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"agent {args.agent_command} failed: {exc}", file=sys.stderr)
             return 2
         if args.json_output:
-            print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+            _print_json(result)
         else:
             print(_agent_summary(result))
         return 3 if result["status"] in {"conflict", "drift"} else 0
@@ -1226,9 +1234,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"corpus validate failed: {exc}", file=sys.stderr)
             return 2
         if args.json_output:
-            print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+            _print_json(result)
         else:
-            print(json.dumps(result, ensure_ascii=False, indent=2))
+            _print_json(result, indent=2)
         return 0 if args.structure_only or result["acceptance_ready"] else 3
 
     if args.command == "release":
@@ -1244,9 +1252,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"release validate failed: {exc}", file=sys.stderr)
             return 2
         if args.json_output:
-            print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+            _print_json(result)
         else:
-            print(json.dumps(result, ensure_ascii=False, indent=2))
+            _print_json(result, indent=2)
         return 0 if result["status"] == "go" or result["ready_for_owner_decision"] else 3
 
     if args.command == "export":
@@ -1325,7 +1333,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"inventory failed: {exc}", file=sys.stderr)
             return 2
         if args.json_output:
-            print(json.dumps(inventory_result, ensure_ascii=False, separators=(",", ":")))
+            _print_json(inventory_result)
         else:
             for page in inventory_result["pages"]:
                 print(
@@ -1346,7 +1354,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"seed scaffold failed: {exc}", file=sys.stderr)
             return 2
         if args.json_output:
-            print(json.dumps(seed_result, ensure_ascii=False, separators=(",", ":")))
+            _print_json(seed_result)
         else:
             print(f"{seed_result['status']}: {seed_result['out']}")
             print(f"  delete order: {' -> '.join(seed_result['delete_order'])}")
@@ -1394,7 +1402,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"plan skeleton failed: {exc}", file=sys.stderr)
                 return 2
             if args.json_output:
-                print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+                _print_json(result)
             else:
                 print(
                     f"{result['format']}: {len(result['cases'])} case(s) -> plan "
@@ -1425,7 +1433,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             summary = plan.summary()
             if args.json_output:
-                print(json.dumps(summary, ensure_ascii=False, separators=(",", ":")))
+                _print_json(summary)
             else:
                 print(
                     f"plan valid: {plan.id} ({len(plan.claims)} claims, "
@@ -1449,7 +1457,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"plan prepare failed: {exc}", file=sys.stderr)
             return 2
         if args.json_output:
-            print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+            _print_json(result)
         else:
             for fix in result["fixes"]:
                 print(
@@ -1483,7 +1491,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         summary = verdict.summary_document()
         if args.json_output:
-            print(json.dumps(summary, ensure_ascii=False, separators=(",", ":")))
+            _print_json(summary)
         else:
             label = verdict.verdict or "blocked"
             print(
@@ -1507,7 +1515,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"verdict submit failed: {exc}", file=sys.stderr)
             return 2
         if args.json_output:
-            print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+            _print_json(result)
         else:
             print(f"verdict submitted: {result['output']} ({result['verdict_digest']})")
         return 0
@@ -1537,7 +1545,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         summary = proposal.summary_document()
         if args.json_output:
-            print(json.dumps(summary, ensure_ascii=False, separators=(",", ":")))
+            _print_json(summary)
         else:
             print(f"repair valid: {proposal.kind} for {proposal.case_id}")
         return 0
@@ -1562,7 +1570,7 @@ def main(argv: list[str] | None = None) -> int:
         except CIError as exc:
             print(f"delivery invalid: {exc}", file=sys.stderr)
             return 2
-        print(json.dumps(delivery_result.receipt, ensure_ascii=False, separators=(",", ":")))
+        _print_json(delivery_result.receipt)
         return delivery_result.exit_code
 
     if args.command == "ci" and args.ci_command == "summary":
@@ -1604,7 +1612,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ci invalid: {exc}", file=sys.stderr)
             return 2
         if args.json_output:
-            print(json.dumps(receipt, ensure_ascii=False, separators=(",", ":")))
+            _print_json(receipt)
         else:
             print(
                 f"ci -> {args.out}: test={receipt['test']['exit_code']} "
