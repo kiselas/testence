@@ -263,3 +263,19 @@ and known failures. Investigate every changed expectation separately.
 A faster run that loses a required check is a coverage gap.
 The [NextDish measurements](../audits/2026-12-21/visibility-window/heading.md)
 show how to distinguish resource loading, layout and role confirmation.
+
+## When the independent read starts a new process
+
+Time the interpreter startup and imports separately from the query.
+If the same test needs several reads, measure a helper dedicated to
+that one fixture. Keep each query independent. Open a new connection
+and transaction, check the owner and entity, read the current value,
+and close the connection before replying. Keep writes and cleanup
+separate. Require a matching request number and operation, fail on
+stale or malformed replies, and stop the process at teardown.
+
+Test freshness by changing the fixture from a second process between
+reads. Expect the new seed and compare with a separate read. Charge
+helper startup and shutdown to the trial. A speedup for six queries
+may be smaller across the [whole cycle](../audits/2026-12-21/visibility-window/cycle.md).
+Keep the UI action, visible outcome and independent read bound as before.

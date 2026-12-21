@@ -1,12 +1,18 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-153 with control cases and acceptance checks.
+through S8-155 with control cases and acceptance checks.
+[S8-154](../audits/2026-12-21/visibility-window/reader.md) saved
+70.41% on six independent database reads by sharing an interpreter
+within one fixture. Keep fresh connections and transactions. S8-155
+will check the reverse order, injected failures and the cost of the
+two private servers. Include the theme and print work in CORE-455.
+[S8-153](../audits/2026-12-21/visibility-window/cycle.md) saved 11.28%
+of pytest time on 25 cases and reached all 187 checks in each run.
+Case p95 increased in the reverse pair. Keep preview opt-in.
 [S8-152](../audits/2026-12-21/visibility-window/heading.md) saved
 21.36% of pytest time across two pairs of local menu runs with a
 fresh frontend build. Login waits erased the saving across the gates.
-S8-153 will measure gate and replay separately on a wider sample
-without the observer, including mobile and print. Keep preview opt-in.
 [S8-151](../audits/2026-12-21/visibility-window/dish.md) found
 37.94% lower confirmation time after the dish count became visible.
 Whole counter time changed by +0.21%. Keep the original poll windows.
