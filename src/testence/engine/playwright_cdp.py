@@ -32,6 +32,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import (
     Browser,
     BrowserContext,
+    FrameLocator,
     Locator,
     Page,
     Playwright,
@@ -1133,12 +1134,15 @@ class PlaywrightCdpEngine(Engine):
 
     # -- targets -----------------------------------------------------------
 
-    def _locate(self, target: Target) -> Locator:
+    def _locate(self, target: Target, *, unique_depth: int | None = None) -> Locator:
         if self._render_due:
             self.flush_render_probe()  # see _require_page
-        page = (
-            self._locate(target.within) if target.within else (self._scope or self._require_page())
-        )
+        page: Locator | FrameLocator | Page
+        if target.within:
+            parent_depth = unique_depth + 1 if unique_depth is not None else None
+            page = self._locate(target.within, unique_depth=parent_depth)
+        else:
+            page = self._scope or self._require_page()
         exact = target.matches_exactly()
         if target.kind == "role":
             loc = page.get_by_role(target.value, name=target.name, exact=exact)  # type: ignore[arg-type]
@@ -1152,6 +1156,10 @@ class PlaywrightCdpEngine(Engine):
             loc = page.get_by_placeholder(target.value, exact=exact)
         else:
             loc = page.locator(target.value)
+        if unique_depth is not None:
+            if target.nth is not None:
+                raise ValueError("unique text cannot use a positional nth target")
+            return loc.locator(f"testence_rendered=d{unique_depth}")
         if target.nth is not None:
             loc = loc.nth(target.nth)
         return loc
@@ -1876,22 +1884,14 @@ class PlaywrightCdpEngine(Engine):
             budget = timeout_ms or self.timeout_ms
             deadline = time.monotonic() + budget / 1000
             try:
-                chain = []
-                current: Target | None = target
-                while current is not None:
-                    if current.nth is not None:
-                        raise ValueError("unique text cannot use a positional nth target")
-                    chain.append(self._locate(current))
-                    current = current.within
                 matcher: Any = re.compile(rf"^\s*{re.escape(text)}\s*$") if exact else text
-                candidate = chain[0].filter(has_text=matcher)
-                result = visible_only(candidate.locator(rendered_text(text, exact)))
-                # The or_ arms run synchronously, including when there was no
-                # text match. A second node is a witness of ambiguity only.
-                # Check outer scopes first so diagnostics identify the owner.
-                for depth in reversed(range(len(chain))):
-                    duplicate = chain[depth].nth(1).locator(f"testence_rendered=d{depth}")
-                    result = result.or_(duplicate)
+                candidate = self._locate(target, unique_depth=0).filter(has_text=matcher)
+                rendered = visible_only(candidate.locator(rendered_text(text, exact)))
+                # Both arms resolve synchronously in the same live frame.
+                # The first resets the guard and returns no nodes. The second
+                # walks the actual address only once, checking each scope.
+                scope = self._scope or self._require_page()
+                result = scope.locator("testence_rendered=begin").or_(rendered)
                 remaining = self._remaining_read_budget(deadline, budget, "unique text")
                 if remaining < 500 or self._tracing:
                     result.get_attribute("", timeout=remaining)

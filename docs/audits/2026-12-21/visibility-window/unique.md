@@ -94,3 +94,80 @@ and 1 opt-in failure demo skipped. Assertion and SPA probes passed.
 Artifacts in ignored `outputs/s8147-20261221` include `before.log`,
 `first.log`, `second.log`, `third.log`, `assertion.log`, `spa.log`,
 `all147.log`, `ex147.log`, `unique-{a,b}.{log,jsonl}` and `summary-ab.log`.
+
+## Single traversal C/D
+
+Replace the repeated address resolution in `8d1d7e6` with a guard per
+declared scope inserted as the locator is built. Every poll starts
+with an empty result that resets one number in the isolated selector
+world. The other arm traverses the actual address. Depth must decrease
+from the outermost scope to the field. A second node at any depth raises
+before text or layout filtering. No DOM nodes, strings or successful
+observations are cached. The frame path is shared and live. Tracing,
+short waits and regular polling share one deadline including setup.
+
+Wall times in ms are sums over 36 pairs per cell in C/D. Task savings
+cover all three checks. Compare only within pairs, since A/B ran under
+a different host load.
+
+| Row selection | Rows | Ordinary text → unique | Saved | All three before → after | Saved | Faster pairs | Task saved |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `li:has` | 1 | 510.99 → 391.06 | 23.47% | 1376.66 → 1270.17 | 7.73% | 30/36 | 8.10% |
+| `li:has` | 50 | 606.33 → 458.85 | 24.32% | 1614.88 → 1420.39 | 12.04% | 26/36 | 17.86% |
+| `li:has` | 1000 | 5590.15 → 4332.76 | 22.49% | 11299.06 → 10255.71 | 9.23% | 28/36 | 9.63% |
+| Heading | 1 | 491.44 → 389.03 | 20.84% | 1363.97 → 1252.24 | 8.19% | 29/36 | 6.96% |
+| Heading | 50 | 545.75 → 423.33 | 22.43% | 1447.00 → 1311.86 | 9.34% | 25/36 | 9.09% |
+| Heading | 1000 | 1204.63 → 974.73 | 19.09% | 3233.83 → 2798.61 | 13.46% | 25/36 | 20.35% |
+
+Both orders saved wall time in all six groups. All 432 timed triplets
+retained the same claims and outcomes. Extra click controls in each
+process detected stale neighbor updates as failed, and duplicate rows
+or fields as inconclusive at the bound Ready step. All four race
+controls in C/D reproduced the false positive on the ordinary path
+and stopped on depth 1 with the new option. This is a ready-read
+measurement on a synthetic fixture. It cannot predict suite duration.
+
+## Verification and reproduction
+
+Use a fresh output directory and separate processes. The first block
+records the initial controls and A/B at `8d1d7e6`, with the historical
+red run against the preceding API. The second uses the final single
+traversal. All controls use synthetic data. Unit tests cover the original
+clock boundary plus resets after repeated polls, failed checks and new
+role scopes. The last targeted run passed 87 tests in 19.43 s. The live
+assertion gate measured ordinary bound text at 7.87/10.82 ms p50/p95
+and delayed text at 42.37/46.91 ms. SPA fill measured 10.11/13.41 ms
+and the mutation response took 37.29 ms.
+
+```powershell
+$z='D:/Projects/testence-s873/outputs/s8147-20261221'
+New-Item -ItemType Directory -Force "$z/tmp" | Out-Null
+$env:TEMP="$z/tmp"
+$env:TMP=$env:TEMP
+$env:TESTENCE_DEBUG_PORT='0'
+$d='docs/audits/2026-12-21/visibility-window'
+uv run --no-sync pytest -q -p no:cacheprovider --basetemp="$z/before" tests/test_unique_text.py -x --tb=short *> "$z/before.log"
+uv run --no-sync pytest -q -p no:cacheprovider --basetemp="$z/first" tests/test_unique_text.py --tb=short *> "$z/first.log"
+uv run --no-sync pytest -q -p no:cacheprovider --basetemp="$z/second" tests/test_ui_action_windows.py tests/test_unique_text.py tests/test_text_wait_budget.py tests/test_ui_policy.py --tb=short *> "$z/second.log"
+uv run --no-sync pytest -q -p no:cacheprovider --basetemp="$z/third" tests/test_unique_text.py --tb=short *> "$z/third.log"
+uv run --no-sync python "$d/unique.py" "$z/unique-a.jsonl" *> "$z/unique-a.log"
+uv run --no-sync python "$d/unique.py" "$z/unique-b.jsonl" --reverse *> "$z/unique-b.log"
+uv run --no-sync python "$d/unique_summary.py" "$z/unique-a.jsonl" "$z/unique-b.jsonl" *> "$z/summary-ab.log"
+uv run --no-sync python bench/assertion_latency.py *> "$z/assertion.log"
+uv run --no-sync python bench/spa_latency.py *> "$z/spa.log"
+uv run --no-sync pytest -q -rs -p no:cacheprovider --basetemp="$z/pytest-all147" --tb=short *> "$z/all147.log"
+uv run --no-sync pytest examples -q -rs --testence-headless -p no:cacheprovider --basetemp="$z/pytest-ex147" --tb=short *> "$z/ex147.log"
+
+uv run --no-sync pytest -q -p no:cacheprovider --basetemp="$z/single" tests/test_unique_text.py -x --tb=short *> "$z/single.log"
+uv run --no-sync python "$d/unique.py" "$z/unique-c.jsonl" *> "$z/unique-c.log"
+uv run --no-sync python "$d/unique.py" "$z/unique-d.jsonl" --reverse *> "$z/unique-d.log"
+uv run --no-sync python "$d/unique_summary.py" "$z/unique-c.jsonl" "$z/unique-d.jsonl" *> "$z/summary-cd.log"
+uv run --no-sync pytest -q -p no:cacheprovider --basetemp="$z/single2" tests/test_unique_text.py tests/test_text_wait_budget.py --tb=short *> "$z/single2.log"
+uv run --no-sync ruff format --check src tests bench scripts examples docs/audits/2026-12-21/visibility-window
+uv run --no-sync ruff check --no-fix src tests bench scripts examples docs/audits/2026-12-21/visibility-window
+uv run --no-sync mypy src scripts
+uv run --no-sync python bench/assertion_latency.py *> "$z/assertion-b.log"
+uv run --no-sync python bench/spa_latency.py *> "$z/spa-b.log"
+uv run --no-sync pytest -q -rs -p no:cacheprovider --basetemp="$z/pytest-all147b" --tb=short *> "$z/all147b.log"
+uv run --no-sync pytest examples -q -rs --testence-headless -p no:cacheprovider --basetemp="$z/pytest-ex147b" --tb=short *> "$z/ex147b.log"
+```

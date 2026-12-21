@@ -160,6 +160,40 @@ def test_nth_cannot_fulfill_uniqueness(engine):
         engine.expect_unique_text(Target("css", "b", within=Target("css", "li", nth=0)), "Ready")
 
 
+def test_guard_resets_between_polls_and_after_ambiguous_role(engine):
+    page = engine._require_page()
+    region = Target("role", "region", name="Jobs")
+    status = Target("role", "status", within=region)
+    page.set_content("""<section aria-label="Jobs"><output>Busy</output><output>Pending</output></section>
+        <section aria-label="Other"><output>Ready</output></section>""")
+    # Neither candidate has the desired text. The guard still has to run.
+    with pytest.raises(Error, match="ambiguous text target at depth 0"):
+        engine.expect_unique_text(status, "Ready")
+    page.evaluate("""() => {
+        document.querySelector("output").remove();
+        setTimeout(() => document.querySelector("output").textContent="Ready",120);
+    }""")
+    engine.expect_unique_text(status, "Ready")
+    assert page.locator("output").first.inner_text() == "Ready"
+    page.evaluate("""() => {
+        const row = document.querySelector("section");
+        row.insertAdjacentHTML("beforebegin", '<section aria-label="Jobs">Empty</section>');
+    }""")
+    with pytest.raises(Error, match="ambiguous text target at depth 1"):
+        engine.expect_unique_text(status, "Ready")
+    page.locator("section").first.evaluate("node => node.remove()")
+    engine.expect_unique_text(status, "Ready")
+
+
+def test_unfiltered_status_must_have_a_visible_box(engine):
+    page = engine._require_page()
+    page.set_content(READY.replace("<b>", '<b style="display:block;width:0;height:0">'))
+    assert page.locator("b").inner_text() == "Ready"
+    assert not page.locator("b").is_visible()
+    with pytest.raises(AssertionError, match="expected text"):
+        engine.expect_unique_text(STATUS, "Ready", timeout_ms=250)
+
+
 def test_unsupported_engine_cannot_downgrade_to_collection_search(engine, monkeypatch, tmp_path):
     engine._require_page().set_content(READY)
     monkeypatch.setattr(engine, "expect_unique_text", None)

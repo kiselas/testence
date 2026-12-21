@@ -42,11 +42,22 @@ SELECTOR = r"""(() => {
     function normalize(value) {
         return value.replace(/[\u200b\u00ad]/g,'').trim().replace(/\s+/g,' ').toLowerCase();
     }
+    // The first or_ arm resets the depth on every selector resolution.
+    // Only a number is kept. Each scope must produce at most one node
+    // before Playwright descends to the next scope or filters by text.
+    let depth;
     function query(root, token) {
-        // Only reached on the second match of an unfiltered address.
-        // Throw inside the selector query so a later DOM cannot clear it.
-        if (token[0] === 'd')
-            throw new Error('ambiguous text target at depth ' + token.slice(1));
+        if (token === 'begin') {
+            depth = Infinity;
+            return null;
+        }
+        if (token[0] === 'd') {
+            const next = Number(token.slice(1));
+            if (!(next < depth))
+                throw new Error('ambiguous text target at depth ' + next);
+            depth = next;
+            return root;
+        }
         if (root.nodeType !== Node.ELEMENT_NODE) return null;
         const expected = JSON.parse(token.slice(1));
         const fragments = [];
