@@ -142,6 +142,56 @@ def test_render_confirmation_rejects_late_or_ambiguous_result(monkeypatch, resul
     assert not p.engine._waits[0]["ok"]
 
 
+@pytest.mark.parametrize("trace", [True, False])
+@pytest.mark.parametrize("spent", [125, 250, 251])
+def test_text_filter_time_counts_against_the_deadline(monkeypatch, trace, spent):
+    p = Probe(monkeypatch, ready=spent)
+    original = p.filter
+
+    def build(*, has_text):
+        p.now = spent
+        return original(has_text=has_text)
+
+    monkeypatch.setattr(p, "filter", build)
+    p.engine._tracing = trace
+    if spent >= 250:
+        with pytest.raises(AssertionError, match="expected text") as exc:
+            p.check(250)
+        assert isinstance(exc.value.__cause__, PlaywrightTimeout)
+        assert not p.budgets and not p.confirmations
+    else:
+        p.check(250)
+        assert p.budgets == [125] and p.confirmations == [125]
+    assert len(p.engine._waits) == 1 and p.engine._waits[0]["ok"] is (spent < 250)
+
+
+@pytest.mark.parametrize("trace", [True, False])
+@pytest.mark.parametrize("delay", [0, 1])
+def test_text_confirmation_counts_slow_lookup_and_delivery(monkeypatch, trace, delay):
+    p = Probe(monkeypatch, ready=800)
+    p.engine._tracing = trace
+
+    def locate(target):
+        p.now = 200
+        return p
+
+    def confirm(name, *, timeout):
+        p.confirmations.append(timeout)
+        p.now = 1000 + delay
+
+    monkeypatch.setattr(p.engine, "_locate", locate)
+    monkeypatch.setattr(p, "get_attribute", confirm)
+    if delay:
+        with pytest.raises(AssertionError, match="expected text") as exc:
+            p.check()
+        assert isinstance(exc.value.__cause__, PlaywrightTimeout)
+    else:
+        p.check()
+    assert p.budgets == ([800] if trace else [15, 85, 100, 100, 250, 250])
+    assert p.confirmations == [200]
+    assert len(p.engine._waits) == 1 and p.engine._waits[0]["ok"] is (not delay)
+
+
 def test_overrun_never_disables_timeout(monkeypatch):
     p = Probe(monkeypatch, overhead=950)
     with pytest.raises(AssertionError, match="expected text"):

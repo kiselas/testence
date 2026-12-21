@@ -1,10 +1,13 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-145 with control cases and acceptance checks.
+through S8-146 with control cases and acceptance checks.
+[S8-145](../audits/2026-12-21/visibility-window/early.md) charges
+text locator and filter setup to the assertion deadline. Longer initial
+probes helped expensive ready lookups but regressed delayed updates.
+S8-146 will measure selector cost on a flat report history.
 [S8-143](../audits/2026-12-21/visibility-window/cost.md) measured extra
 CPU work on a 1000-row timeout. Slower polling missed a notification.
-S8-145 tests whether an already-ready text check can avoid extra reads.
 [S8-142](../audits/2026-12-21/visibility-window/nextdish.md) verified
 55 checks in the two NextDish scenarios. The exact comparison flagged
 15 report expectations involving fresh IDs and dates. S8-144 will check

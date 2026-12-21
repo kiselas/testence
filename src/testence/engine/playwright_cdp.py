@@ -1768,6 +1768,16 @@ class PlaywrightCdpEngine(Engine):
         else:
             locator.wait_for(state=state, timeout=timeout_ms)
 
+    @staticmethod
+    def _remaining_read_budget(deadline: float, budget: int, phase: str) -> int:
+        if budget <= 0:
+            return budget
+        remaining = min(budget, math.ceil((deadline - time.monotonic()) * 1000))
+        # A zero timeout would disable Playwright's deadline.
+        if remaining <= 0:
+            raise PlaywrightTimeoutError(f"no time to confirm {phase}")
+        return remaining
+
     def _wait_for_visibility(
         self,
         locator: Locator,
@@ -1823,20 +1833,22 @@ class PlaywrightCdpEngine(Engine):
         # counter shows 4" held against 48, 45 and 14 alike, and a benchmark run
         # caught it racing a transient value on its way to the right one. Pass
         # exact=False where the element genuinely carries surrounding text.
-        matcher: Any = re.compile(rf"^\s*{re.escape(text)}\s*$") if exact else text
         with self._timed("expect_text", f"{target.describe()} {'==' if exact else '~'} {text!r}"):
+            budget = timeout_ms or self.timeout_ms
+            deadline = time.monotonic() + budget / 1000
             try:
+                matcher: Any = re.compile(rf"^\s*{re.escape(text)}\s*$") if exact else text
                 locator = self._locate(target).filter(has_text=matcher)
-                budget = timeout_ms or self.timeout_ms
-                deadline = time.monotonic() + budget / 1000
-                self._wait_for_visibility(locator, budget, text=True)
+                self._wait_for_visibility(
+                    locator,
+                    self._remaining_read_budget(deadline, budget, "text candidate"),
+                    text=True,
+                )
                 # A visible box can contain a hidden success message. Keep
                 # strictness above, then resolve the full locator again with
                 # both text layout and visibility under the same deadline.
                 rendered = visible_only(locator.locator(rendered_text(text, exact)))
-                remaining = math.ceil((deadline - time.monotonic()) * 1000) if budget else 0
-                if budget and remaining <= 0:
-                    raise PlaywrightTimeoutError("no time to confirm rendered text")
+                remaining = self._remaining_read_budget(deadline, budget, "rendered text")
                 # The text may be present before its layout is visible.
                 # Bound native backoff on this same strict selector too.
                 if remaining < 500 or self._tracing:
@@ -1860,10 +1872,9 @@ class PlaywrightCdpEngine(Engine):
             deadline = time.monotonic() + budget / 1000
             try:
                 locator = self._locate(target)
-                remaining = min(budget, math.ceil((deadline - time.monotonic()) * 1000))
-                if budget > 0 and remaining <= 0:
-                    raise PlaywrightTimeoutError("no time to confirm visibility")
-                self._wait_for_visibility(locator, remaining if budget > 0 else budget)
+                self._wait_for_visibility(
+                    locator, self._remaining_read_budget(deadline, budget, "visibility")
+                )
             except PlaywrightTimeoutError as exc:
                 raise AssertionError(f"target did not become visible: {target.describe()}") from exc
             # The driver may deliver its first match after the requested timeout.
