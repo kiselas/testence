@@ -1103,7 +1103,7 @@ def _new_lifecycle(config: pytest.Config) -> _LifecycleState:
     if stream_dir:
         from testence.export.stream import AllureStream
 
-        writer.add_listener(AllureStream(Path(stream_dir), writer.run_dir))
+        writer.add_listener(AllureStream(Path(stream_dir), writer.run_dir).consume)
     # Only a run with a control carries the field; an ordinary ledger is unchanged.
     control_field: dict[str, Any] = {"control": control.to_json()} if control else {}
     writer.emit(

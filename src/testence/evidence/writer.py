@@ -279,22 +279,27 @@ class EvidenceWriter:
         self._timing_sink = sink
 
     def add_listener(self, listener: Callable[[dict[str, Any]], None]) -> None:
-        """Receive every event document after it is written (redacted, as persisted)."""
+        """Receive a private copy of each redacted event, exactly as serialized."""
         self._listeners.append(listener)
 
     def emit(self, kind: str, test: str | None = None, **payload: Any) -> Event:
-        event = self._emit(kind, test, **payload)
+        event, line = self._emit(kind, test, payload)
         if self._listeners:
-            document = json.loads(event.to_json())
             for listener in list(self._listeners):
+                # A listener may retain or mutate even nested fields. Decode from the
+                # same redacted line, independently of other listeners and the Event.
+                document = json.loads(line)
                 try:
                     listener(document)
                 except Exception as exc:  # noqa: BLE001 - a sink never changes the run
                     if kind != "note":
                         self._emit(
                             "note",
-                            text="evidence listener failed",
-                            error=f"{type(exc).__name__}: {exc}",
+                            None,
+                            {
+                                "text": "evidence listener failed",
+                                "error": f"{type(exc).__name__}: {exc}",
+                            },
                         )
         return event
 
@@ -313,7 +318,7 @@ class EvidenceWriter:
             )
         return self._masked_bindings[test]
 
-    def _emit(self, kind: str, test: str | None = None, **payload: Any) -> Event:
+    def _emit(self, kind: str, test: str | None, payload: dict[str, Any]) -> tuple[Event, str]:
         with self._lock:
             merged: dict[str, Any] = {}
             if test is not None:
@@ -433,7 +438,7 @@ class EvidenceWriter:
                     self._failed_oracle_diffs[test] = [
                         dict(row) for row in diffs if isinstance(row, dict)
                     ]
-        return event
+        return event, line
 
     def _write_run_manifest(self, kind: str, event: Event, payload: dict[str, Any]) -> None:
         """Atomically checkpoint controller-owned run identity and shard digests."""

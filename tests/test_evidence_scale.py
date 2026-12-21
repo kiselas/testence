@@ -7,7 +7,69 @@ from urllib.parse import quote, quote_plus
 import pytest
 
 from testence.evidence import REDACTED, EvidenceWriter
+from testence.evidence.events import Event
 from testence.evidence.sanitize import RedactionPolicy, sanitize, sanitize_text
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_listener_uses_the_single_serialized_ledger_line(tmp_path, monkeypatch, deferred):
+    original = Event.to_json
+    calls = []
+
+    def count(event):
+        calls.append(event.seq)
+        return original(event)
+
+    monkeypatch.setattr(Event, "to_json", count)
+    with EvidenceWriter(
+        tmp_path, run_id="single", deferred=deferred, redact_values=["synthetic-private"]
+    ) as writer:
+        received = []
+        writer.add_listener(received.append)
+        event = writer.emit("note", values=["строка\nвторая", "synthetic-private", {"ok": True}])
+        assert calls == [event.seq]
+        assert "synthetic-private" not in repr(received)
+        writer.activate()
+    (line,) = writer.path.read_text(encoding="utf-8").splitlines()
+    assert received == [json.loads(line)]
+    received[0]["values"][2]["ok"] = False
+    assert event.payload["values"][2]["ok"] is True
+    assert json.loads(line)["values"][2]["ok"] is True
+
+
+def test_failing_listener_cannot_change_another_listeners_outcome(tmp_path):
+    with EvidenceWriter(tmp_path, run_id="isolation") as writer:
+        received = []
+
+        def faulty(document):
+            document["result"]["ok"] = True
+            raise RuntimeError("synthetic failure")
+
+        writer.add_listener(faulty)
+        writer.add_listener(received.append)
+        writer.emit("step.end", test="test_failure", result={"ok": False})
+
+    original, note = map(json.loads, writer.path.read_text(encoding="utf-8").splitlines())
+    assert received == [original]
+    assert original["result"] == {"ok": False}
+    assert note["kind"] == "note" and note["text"] == "evidence listener failed"
+
+
+def test_listener_can_emit_nested_event_without_replacing_outer_line(tmp_path):
+    with EvidenceWriter(tmp_path, run_id="nested") as writer:
+        seen = []
+
+        def nest(event):
+            if event["text"] == "outer":
+                writer.emit("note", text="inner")
+
+        writer.add_listener(nest)
+        writer.add_listener(seen.append)
+        writer.emit("note", text="outer")
+
+    lines = [json.loads(row) for row in writer.path.read_text(encoding="utf-8").splitlines()]
+    assert [row["text"] for row in lines] == ["outer", "inner"]
+    assert seen == lines[::-1]
 
 
 @pytest.mark.parametrize("deferred", [False, True])
