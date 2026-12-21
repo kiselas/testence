@@ -182,7 +182,9 @@ def test_dispatch_errors_are_terminal(monkeypatch, message, kind):
 def test_visible_keeps_a_single_observation_for_a_late_result(monkeypatch):
     p = Probe(monkeypatch, ready=1975)
     p.engine.expect_visible(p.target, timeout_ms=2000)
-    assert p.now == 1975 and len(p.budgets) == 10 and not p.filters
+    assert p.now == 1975 and not p.filters
+    assert p.budgets[:-1] == [100, 100, 100, 250, 250, 250, 250, 250, 250]
+    assert p.budgets[-1] in (200, 201)
     assert len(p.engine._waits) == 1 and p.engine._waits[0]["ok"]
 
 

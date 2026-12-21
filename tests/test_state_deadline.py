@@ -70,6 +70,79 @@ def test_late_driver_error_is_not_rewritten_as_a_timeout(monkeypatch):
     assert len(engine._waits) == 1 and not engine._waits[0]["ok"]
 
 
+@pytest.mark.parametrize("budget,trace", [(250, False), (1000, False), (1000, True)])
+@pytest.mark.parametrize("overrun", [0, 1])
+def test_visible_counts_delivery_time(monkeypatch, budget, trace, overrun):
+    engine = PlaywrightCdpEngine(timeout_ms=budget)
+    engine._tracing = trace
+    clock = SimpleNamespace(now=0)
+    monkeypatch.setattr(playwright_cdp, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    locator = Mock()
+    monkeypatch.setattr(engine, "_locate", lambda _: locator)
+
+    def reply(*, state, timeout):
+        assert state == "visible" and 0 < timeout <= budget
+        if timeout < budget and not clock.now:
+            clock.now = timeout / 1000
+            raise PlaywrightTimeout("pending")
+        clock.now = (budget + overrun) / 1000
+
+    locator.wait_for.side_effect = reply
+    if overrun:
+        with pytest.raises(AssertionError, match=f"expect_visible .*within {budget} ms") as exc:
+            engine.expect_visible(FIELD)
+        assert isinstance(exc.value.__cause__, PlaywrightTimeout)
+    else:
+        engine.expect_visible(FIELD)
+    assert locator.wait_for.call_count == (1 if trace or budget < 500 else 2)
+    assert len(engine._waits) == 1 and engine._waits[0]["ok"] is (not overrun)
+
+
+@pytest.mark.parametrize("lookup_ms", [125, 250, 300])
+def test_visible_deducts_lookup_without_sending_zero_timeout(monkeypatch, lookup_ms):
+    engine = PlaywrightCdpEngine(timeout_ms=250)
+    clock = SimpleNamespace(now=0)
+    monkeypatch.setattr(playwright_cdp, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    locator = Mock()
+
+    def locate(target):
+        clock.now = lookup_ms / 1000
+        return locator
+
+    monkeypatch.setattr(engine, "_locate", locate)
+    if lookup_ms >= 250:
+        with pytest.raises(AssertionError, match="visible") as exc:
+            engine.expect_visible(FIELD)
+        assert isinstance(exc.value.__cause__, PlaywrightTimeout)
+        locator.wait_for.assert_not_called()
+    else:
+        engine.expect_visible(FIELD)
+        locator.wait_for.assert_called_once_with(state="visible", timeout=125)
+    assert len(engine._waits) == 1 and engine._waits[0]["ok"] is (lookup_ms < 250)
+
+
+@pytest.mark.parametrize("detail", ["strict mode violation", "page closed"])
+def test_visible_never_retries_or_rewrites_a_late_driver_error(monkeypatch, detail):
+    engine = PlaywrightCdpEngine(timeout_ms=1000)
+    clock = SimpleNamespace(now=0)
+    monkeypatch.setattr(playwright_cdp, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    locator = Mock()
+    monkeypatch.setattr(engine, "_locate", lambda _: locator)
+
+    def fail(*, state, timeout):
+        if not clock.now:
+            clock.now = timeout / 1000
+            raise PlaywrightTimeout("pending")
+        clock.now = 1.1
+        raise Error(detail)
+
+    locator.wait_for.side_effect = fail
+    with pytest.raises(Error, match=detail):
+        engine.expect_visible(FIELD)
+    assert locator.wait_for.call_count == 2
+    assert len(engine._waits) == 1 and not engine._waits[0]["ok"]
+
+
 def test_hidden_uses_one_budget_including_time_spent_in_driver(monkeypatch):
     engine = PlaywrightCdpEngine(timeout_ms=1000)
     clock = SimpleNamespace(now=0)

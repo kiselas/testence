@@ -1851,10 +1851,21 @@ class PlaywrightCdpEngine(Engine):
 
     def expect_visible(self, target: Target, timeout_ms: int | None = None) -> None:
         with self._timed("expect_visible", target.describe()):
+            budget = timeout_ms or self.timeout_ms
+            deadline = time.monotonic() + budget / 1000
             try:
-                self._wait_for_visibility(self._locate(target), timeout_ms or self.timeout_ms)
+                locator = self._locate(target)
+                remaining = min(budget, math.ceil((deadline - time.monotonic()) * 1000))
+                if budget > 0 and remaining <= 0:
+                    raise PlaywrightTimeoutError("no time to confirm visibility")
+                self._wait_for_visibility(locator, remaining if budget > 0 else budget)
             except PlaywrightTimeoutError as exc:
                 raise AssertionError(f"target did not become visible: {target.describe()}") from exc
+            # The driver may deliver its first match after the requested timeout.
+            if budget > 0 and time.monotonic() > deadline:
+                raise AssertionError(
+                    f"expect_visible {target.describe()}: no confirmation within {budget} ms"
+                ) from PlaywrightTimeoutError("late visibility confirmation")
 
     def expect_settled(self, target: Target, timeout_ms: int | None = None) -> None:
         """Wait until the target stops moving and lies wholly inside the viewport.

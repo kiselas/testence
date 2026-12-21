@@ -1,11 +1,14 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-140 with control cases and acceptance checks.
+through S8-141 with control cases and acceptance checks.
+[S8-140](../audits/2026-12-21/visibility-window/README.md) rejects
+late visibility confirmations. Three polling changes failed to show
+consistent gains, so the existing schedule stays in place. Next measure
+Playwright detection lag in long waits (S8-141). Five successful checks
+in NextDish CORE-266 and CORE-443 took 26.41 s including application time.
 [S8-139](../audits/2026-12-21/nextdish-role/README.md) measured 85 role
 clicks on NextDish. Fingerprints took 8.42% of those click intervals.
-Next isolate detection delay from rendering time in 177 successful
-visibility and disappearance waits (26–29 s in the two runs, S8-140).
 [S8-137](../audits/2026-12-20/assertion-comparison/README.md) adds
 `inspect RUN --compare BASELINE`. It identified all 25 lost observations
 despite the same 26 failures in two 134-case replays.
