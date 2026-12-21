@@ -7,7 +7,14 @@ Enter at three widths. Both Playwright dispatch methods need a
 recipient check when focus moves to another field.
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-168 with control cases and acceptance checks.
+through S8-171 with control cases and acceptance checks.
+[S8-171](../audits/2026-12-21/banquet-cycle/dense.md) reduced SVG
+measurement time by 36.47% across two local series. The probe caught
+seven injected faults at each width.
+[S8-170](../audits/2026-12-21/banquet-cycle/listeners.md) isolates listeners
+and cut local writer time with streamed Allure files by 10.37% in aggregate.
+[S8-169](../audits/2026-12-21/banquet-cycle/isolation.md) caught both
+transient dialog faults missed at the final count.
 [S8-167 and S8-168](../audits/2026-12-21/banquet-cycle/rehearsal.md)
 use the live test's UI actions for local authoring. Resetting the Testence
 session cut time by 23.21% across two widths with synthetic responses.

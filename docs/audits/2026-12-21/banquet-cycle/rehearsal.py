@@ -22,7 +22,9 @@ def actions(plan: PlanSpec, events: list[dict]) -> set[str]:
     return {
         key
         for key, rule in rules.items()
-        if key not in steps or _action_error(rule, steps[key], steps, seen, spans, index, events)
+        if key not in steps
+        or not rule.get("actions")
+        or _action_error(rule, steps[key], steps, seen, spans, index, events)
     }
 
 

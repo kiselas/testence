@@ -1,7 +1,7 @@
 param(
  [Parameter(Mandatory)][string]$RunnerPython,
  [Parameter(Mandatory)][ValidatePattern('^nd058-[0-9]+$')][string]$RunId,
- [Parameter(Mandatory)][ValidateSet("booklet","touch","theme","stepper","conflict","tabs","selection","confirm","first")][string[]]$Cases,
+ [Parameter(Mandatory)][ValidateSet("booklet","touch","theme","stepper","conflict","tabs","selection","confirm","first","isolation","dense")][string[]]$Cases,
  [ValidateSet('0','1')][string]$Reuse='0',
  [ValidateSet('0','1')][string]$Reads='1',
  [string]$Control=''
