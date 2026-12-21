@@ -20,7 +20,7 @@ text evidence even if it matches the approved text. Compare the cost with
 separate row and field checks on synthetic reports of 1, 50 and 1000 rows.
 No extra browser round trip for a ready unique result.
 
-## Implementation and controls
+## Initial implementation and controls
 
 Base Testence `452c02b`, Windows 11 build 26300, CPython 3.13.11,
 Playwright 1.62.0, local headless Chromium and an ephemeral CDP port.
@@ -137,7 +137,13 @@ clock boundary plus resets after repeated polls, failed checks and new
 role scopes. The last targeted run passed 87 tests in 19.43 s. The live
 assertion gate measured ordinary bound text at 7.87/10.82 ms p50/p95
 and delayed text at 42.37/46.91 ms. SPA fill measured 10.11/13.41 ms
-and the mutation response took 37.29 ms.
+and the mutation response took 37.29 ms. At `c2c4ee1`, the full suite
+passed 2461 tests in 1545.46 s. Four Windows skips covered unavailable
+file and directory link privileges and two process semantics cases.
+One expected warning was for a parameter ID in a negative control.
+Five headless examples passed in 21.89 s. The intentional demo failure
+was skipped. CPU utilization samples during the suite reached 87%.
+The two full-suite durations are not paired performance estimates.
 
 ```powershell
 $z='D:/Projects/testence-s873/outputs/s8147-20261221'

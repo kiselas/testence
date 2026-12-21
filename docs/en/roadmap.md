@@ -1,11 +1,17 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-147 with control cases and acceptance checks.
+through S8-149 with control cases and acceptance checks.
+[S8-148](../audits/2026-12-21/visibility-window/collection.md) saved
+8.46% across 360 synthetic collection waits in a prototype. S8-149
+will check strictness diagnostics, version compatibility and CPU cost.
+[S8-147](../audits/2026-12-21/visibility-window/unique.md) adds an
+optional unique text check with a pinned plan rule. On 1000 synthetic
+rows, three bound checks saved 9.23–13.46% with one traversal.
 [S8-146](../audits/2026-12-21/visibility-window/rows.md) saved 48.50%
 on an eight-step synthetic workflow with 1000 rows. Short lists showed
 no consistent gain. A duplicate with conflicting text passed a text-only
-check. S8-147 will investigate uniqueness during the same observation.
+check.
 [S8-145](../audits/2026-12-21/visibility-window/early.md) charges
 text locator and filter setup to the assertion deadline. Longer initial
 probes helped expensive ready lookups but regressed delayed updates.
@@ -13,8 +19,9 @@ probes helped expensive ready lookups but regressed delayed updates.
 CPU work on a 1000-row timeout. Slower polling missed a notification.
 [S8-142](../audits/2026-12-21/visibility-window/nextdish.md) verified
 55 checks in the two NextDish scenarios. The exact comparison flagged
-15 report expectations involving fresh IDs and dates. S8-144 will check
-the local service environment before launching child processes.
+15 report expectations involving fresh IDs and dates.
+[S8-144](../audits/2026-12-21/visibility-window/services.md) checks
+the local environment before launching the NextDish workers.
 [S8-141](../audits/2026-12-21/visibility-window/long-waits.md) reduced
 total time for 28 long synthetic waits by 3.90% and p95 detection lag
 from 502 to 113 ms. The 8 s probe queried the selector 104 times
