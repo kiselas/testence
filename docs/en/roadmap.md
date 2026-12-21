@@ -1,12 +1,16 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-142 with control cases and acceptance checks.
+through S8-144 with control cases and acceptance checks.
+[S8-142](../audits/2026-12-21/visibility-window/nextdish.md) verified
+55 checks in the two NextDish scenarios. The exact comparison flagged
+15 report expectations involving fresh IDs and dates. Next measure
+selector cost on a large DOM and failed waits (S8-143), then check the
+local service environment before launching child processes (S8-144).
 [S8-141](../audits/2026-12-21/visibility-window/long-waits.md) reduced
 total time for 28 long synthetic waits by 3.90% and p95 detection lag
 from 502 to 113 ms. The 8 s probe queried the selector 104 times
-instead of 59. S8-142 checks the five long steps in NextDish CORE-266
-and CORE-443 against the 55 original observations.
+instead of 59.
 [S8-140](../audits/2026-12-21/visibility-window/README.md) rejects
 late visibility confirmations. Three polling changes failed to show
 consistent gains, so the initial wait windows stay in place.
