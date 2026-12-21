@@ -7,7 +7,13 @@ Enter at three widths. Both Playwright dispatch methods need a
 recipient check when focus moves to another field.
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-171 with control cases and acceptance checks.
+through S8-174 with control cases and acceptance checks.
+[S8-174](../audits/2026-12-21/banquet-cycle/back.md) found four missing
+scenario prerequisites. The NextDish registry checks mappings before I/O
+to the stand.
+[S8-172 and S8-173](../audits/2026-12-21/banquet-cycle/back.md) reduced
+local venue and link read time by 54.26%. Strengthened plans caught all
+206 simulated click and fill refusals across four synthetic journeys.
 [S8-171](../audits/2026-12-21/banquet-cycle/dense.md) reduced SVG
 measurement time by 36.47% across two local series. The probe caught
 seven injected faults at each width.
