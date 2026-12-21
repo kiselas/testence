@@ -2,10 +2,13 @@
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
 through S8-150 with control cases and acceptance checks.
+[S8-150](../audits/2026-12-21/visibility-window/count.md) rejected
+the counting alternative. It increased renderer CPU by 1.10% and
+missed the latency target during redraw.
 [S8-149](../audits/2026-12-21/visibility-window/strict.md) preserved
 native duplicate diagnostics and saved 19.45% on ready bound text
-assertions and 7.52% on mixed synthetic waits. S8-150 targets renderer
-CPU on delayed single-row updates, up 9.01% for delays above 99 ms.
+assertions and 7.52% on mixed synthetic waits. Renderer CPU rose
+9.01% for single-row updates delayed by at least 100 ms.
 [S8-148](../audits/2026-12-21/visibility-window/collection.md) saved
 8.46% across 360 synthetic collection waits in a prototype.
 [S8-147](../audits/2026-12-21/visibility-window/unique.md) adds an
