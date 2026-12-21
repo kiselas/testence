@@ -7,7 +7,11 @@ Enter at three widths. Both Playwright dispatch methods need a
 recipient check when focus moves to another field.
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-183 with control cases and acceptance checks.
+through S8-187 with control cases and acceptance checks.
+[S8-184–187](../audits/2026-12-21/learner-cycle/assessment.md) exposed
+a stale assessment result on program return. Remove each click in turn from
+copied receipts to test generated bindings. Next check document and request
+boundaries independently.
 [S8-181–183](../audits/2026-12-21/learner-cycle/resume.md) exposed
 an ordering-dependent course selection failure and saved 171 ms per local
 menu visit. Bind repeated submissions to distinct clicks and browser requests.
