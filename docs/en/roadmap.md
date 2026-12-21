@@ -7,7 +7,13 @@ Enter at three widths. Both Playwright dispatch methods need a
 recipient check when focus moves to another field.
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-162 with control cases and acceptance checks.
+through S8-166 with control cases and acceptance checks.
+[S8-165 and S8-166](../audits/2026-12-21/banquet-cycle/editor.md)
+track proof of disappearance after an action and a 15.77% reduction in
+synthetic editor probe time. All seven failures survived batching.
+[S8-164](../audits/2026-12-21/banquet-cycle/json-output.md) fixed
+redirected JSON on Windows. [S8-163](../audits/2026-12-21/banquet-cycle/gestures.md)
+found an extra click after a touch and saved 3.98% over complete synthetic journeys.
 [S8-162](../audits/2026-12-21/banquet-cycle/contexts.md) measured
 32.01% less time across 48 synthetic editor trials with isolated contexts.
 Live invitation boundaries still need verification.
