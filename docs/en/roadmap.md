@@ -7,7 +7,11 @@ Enter at three widths. Both Playwright dispatch methods need a
 recipient check when focus moves to another field.
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-187 with control cases and acceptance checks.
+through S8-194 with control cases and acceptance checks.
+[S8-188–194](../audits/2026-12-21/learner-cycle/practice.md) saved 7.47%
+on ten local trials by compiling Vue once for two isolated roles. An upload
+prototype detected 45 omissions and metadata changes. Next test canceled
+selections and reuse across other role pairs.
 [S8-184–187](../audits/2026-12-21/learner-cycle/assessment.md) exposed
 a stale assessment result on program return. Remove each click in turn from
 copied receipts to test generated bindings. Next check document and request
