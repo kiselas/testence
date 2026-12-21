@@ -239,3 +239,27 @@ Measure a synthetic comparison with `python bench/browser_lifecycle_latency.py
 --cases 8 --workers 4 --check` in the framework repository. `--check` verifies identical
 context/namespace assertions and exact launch/close counts; timings are a host-specific
 diagnostic, not an automatic acceptance budget or a private-pilot measurement.
+
+## When each new context repeats a large frontend load
+
+Time the navigation and the first meaningful result **together**. A short
+navigation can still leave hundreds of development modules to load before
+the page is usable. Check script counts and transferred bytes in a local
+trace alongside the time to the expected heading. Keep any host or resource
+names out of shared summaries.
+
+When testing a pinned frontend revision, compare the development server
+with a fresh local build served through the same API proxy. Keep the
+origin, regional settings, backend, worker count, browser contexts,
+authentication and checks fixed. Verify which assets actually loaded.
+Run both orders, separate login gates from pytest time and charge the
+build once per revision. For example, a 6 s build paid for by a 0.4 s
+saving per case breaks even after 15 cases. Rebuild whenever the tested
+code or build settings change. Keep the development server for live edits
+and for cases that exercise its behavior.
+
+Check the same variants, action order, UI bindings, independent reads
+and known failures. Investigate every changed expectation separately.
+A faster run that loses a required check is a coverage gap.
+The [NextDish measurements](../audits/2026-12-21/visibility-window/heading.md)
+show how to distinguish resource loading, layout and role confirmation.

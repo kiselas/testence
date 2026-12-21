@@ -69,6 +69,10 @@ def tick():
 
 
 class DishClock:
+    source = SCRIPT
+    seeds = SEEDS
+    name = WORLD
+
     def __init__(self, page, *, synthetic=False):
         self.page = page
         self.cdp = page.context.new_cdp_session(page)
@@ -82,15 +86,15 @@ class DishClock:
             if synthetic
             else 'location.origin === "http://127.0.0.1:15158"'
         )
-        script = SCRIPT.replace("ALLOWED", allow).replace("SEEDS", json.dumps(SEEDS))
+        script = self.source.replace("ALLOWED", allow).replace("SEEDS", json.dumps(self.seeds))
         self.handle = self.cdp.send(
             "Page.addScriptToEvaluateOnNewDocument",
-            {"worldName": WORLD, "source": script, "runImmediately": True},
+            {"worldName": self.name, "source": script, "runImmediately": True},
         )["identifier"]
 
     def created(self, event):
         ctx = event["context"]
-        if ctx["name"] == WORLD and ctx["auxData"]["frameId"] == self.frame:
+        if ctx["name"] == self.name and ctx["auxData"]["frameId"] == self.frame:
             self.world = ctx["uniqueId"]
 
     def close(self):
@@ -121,7 +125,7 @@ class DishClock:
         for i in range(4):
             before = tick()
             if i == 0:
-                data = self.evaluate(f"dishRead({SEEDS.index(text)})")
+                data = self.evaluate(f"dishRead({self.seeds.index(text)})")
                 assert not data["overflow"]
                 now = data["now"]
             else:
@@ -131,7 +135,10 @@ class DishClock:
         hi = min(b for _, b in brackets)
         assert world == self.world and lo <= hi
         marks = [[at + (lo + hi) / 2 - start, matched] for at, matched in data["marks"]]
-        return dict(error=(hi - lo) / 2, marks=marks, elapsed=end - start)
+        result = dict(error=(hi - lo) / 2, marks=marks, elapsed=end - start)
+        if "metrics" in data:
+            result.update(metrics=data["metrics"], origin=(lo + hi) / 2 - start)
+        return result
 
 
 def split(clock):
