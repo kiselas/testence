@@ -31,6 +31,11 @@ def observe_collection(testence_engine, text_trace, request):
     action = Actions.expect_text
     samples = []
     active = None
+    clock = None
+    if os.environ.get("ND_DISH_CLOCK") == "1":
+        from dish_clock import FIELD, DishClock
+
+        clock = DishClock(engine._require_page())
 
     def timed(actions, *args, **kwargs):
         first = len(samples)
@@ -70,6 +75,10 @@ def observe_collection(testence_engine, text_trace, request):
             combined=False,
             status="error",
         )
+        measuring = clock is not None and target == FIELD
+        if measuring:
+            assert exact and clock.page is engine._require_page()
+            world = clock.world
         before = time.perf_counter_ns()
         try:
             original(target, text, timeout_ms, exact=exact)
@@ -78,7 +87,10 @@ def observe_collection(testence_engine, text_trace, request):
             active["status"] = "failed"
             raise
         finally:
-            active["ns"] = time.perf_counter_ns() - before
+            end = time.perf_counter_ns()
+            active["ns"] = end - before
+            if measuring and active["status"] == "ok":
+                active["clock"] = clock.receipt(text, world, before / 1e6, end / 1e6)
             samples.append(active)
             active = None
 
@@ -88,6 +100,10 @@ def observe_collection(testence_engine, text_trace, request):
         patch.object(engine, "_wait_for_node", probe),
         patch.object(engine, "expect_text", observe),
     ):
-        yield
+        try:
+            yield
+        finally:
+            if clock is not None:
+                clock.close()
     record = dict(mode=mode, nodeid=request.node.nodeid, samples=samples)
     print(json.dumps(record), file=stream, flush=True)

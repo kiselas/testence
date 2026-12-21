@@ -1,10 +1,14 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-151 with control cases and acceptance checks.
+through S8-152 with control cases and acceptance checks.
+[S8-151](../audits/2026-12-21/visibility-window/dish.md) found
+37.94% lower confirmation time after the dish count became visible.
+Whole counter time changed by +0.21%. Keep the original poll windows.
+S8-152 targets the 21 direct dashboard entries per menu run. Their
+heading steps alone averaged 11.20 s in eight runs.
 [Four NextDish menu runs](../audits/2026-12-21/visibility-window/menu-text.md)
 saved 7.93% on successful text calls. Total pytest time rose 1.81%.
-S8-151 will separate dish count rendering from detection latency.
 [S8-150](../audits/2026-12-21/visibility-window/count.md) rejected
 the counting alternative. It increased renderer CPU by 1.10% and
 missed the latency target during redraw.
