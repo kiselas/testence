@@ -7,7 +7,11 @@ Enter at three widths. Both Playwright dispatch methods need a
 recipient check when focus moves to another field.
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-178 with control cases and acceptance checks.
+through S8-180 with control cases and acceptance checks.
+[S8-179 and S8-180](../audits/2026-12-21/learner-cycle/README.md)
+exercised eight SQL mutations and five UI faults. Schema reuse with rollback
+cut local SQL rehearsal time by 67.8–69.8%. Check for unexpected cards and
+actions even when the empty message and zero count both match.
 [S8-177 and S8-178](../audits/2026-12-21/banquet-cycle/learner.md) cut
 five local authoring trials by 52.4% with one Vue build per series.
 Only the separate route check caught an omitted direct visit when the
