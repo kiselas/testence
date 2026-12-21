@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 from difflib import SequenceMatcher
+from io import BytesIO
 from typing import Any
 
 from .contracts import KERNEL_ABI
@@ -37,6 +38,45 @@ _FP_WEIGHTS = {
 }
 
 
+_BINDING_KEYS = (
+    "project_id",
+    "case_id",
+    "variant_id",
+    "attempt_id",
+    "run_id",
+    "proof_id",
+    "parameters",
+    "requirements",
+    "issues",
+    "plan",
+    "claims",
+    "plan_digest",
+    "test_digest",
+    "policy_digest",
+)
+
+
+def _binding_prefix(start: dict[str, Any]) -> tuple[bytes, dict[str, Any], list[str]] | None:
+    """Reconstruct the writer's common fields, excluding the boundary-only inventory."""
+    binding: dict[str, Any] = {}
+    mutable = []
+    for key in _BINDING_KEYS:
+        value = start.get(key)
+        if isinstance(value, (list, dict)):
+            items = value.values() if isinstance(value, dict) else value
+            if not all(isinstance(item, str) for item in items):
+                return None  # Nested metadata would require deep copies.
+            mutable.append(key)
+        elif not isinstance(value, str):
+            return None
+        binding[key] = value
+    encoded = json.dumps(binding, ensure_ascii=False, separators=(",", ":"))
+    # Include the opening quote of the next key so a trailing comma cannot
+    # turn into an empty, valid object when we decode just the remaining fields.
+    prefix = encoded[:-1].encode("utf-8", "surrogatepass") + b',"'
+    return prefix, binding, mutable
+
+
 def parse_ledger(data: bytes) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     # Each JSON line gets fresh keys, repeated IDs and claims. Reuse only
@@ -46,16 +86,31 @@ def parse_ledger(data: bytes) -> list[dict[str, Any]]:
     share = pool.setdefault
     last_claims: list[str] = []
     decode = json.JSONDecoder().decode
-    for raw in data.split(b"\n"):
-        if not raw.strip():
+    binding = None
+    # Keep one line alongside the decoded events, avoiding a second full
+    # ledger of byte strings. Split on LF only, as the writer does.
+    for line in BytesIO(data):
+        raw = line.removesuffix(b"\n")
+        if not raw or raw.isspace():
             continue
+        # Match the entire serialized binding, never just a test or proof ID.
+        # A reordered field, new digest or changed parameter takes the full path.
+        reuse = binding if binding and raw.startswith(binding[0]) else None
+        record = b'{"' + raw[len(reuse[0]) :] if reuse else raw
         # Writer records start with an object key. Preserve json.loads'
         # encoding detection for BOMs and noncanonical input.
-        event = (
-            decode(raw.decode("utf-8", "surrogatepass"))
-            if raw.startswith(b'{"')
-            else json.loads(raw)
-        )
+        try:
+            event = (
+                decode(record.decode("utf-8", "surrogatepass"))
+                if record.startswith(b'{"')
+                else json.loads(record)
+            )
+        except ValueError:
+            if not reuse:
+                raise
+            # Preserve the original record and column in parser diagnostics.
+            event = json.loads(raw)
+            reuse = None
         if isinstance(event, dict) and len(event) <= 128:
             if len(pool) >= 4096:
                 pool.clear()
@@ -71,6 +126,19 @@ def parse_ledger(data: bytes) -> list[dict[str, Any]]:
                     event["claims"] = last_claims.copy()
                 elif all(isinstance(c, str) for c in claims):
                     last_claims = claims
+        if reuse:
+            _, shared, mutable = reuse
+            complete = shared.copy()
+            for key in mutable:
+                complete[key] = shared[key].copy()
+            complete.update(event)
+            event = complete
+        if isinstance(event, dict):
+            if event.get("kind") == "test.start":
+                # Bound temporary allocations even for oversized metadata.
+                binding = _binding_prefix(event) if len(raw) <= 65536 else None
+            elif event.get("kind") == "test.end":
+                binding = None
         events.append(event)
     return events
 

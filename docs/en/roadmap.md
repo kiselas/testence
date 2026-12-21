@@ -4,9 +4,12 @@ The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
 through S8-138 with control cases and acceptance checks.
 [S8-137](../audits/2026-12-20/assertion-comparison/README.md) adds
 `inspect RUN --compare BASELINE`. It identified all 25 lost observations
-despite the same 26 failures in two 134-case replays. S8-138 targets
-JSONL parsing and repeated strings (632.5 ms median in a 1114.1 ms pair).
-Compare time and peak memory while preserving malformed input rejection.
+despite the same 26 failures in two 134-case replays.
+[S8-138](../audits/2026-12-20/ledger-prefix/README.md) cuts JSONL decoding
+time by 30.61% and 30.31% in two paired series. Full comparison time
+fell by 12.63% and 18.82%. Peak Python allocations during decoding fell
+43.5%. All 32,812 events and the complete diagnostic remained identical.
+These results measure offline analysis. Return to browser clicks for S8-100.
 The short pytest trace now identifies an earlier failed step when cleanup
 also fails (S8-135). S8-136 covers the active edit dialog above a mobile
 table menu and a touch control whose size is tracked separately.

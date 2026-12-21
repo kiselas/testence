@@ -78,6 +78,123 @@ def test_ledger_parses_each_complete_record_separately(backend):
             kernels.parse_ledger(corrupt)
 
 
+def _binding():
+    return dict(
+        project_id="shop",
+        case_id="save",
+        variant_id="mobile",
+        attempt_id="one",
+        run_id="run",
+        proof_id="bound",
+        parameters={"filter": 'a,"quoted"\nЯ'},
+        requirements=[],
+        issues=[],
+        plan={"path": "plans/path-with-a-long-name.json"},
+        claims=["visible", "stored"],
+        plan_digest="plan",
+        test_digest="test",
+        policy_digest="policy",
+    )
+
+
+def _record(doc):
+    return json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def test_reference_reuses_only_immutable_binding_data():
+    prefix = _binding()
+    rows = [
+        dict(prefix, kind="test.start", assertions=[{"id": "a"}]),
+        dict(prefix, kind="note", extra={"items": []}),
+        dict(prefix, kind="note", extra={"items": []}),
+        dict(prefix, kind="test.end"),
+    ]
+    events = reference.parse_ledger(b"\n".join(map(_record, rows)))
+    assert events == rows
+    assert events[0]["plan"]["path"] is events[1]["plan"]["path"]
+    for key in ("parameters", "requirements", "issues", "plan", "claims"):
+        assert len({id(e[key]) for e in events}) == len(rows)
+        events[1][key].clear()
+    events[2]["extra"]["items"].append(42)
+    assert events[0] == rows[0] and events[3] == rows[3]
+    assert events[1]["extra"] == {"items": []}
+
+
+def test_binding_drift_and_duplicate_fields_preserve_wire_values(backend):
+    prefix = _binding()
+    start = _record(dict(prefix, kind="test.start"))
+    body = _record(dict(prefix, kind="note", text="Привет"))
+    lines = [
+        start,
+        body,
+        _record(dict(prefix, kind="note", plan_digest="changed")),
+        _record(dict(prefix, kind="note", parameters={"filter": "other"})),
+        _record(dict(reversed(list(dict(prefix, kind="note").items())))),
+        body[:-1] + b',"proof_id":"different","claims":[{"key":1}]}',
+        body[:-1] + b',"claims":[],"claims":["overridden"]}',
+        _record(dict(prefix, kind="note", **{f"k{k}": k for k in range(150)})),
+        b"\xef\xbb\xbf" + body,
+        body,
+        _record(dict(prefix, kind="test.end")),
+        _record(dict(prefix, kind="test.start", variant_id="other")),
+        body,
+    ]
+    actual = kernels.parse_ledger(b"\r\n \t\n".join(lines))
+    assert [_record(row) for row in actual] == [_record(json.loads(line)) for line in lines]
+
+
+@pytest.mark.parametrize(
+    "nested", [{"requirements": [{"ids": ["nested"]}]}, {"parameters": {"data": [1]}}]
+)
+def test_nested_metadata_keeps_its_own_containers(backend, nested):
+    binding = {**_binding(), **nested}
+    rows = [_record(dict(binding, kind=kind)) for kind in ("test.start", "note", "note")]
+    events = kernels.parse_ledger(b"\n".join(rows))
+    if "requirements" in nested:
+        events[1]["requirements"][0]["ids"].clear()
+    else:
+        events[1]["parameters"]["data"].clear()
+    assert events[0] == json.loads(rows[0]) and events[2] == json.loads(rows[2])
+
+
+@pytest.mark.parametrize("tail", [b"}", b'"key":}', b'"open":', b'"key":1}{}', b'"x":"\xff"}'])
+def test_bad_suffix_preserves_the_original_error_position(backend, tail):
+    binding = _binding()
+    start = _record(dict(binding, kind="test.start"))
+    corrupt = _record(binding)[:-1] + b"," + tail
+    with pytest.raises((json.JSONDecodeError, UnicodeDecodeError)) as direct:
+        json.loads(corrupt)
+    with pytest.raises(type(direct.value)) as from_ledger:
+        kernels.parse_ledger(start + b"\n" + corrupt + b"\n")
+    assert str(from_ledger.value) == str(direct.value)
+
+
+def test_truncated_and_damaged_binding_rows_match_the_json_decoder(backend):
+    binding = _binding()
+    start = _record(dict(binding, kind="test.start")) + b"\n"
+    row = _record(dict(binding, kind="assertion", expected={"items": [True, 1, None]}))
+    for i in range(len(row)):
+        for sample in (row[:i], row[:i] + b"!" + row[i + 1 :]):
+            if not sample.strip():
+                continue
+            try:
+                decoded = json.loads(sample)
+            except ValueError as exc:
+                with pytest.raises(type(exc)):
+                    kernels.parse_ledger(start + sample + b"\n")
+            else:
+                assert _record(kernels.parse_ledger(start + sample + b"\n")[1]) == _record(decoded)
+
+
+def test_reference_does_not_carry_binding_to_another_ledger():
+    prefix = _binding()
+    body = _record(dict(prefix, kind="note"))
+    left = reference.parse_ledger(_record(dict(prefix, kind="test.start")) + b"\n" + body)
+    right = reference.parse_ledger(body)
+    assert left[1] == right[0]
+    assert left[1]["plan"]["path"] is not right[0]["plan"]["path"]
+
+
 def test_reference_pool_does_not_change_records_on_turnover():
     rows = [
         {"v": "testence/2", "id": str(i), "text": "test-" + str(i % 11), "claims": ["c.1", "c.2"]}
