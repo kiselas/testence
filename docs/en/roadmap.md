@@ -9,7 +9,11 @@ despite the same 26 failures in two 134-case replays.
 time by 30.61% and 30.31% in two paired series. Full comparison time
 fell by 12.63% and 18.82%. Peak Python allocations during decoding fell
 43.5%. All 32,812 events and the complete diagnostic remained identical.
-These results measure offline analysis. Return to browser clicks for S8-100.
+These results measure offline analysis.
+[S8-100 click timing](../audits/2026-12-20/click-phases/README.md)
+rejects an extra role fingerprint before clicking. It raised median time
+through the visible result from 58.17 to 68.21 ms on a local page. Measure
+first and subsequent role snapshots per document on actual NextDish flows.
 The short pytest trace now identifies an earlier failed step when cleanup
 also fails (S8-135). S8-136 covers the active edit dialog above a mobile
 table menu and a touch control whose size is tracked separately.
