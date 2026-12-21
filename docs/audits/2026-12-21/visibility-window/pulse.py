@@ -6,20 +6,23 @@ from tail import TARGET, cap_tail
 from testence.engine.playwright_cdp import PlaywrightCdpEngine
 
 
-def sample(engine, page, old):
+def sample(engine, page, old, *, delay=2750, budget=5000):
     page.set_content('<output id="signal" hidden>Saved</output>')
-    page.evaluate("""() => {
+    page.evaluate(
+        """delay => {
         window.seen=[];
         const el=document.querySelector('#signal');
         function mark(hidden) {
             el.hidden=hidden;
             window.seen.push([performance.now(),!!el.getBoundingClientRect().width]);
         }
-        setTimeout(()=>{mark(false);setTimeout(()=>mark(true),220)},2750)
-    }""")
+        setTimeout(()=>{mark(false);setTimeout(()=>mark(true),220)},delay)
+    }""",
+        delay,
+    )
     with cap_tail(engine, old) as calls:
         try:
-            engine.expect_visible(TARGET, timeout_ms=5000)
+            engine.expect_visible(TARGET, timeout_ms=budget)
         except AssertionError as exc:
             assert isinstance(exc.__cause__, PlaywrightTimeout)
             detected = False
@@ -34,7 +37,14 @@ def sample(engine, page, old):
     assert [visible for _, visible in marks] == [True, False]
     duration = round(marks[1][0] - marks[0][0], 1)
     print(
-        "baseline" if old else "engine", "duration ms", duration, "detected", detected, flush=True
+        "baseline" if old else "engine",
+        "start ms",
+        delay,
+        "duration ms",
+        duration,
+        "detected",
+        detected,
+        flush=True,
     )
     return detected
 

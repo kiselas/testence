@@ -1,12 +1,14 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-144 with control cases and acceptance checks.
+through S8-145 with control cases and acceptance checks.
+[S8-143](../audits/2026-12-21/visibility-window/cost.md) measured extra
+CPU work on a 1000-row timeout. Slower polling missed a notification.
+S8-145 tests whether an already-ready text check can avoid extra reads.
 [S8-142](../audits/2026-12-21/visibility-window/nextdish.md) verified
 55 checks in the two NextDish scenarios. The exact comparison flagged
-15 report expectations involving fresh IDs and dates. Next measure
-selector cost on a large DOM and failed waits (S8-143), then check the
-local service environment before launching child processes (S8-144).
+15 report expectations involving fresh IDs and dates. S8-144 will check
+the local service environment before launching child processes.
 [S8-141](../audits/2026-12-21/visibility-window/long-waits.md) reduced
 total time for 28 long synthetic waits by 3.90% and p95 detection lag
 from 502 to 113 ms. The 8 s probe queried the selector 104 times
