@@ -7,7 +7,11 @@ Enter at three widths. Both Playwright dispatch methods need a
 recipient check when focus moves to another field.
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-166 with control cases and acceptance checks.
+through S8-168 with control cases and acceptance checks.
+[S8-167 and S8-168](../audits/2026-12-21/banquet-cycle/rehearsal.md)
+use the live test's UI actions for local authoring. Resetting the Testence
+session cut time by 23.21% across two widths with synthetic responses.
+Keep this diagnostic separate from replay assurance.
 [S8-165 and S8-166](../audits/2026-12-21/banquet-cycle/editor.md)
 track proof of disappearance after an action and a 15.77% reduction in
 synthetic editor probe time. All seven failures survived batching.
