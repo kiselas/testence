@@ -7,7 +7,10 @@ Enter at three widths. Both Playwright dispatch methods need a
 recipient check when focus moves to another field.
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-174 with control cases and acceptance checks.
+through S8-176 with control cases and acceptance checks.
+[S8-175 and S8-176](../audits/2026-12-21/banquet-cycle/roster.md) reduced
+six-list read time by 78.2% in two local series. An authoring prototype
+reproduced 41 assertions and 41 UI rules for seven visits.
 [S8-174](../audits/2026-12-21/banquet-cycle/back.md) found four missing
 scenario prerequisites. The NextDish registry checks mappings before I/O
 to the stand.
