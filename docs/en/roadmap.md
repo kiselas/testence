@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-195–199](../audits/2026-12-21/learner-cycle/knowledge.md) found that two
+separate waits can miss titles that never appear together. A scoped
+Playwright wait caught that defect and cut the reversed pair from
+1020 to 515 ms on a synthetic page. Next measure p95 on real screens,
+retain per-row diagnostics and verify each action boundary before adoption.
+
 The [implementation queue](../ru/nextdish-backlog.md) prioritizes
 fixture lifetime, fresh reads and authoring repeated UI rules.
 [S8-157](../audits/2026-12-21/banquet-cycle/keyboard.md) verified
