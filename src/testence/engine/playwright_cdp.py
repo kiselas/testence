@@ -78,6 +78,10 @@ _ENABLED_POLL_MS = (15,) * 6 + (30,) * 3 + (60,) * 2 + (120,) * 10
 #: well under a second; recorded video can take a few. ``TESTENCE_CLOSE_DEADLINE_S``
 #: overrides it for a slow host.
 _CLOSE_DEADLINE_S = 20.0
+# Playwright 1.62 admits 500 ms polling once a wait reaches 2500 ms.
+# Limit the number of additional reads even for caller budgets above 10 s.
+_LONG_VISIBILITY_MS = 2450
+_LONG_VISIBILITY_WINDOWS = (_LONG_VISIBILITY_MS,) * 3
 #: Any scheme means the caller addressed a document directly: http(s), file, data,
 #: about. Matching only "http"/"file:" prefixed base_url onto everything else.
 _URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -1795,8 +1799,9 @@ class PlaywrightCdpEngine(Engine):
         # Keep one more window at 20 ms polls for delayed outcomes,
         # then return to the cheaper cadence for long waits.
         first_late = 245 if outcome else 250
-        for window in (*early, 100, 100, first_late, 250, 250, 250, 250, 250):
-            if remaining <= window:
+        tail = _LONG_VISIBILITY_WINDOWS if state == "visible" and not outcome else ()
+        for window in (*early, 100, 100, first_late, 250, 250, 250, 250, 250, *tail):
+            if remaining <= window or (window == _LONG_VISIBILITY_MS and remaining < 2500):
                 break
             try:
                 self._wait_for_node(locator, state, window, text=text)

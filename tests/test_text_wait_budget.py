@@ -188,6 +188,84 @@ def test_visible_keeps_a_single_observation_for_a_late_result(monkeypatch):
     assert len(p.engine._waits) == 1 and p.engine._waits[0]["ok"]
 
 
+@pytest.mark.parametrize("kind", ["text", "visible"])
+@pytest.mark.parametrize(
+    "ready,tail", [(3100, [2450]), (8100, [2450] * 3), (9999, [2450] * 3 + [850])]
+)
+def test_long_match_keeps_a_single_deadline_and_observation(monkeypatch, kind, ready, tail):
+    p = Probe(monkeypatch, ready=ready)
+    if kind == "text":
+        p.check(10000)
+        assert len(p.filters) == len(p.confirmations) == 1
+        assert 0 < p.confirmations[0] <= 10001 - ready
+    else:
+        p.engine.expect_visible(p.target, timeout_ms=10000)
+        assert not p.filters and not p.confirmations
+    early = [15, 85] if kind == "text" else [100]
+    prefix = early + [100, 100] + [250] * 6
+    assert p.budgets[: len(prefix)] == prefix
+    actual = p.budgets[len(prefix) :]
+    if ready == 9999:
+        assert actual[:-1] == tail[:-1] and actual[-1] in (850, 851)
+    else:
+        assert actual == tail
+    assert p.now == ready
+    assert len(p.engine._waits) == 1 and p.engine._waits[0]["ok"]
+
+
+@pytest.mark.parametrize("budget", [4299, 5000, 10000, 30000])
+def test_long_probe_overhead_and_missing_result(monkeypatch, budget):
+    p = Probe(monkeypatch, overhead=18, ready=budget + 2)
+    with pytest.raises(AssertionError, match="target did not become visible") as exc:
+        p.engine.expect_visible(p.target, timeout_ms=budget)
+    assert isinstance(exc.value.__cause__, PlaywrightTimeout)
+    assert p.budgets[:9] == [100] * 3 + [250] * 6
+    splits = {4299: 0, 5000: 1, 10000: 3, 30000: 3}[budget]
+    assert p.budgets[9:-1] == [2450] * splits
+    remaining = budget - 1800 - 2450 * splits - 18 * (9 + splits)
+    assert p.budgets[-1] in (remaining, remaining + 1)
+    assert min(p.budgets) > 0 and budget + 18 <= p.now <= budget + 19
+    assert len(p.engine._waits) == 1 and not p.engine._waits[0]["ok"]
+
+
+def test_long_strict_error_stops_before_another_probe(monkeypatch):
+    p = Probe(monkeypatch)
+    original = p.wait_for
+
+    def reply(*, state, timeout):
+        if p.now >= 1800:
+            p.budgets.append(timeout)
+            raise Error("strict mode violation")
+        original(state=state, timeout=timeout)
+
+    monkeypatch.setattr(p, "wait_for", reply)
+    with pytest.raises(Error, match="strict mode violation"):
+        p.engine.expect_visible(p.target, timeout_ms=10000)
+    assert p.budgets == [100] * 3 + [250] * 6 + [2450]
+    assert len(p.engine._waits) == 1 and not p.engine._waits[0]["ok"]
+
+
+@pytest.mark.parametrize(
+    "state,outcome",
+    [("visible", True), ("hidden", False), ("attached", False), ("detached", False)],
+)
+def test_long_schedule_excludes_other_reads(monkeypatch, state, outcome):
+    p = Probe(monkeypatch)
+
+    def pending(locator, kind, timeout_ms, *, text):
+        assert kind == state and not text
+        p.budgets.append(timeout_ms)
+        p.now += timeout_ms
+        raise PlaywrightTimeout("pending")
+
+    monkeypatch.setattr(p.engine, "_wait_for_node", pending)
+    with pytest.raises(PlaywrightTimeout):
+        p.engine._wait_for_visibility(p, 10000, state, outcome=outcome)
+    prefix = [100] * 3 + [245 if outcome else 250] + [250] * 5
+    assert p.budgets[:-1] == prefix
+    assert 10000 <= p.now <= 10001
+
+
 def test_live_visibility_wait_stays_inside_frame_and_reports_ambiguity():
     engine = PlaywrightCdpEngine(headed=False, debug_port=0)
     output = Target("testid", "state")

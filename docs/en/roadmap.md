@@ -1,12 +1,15 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-141 with control cases and acceptance checks.
+through S8-142 with control cases and acceptance checks.
+[S8-141](../audits/2026-12-21/visibility-window/long-waits.md) reduced
+total time for 28 long synthetic waits by 3.90% and p95 detection lag
+from 502 to 113 ms. The 8 s probe queried the selector 104 times
+instead of 59. S8-142 checks the five long steps in NextDish CORE-266
+and CORE-443 against the 55 original observations.
 [S8-140](../audits/2026-12-21/visibility-window/README.md) rejects
 late visibility confirmations. Three polling changes failed to show
-consistent gains, so the existing schedule stays in place. Next measure
-Playwright detection lag in long waits (S8-141). Five successful checks
-in NextDish CORE-266 and CORE-443 took 26.41 s including application time.
+consistent gains, so the initial wait windows stay in place.
 [S8-139](../audits/2026-12-21/nextdish-role/README.md) measured 85 role
 clicks on NextDish. Fingerprints took 8.42% of those click intervals.
 [S8-137](../audits/2026-12-20/assertion-comparison/README.md) adds
