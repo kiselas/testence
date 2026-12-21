@@ -7,7 +7,11 @@ Enter at three widths. Both Playwright dispatch methods need a
 recipient check when focus moves to another field.
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-176 with control cases and acceptance checks.
+through S8-178 with control cases and acceptance checks.
+[S8-177 and S8-178](../audits/2026-12-21/banquet-cycle/learner.md) cut
+five local authoring trials by 52.4% with one Vue build per series.
+Only the separate route check caught an omitted direct visit when the
+dashboard stayed unchanged. Bind document navigation to its visible result.
 [S8-175 and S8-176](../audits/2026-12-21/banquet-cycle/roster.md) reduced
 six-list read time by 78.2% in two local series. An authoring prototype
 reproduced 41 assertions and 41 UI rules for seven visits.
