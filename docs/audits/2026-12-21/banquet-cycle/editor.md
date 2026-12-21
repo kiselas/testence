@@ -98,6 +98,42 @@ Local receipts in `$z` include `confirm165b-validate.json`, `probe459.log`,
 corresponding stderr logs. `collect165.log` records 140 tests collected
 in 6.13 s. `harness-165.log` records 901 checks passed in 8.83 s.
 
+## S8-165 follow-up at NextDish `541a4c49`
+
+In `stand/probe_confirm.py`, clone the real revocation panel under a
+closed dialog before cancelling. The old selector scoped to an open
+dialog missed the retained panel. Use the open dialog for the prompt
+and count the panel across the document for absence. The control checks
+one hidden match and then zero after disposing of the copy. The report
+label for `cancel.closed` now describes closure only. The plan is unchanged.
+
+The observer in `banquet_confirm.py` also missed writes to the collection
+root. Two of four new `stand/check_banquet_confirm.py` tests failed for
+POST to `/api/banquets` and `/api/banquets?staff=1`. Require an exact
+collection path or a slash boundary after removing the query string.
+Keep unrelated paths out and record writes beyond the current document.
+
+Run the following before and after the change, with fresh paths.
+For the original failure use the new controls with the old application
+test helper at `66e5ad50` and use `test.SECTION` in the clone step
+because that revision has no separate `test.OPEN_SECTION` constant.
+The current control waits for the match.
+The first reproduction used an immediate count and visibility check.
+
+```powershell
+uv run --no-project --python $tv python -m pytest --noconftest -p no:testence -p no:cacheprovider stand/check_banquet_confirm.py -q --basetemp=.local/tmp/nd058-before-167 --tb=short
+uv run --no-project --python $tv python -m stand.probe_confirm
+uv run --no-project --python $tv python -m pytest --noconftest -p no:testence -p no:cacheprovider @checks -q --basetemp=.local/tmp/nd058-harness-167 --tb=short
+uv run --no-project --python $tv python -m stand.probe_editor 1> "$z/editor167.json" 2> "$z/editor167.log"
+```
+
+Local receipts in `$z` include `before167.log` (2 failed, 12 passed),
+`before167-stand.log` (missed stale confirmation), `after167.log` (14 passed
+in 0.26 s, temp suffix `after-167`), `after167-stand.log` (2.80 s)
+and `harness-167.log` (905 passed in 9.55 s). The editor process returned
+1 with 16.762 s internal time. Its ordered results matched
+`series165/editor-2.json` exactly, including all seven failures.
+
 ## Pending live proof
 
 The last live run `nd058-256` covered other cases. Docker failed to mount
