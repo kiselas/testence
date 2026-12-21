@@ -1,12 +1,22 @@
 # Roadmap
 
+The [implementation queue](../ru/nextdish-backlog.md) prioritizes
+fixture lifetime, fresh reads and authoring repeated UI rules.
+[S8-157](../audits/2026-12-21/banquet-cycle/keyboard.md) verified
+Enter at three widths. Both Playwright dispatch methods need a
+recipient check when focus moves to another field.
+
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-155 with control cases and acceptance checks.
+through S8-160 with control cases and acceptance checks.
+[S8-155 and S8-156](../audits/2026-12-21/banquet-cycle/README.md)
+measured 5.46% and 31.25% less pytest time on two banquet cases
+with shared servers. Keep reuse opt-in. A disconnected worker left
+access open. After containment a separate audit found all 22 fixtures
+closed. Next test independent fixture tracking across abrupt exits.
 [S8-154](../audits/2026-12-21/visibility-window/reader.md) saved
 70.41% on six independent database reads by sharing an interpreter
-within one fixture. Keep fresh connections and transactions. S8-155
-will check the reverse order, injected failures and the cost of the
-two private servers. Include the theme and print work in CORE-455.
+within one fixture. Keep fresh connections and transactions. The reverse
+pair in S8-155 saved 10.95% of pytest time.
 [S8-153](../audits/2026-12-21/visibility-window/cycle.md) saved 11.28%
 of pytest time on 25 cases and reached all 187 checks in each run.
 Case p95 increased in the reverse pair. Keep preview opt-in.
