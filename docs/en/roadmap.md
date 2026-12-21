@@ -1,7 +1,11 @@
 # Roadmap
 
 The [NextDish field notes](../ru/nextdish-observations.md) track S8-99
-through S8-138 with control cases and acceptance checks.
+through S8-140 with control cases and acceptance checks.
+[S8-139](../audits/2026-12-21/nextdish-role/README.md) measured 85 role
+clicks on NextDish. Fingerprints took 8.42% of those click intervals.
+Next isolate detection delay from rendering time in 177 successful
+visibility and disappearance waits (26–29 s in the two runs, S8-140).
 [S8-137](../audits/2026-12-20/assertion-comparison/README.md) adds
 `inspect RUN --compare BASELINE`. It identified all 25 lost observations
 despite the same 26 failures in two 134-case replays.
@@ -12,8 +16,7 @@ fell by 12.63% and 18.82%. Peak Python allocations during decoding fell
 These results measure offline analysis.
 [S8-100 click timing](../audits/2026-12-20/click-phases/README.md)
 rejects an extra role fingerprint before clicking. It raised median time
-through the visible result from 58.17 to 68.21 ms on a local page. Measure
-first and subsequent role snapshots per document on actual NextDish flows.
+through the visible result from 58.17 to 68.21 ms on a local page.
 The short pytest trace now identifies an earlier failed step when cleanup
 also fails (S8-135). S8-136 covers the active edit dialog above a mobile
 table menu and a touch control whose size is tracked separately.
