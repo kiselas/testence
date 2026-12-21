@@ -34,13 +34,12 @@ check alone does not establish visibility.
 
 ## Check the right row after an update
 
-Playwright's `expect_text` narrows the target by text before checking
-strictness. Two copies of the report can show Pending and Ready. Only
-one matches Ready. If uniqueness matters, follow the text check with
-separate bound `expect_visible` checks on the row and its status field,
-without filtering either by the expected state. This catches persistent
-duplicates even when one row has no status. These are separate observations,
-so they cannot prove that no transient duplicate ever appeared.
+By default, `expect_text` searches a collection for a single text match.
+Two copies of the report can show Pending and Ready. Only one matches
+Ready. When the result belongs to one record, use `unique=True` and
+put the row in `within`. Playwright checks the rendered text, target
+and every declared scope in the same selector query. A later visibility
+check alone can miss a conflicting copy that disappears between reads.
 
 Prefer a stable role, label or test ID. On a large flat list with one
 unique heading per row, you can also start at the exact heading and
@@ -52,12 +51,25 @@ given a known report label and the corresponding IDs in the plan,
 heading = '.history li strong:text-is("#42 · XLSX")'
 row = Target("css", f"{heading} >> xpath=ancestor::li[1]")
 status = Target("css", ".status-pill", within=row)
-ex.expect_text(status, "Ready", assertion_id="ready", claim_id="state")
+ex.expect_text(status, "Ready", unique=True, assertion_id="ready", claim_id="state")
 ex.expect_visible(row, assertion_id="one-row", claim_id="identity")
 ex.expect_visible(status, assertion_id="one-state", claim_id="state")
 ex.expect_text(Target("css", "strong", within=row), "#42 · XLSX",
                assertion_id="after", claim_id="identity")
 ```
+
+To make this mandatory, add `"unique": true` to the corresponding
+`expect_text` rule under `x-testence-ui` in the reviewed plan. The
+bound call then requires uniqueness even with `unique=False`. A pinned
+plan rejects an older ordinary text proof. Keep all separate visibility
+requirements. Uniqueness alone says nothing about an ancestor's layout.
+
+The check stops as inconclusive on a second match of any declared
+target, even a hidden node matched by CSS. Depth 0 means the field,
+1 its immediate scope, and so on. It cannot see elements excluded by
+the selector itself. Avoid filtering by the desired status, combining
+row and status into one selector, or selecting a row by position.
+`Target.nth` is rejected. This is a point-in-time check.
 
 `[1]` selects the nearest ancestor for each heading. It must never pick
 the first of several matching reports. Check the DOM structure first.

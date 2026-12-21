@@ -694,6 +694,8 @@ class Actions:
             )
             if method == "expect_value":
                 actual = {"target": target.describe(), "matched": True, "visible": True}
+            if method == "expect_text" and expected.get("unique") is True:
+                actual["unique"] = True
 
             def observe() -> None:
                 button_state = method in ("expect_enabled", "expect_disabled")
@@ -735,15 +737,34 @@ class Actions:
         intent: str | None = None,
         *,
         exact: bool = True,
+        unique: bool = False,
         assertion_id: str | None = None,
         claim_id: str | None = None,
     ) -> None:
+        """Use unique=True to require one target and one match per within scope."""
+        if not isinstance(unique, bool):
+            raise TypeError("unique must be a boolean")
+        if self._plan is not None and assertion_id is not None:
+            rules = (self._plan.extensions or {}).get("x-testence-ui")
+            rule = rules.get(assertion_id) if isinstance(rules, dict) else None
+            if isinstance(rule, dict) and rule.get("unique") is True:
+                unique = True
+        expected = {"text": text, "exact": exact}
+        if unique:
+            expected["unique"] = True
+
+        def check() -> None:
+            if unique:
+                self._engine_method("expect_unique_text")(target, text, exact=exact)
+            else:
+                self.engine.expect_text(target, text, exact=exact)
+
         self._ui_check(
             "expect_text",
             target,
             intent or f"expect {text!r} at {target.describe()}",
-            {"text": text, "exact": exact},
-            lambda: self.engine.expect_text(target, text, exact=exact),
+            expected,
+            check,
             assertion_id,
             claim_id,
         )

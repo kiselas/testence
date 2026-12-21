@@ -1866,6 +1866,45 @@ class PlaywrightCdpEngine(Engine):
                     f"{target.describe()}, which did not appear"
                 ) from exc
 
+    def expect_unique_text(
+        self, target: Target, text: str, timeout_ms: int | None = None, *, exact: bool = True
+    ) -> None:
+        """Check rendered text and every unfiltered address in the same selector query."""
+        with self._timed(
+            "expect_text", f"unique {target.describe()} {'==' if exact else '~'} {text!r}"
+        ):
+            budget = timeout_ms or self.timeout_ms
+            deadline = time.monotonic() + budget / 1000
+            try:
+                chain = []
+                current: Target | None = target
+                while current is not None:
+                    if current.nth is not None:
+                        raise ValueError("unique text cannot use a positional nth target")
+                    chain.append(self._locate(current))
+                    current = current.within
+                matcher: Any = re.compile(rf"^\s*{re.escape(text)}\s*$") if exact else text
+                candidate = chain[0].filter(has_text=matcher)
+                result = visible_only(candidate.locator(rendered_text(text, exact)))
+                # The or_ arms run synchronously, including when there was no
+                # text match. A second node is a witness of ambiguity only.
+                # Check outer scopes first so diagnostics identify the owner.
+                for depth in reversed(range(len(chain))):
+                    duplicate = chain[depth].nth(1).locator(f"testence_rendered=d{depth}")
+                    result = result.or_(duplicate)
+                remaining = self._remaining_read_budget(deadline, budget, "unique text")
+                if remaining < 500 or self._tracing:
+                    result.get_attribute("", timeout=remaining)
+                else:
+                    self._wait_for_visibility(result, remaining, text=True)
+                if budget and time.monotonic() > deadline:
+                    raise PlaywrightTimeoutError("late unique text")
+            except PlaywrightTimeoutError as exc:
+                raise AssertionError(
+                    f"expected text {text!r} {'exactly' if exact else 'within'} "
+                    f"unique {target.describe()}, which did not appear"
+                ) from exc
+
     def expect_visible(self, target: Target, timeout_ms: int | None = None) -> None:
         with self._timed("expect_visible", target.describe()):
             budget = timeout_ms or self.timeout_ms

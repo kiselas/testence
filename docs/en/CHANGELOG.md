@@ -5,6 +5,10 @@ See [PyPI](https://pypi.org/project/testence/) for published versions and
 
 ## Unreleased
 
+- [`ex.expect_text(..., unique=True)`](ui-quality.md) checks the rendered
+  result and uniqueness of the target and its `within` scopes together.
+  A reviewed text rule can require this with `"unique": true`.
+
 - `testence plan prepare --http-workers 2` overlaps independent HTTP
   checks on request. The default stays serial. Invalid HTTP status
   lists and malformed URLs fail validation. Unexpected probe exceptions

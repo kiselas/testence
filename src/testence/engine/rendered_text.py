@@ -43,6 +43,10 @@ SELECTOR = r"""(() => {
         return value.replace(/[\u200b\u00ad]/g,'').trim().replace(/\s+/g,' ').toLowerCase();
     }
     function query(root, token) {
+        // Only reached on the second match of an unfiltered address.
+        // Throw inside the selector query so a later DOM cannot clear it.
+        if (token[0] === 'd')
+            throw new Error('ambiguous text target at depth ' + token.slice(1));
         if (root.nodeType !== Node.ELEMENT_NODE) return null;
         const expected = JSON.parse(token.slice(1));
         const fragments = [];

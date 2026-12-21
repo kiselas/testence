@@ -58,9 +58,13 @@ def ui_rules(plan: PlanSpec) -> dict[str, Any]:
     predecessors: dict[str, str] = {}
     for aid, raw in rules.items():
         spec = mapping(raw, aid)
-        known_fields(spec, {"check", "target", "actions", "actions_after", "transition_from"}, aid)
+        known_fields(
+            spec, {"check", "target", "actions", "actions_after", "transition_from", "unique"}, aid
+        )
         if text(spec, "check", aid) not in UI_CHECKS - {"expect_screenshot"}:
             raise ValueError(f"{aid}: expected a DOM check")
+        if "unique" in spec and (spec["check"] != "expect_text" or spec["unique"] is not True):
+            raise ValueError(f"{aid}.unique requires expect_text and literal true")
         text(spec, "target", aid)
         actions = spec.get("actions", [])
         if not isinstance(actions, list):
@@ -327,6 +331,8 @@ def _review_plan(
                         spec.expected is not None and expected.get("text") != spec.expected
                     ):
                         errors.append(f"{label}: expected exact plan text")
+                    if rule.get("unique") and expected.get("unique") is not True:
+                        errors.append(f"{label}: missing unique text proof")
                 if rule["check"] == "expect_value":
                     declared = [
                         a.get("expected")

@@ -110,6 +110,18 @@ def ui_steps(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                 or expected.get("target") != start["target"]
             ):
                 continue
+            if method == "expect_text" and isinstance(expected, dict) and "unique" in expected:
+                actual = check.get("actual")
+                if expected["unique"] is not True or (
+                    outcome == "passed"
+                    and (
+                        not isinstance(actual, dict)
+                        or actual.get("target") != start["target"]
+                        or actual.get("matched") is not True
+                        or actual.get("unique") is not True
+                    )
+                ):
+                    continue
             if method == "expect_value":
                 actual = check.get("actual")
                 if (

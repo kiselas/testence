@@ -96,6 +96,52 @@ def test_two_completed_saves(project, both):
     assert receipt(both, project)["final_exit"] == 0
 
 
+def test_reviewed_unique_rule_requires_the_same_observation(tmp_path):
+    approved = plan()
+    approved["x-testence-ui"]["a.two"]["unique"] = True
+    (tmp_path / "testence.json").write_text(
+        json.dumps({"project_id": "shop", "base_url": "http://127.0.0.1:1"})
+    )
+    path = tmp_path / "approved.json"
+    path.write_text(json.dumps(approved))
+    (tmp_path / "test_save.py").write_text(
+        TEST.replace('assertion_id="a.two"', 'unique=False,assertion_id="a.two"')
+    )
+    result = debug(tmp_path, "test_save.py::test_save[True]")
+    assert result["exit_code"] == 0, result["output_tail"]
+    assert receipt(result, tmp_path)["final_exit"] == 0
+    run = LoadedRun.from_events(load_run(Path(result["run_dir"])))
+    one, two = [e for e in run.events if e["kind"] == "assertion"]
+    assert "unique" not in one["expected"] and "unique" not in one["actual"]
+    assert two["expected"]["unique"] is two["actual"]["unique"] is True
+    pinned = load_plan(path)
+    for arm, field in (
+        ("expected", "unique"),
+        ("actual", "unique"),
+        ("actual", "matched"),
+        ("actual", "target"),
+    ):
+        original = two[arm].pop(field)
+        assert any("a.two" in error for error in ui_plan_errors(run, pinned))
+        two[arm][field] = original
+    for arm in ("expected", "actual"):
+        two[arm].pop("unique")
+    assert any("missing unique text proof" in error for error in ui_plan_errors(run, pinned))
+
+
+@pytest.mark.parametrize(
+    "check,value",
+    [("expect_text", 1), ("expect_text", False), ("expect_text", "true"), ("expect_visible", True)],
+)
+def test_only_literal_true_on_a_text_rule_can_request_uniqueness(tmp_path, check, value):
+    approved = plan()
+    approved["x-testence-ui"]["a.one"].update(check=check, unique=value)
+    path = tmp_path / "approved.json"
+    path.write_text(json.dumps(approved))
+    with pytest.raises(ValueError, match="unique requires"):
+        load_plan(path)
+
+
 def test_repeated_observation_cannot_reuse_first_save(project):
     result = debug(project, "test_save.py::test_save[False]")
     assert result["exit_code"] == 0, result["output_tail"]
