@@ -1,7 +1,7 @@
 param(
  [Parameter(Mandatory)][string]$RunnerPython,
  [Parameter(Mandatory)][ValidatePattern('^nd058-[0-9]+$')][string]$RunId,
- [Parameter(Mandatory)][ValidateSet("knowledge","competency","assessment","practice","advice")][string[]]$Cases,
+ [Parameter(Mandatory)][ValidateSet("knowledge","competency","assessment","practice","advice","reader","access","history","resume")][string[]]$Cases,
  [string]$Control=''
 )
 $ErrorActionPreference='Stop'
@@ -23,15 +23,16 @@ $prefix=@('run','--no-project','--python',$tv)
 $nodes=@()
 Get-Date -Format o
 foreach($case in $Cases){
+ $suite=if($case -eq 'reader'){'academy'}else{'learner'}
  foreach($task in 'validate','prepare'){
   $proof=".local/$id-$case-$task.json"
   if(Test-Path $proof){throw 'receipt exists'}
-  uv @prefix testence plan $task "specs/learner-$case.md" --json > $proof
+  uv @prefix testence plan $task "specs/$suite-$case.md" --json > $proof
   if($LASTEXITCODE){throw $task}
   $receipt=Get-Content $proof -Raw|ConvertFrom-Json
   if(($task -eq 'validate' -and !$receipt.valid) -or ($task -eq 'prepare' -and $receipt.status -ne 'ready')){throw 'plan blocked'}
  }
- $nodes+="test_learner_${case}.py::test_learner_$case"
+ $nodes+="test_${suite}_${case}.py::test_${suite}_$case"
 }
 $opt=@(if($Control){'--control';$Control})
 Get-Date -Format o

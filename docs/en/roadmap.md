@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-207–209](../audits/2026-12-22/learner-live/access.md) · Two orders of
+four cases saved 9.1% and 16.6% of pytest time with 211 matching results.
+Measure wall time including sign-in limits. Exercise transient forbidden
+links, lost observations on group exit and stale results on return to
+another attempt before moving the harness changes into Testence.
+
 [S8-204–206](../audits/2026-12-22/learner-live/returns.md) raises the
 priority of S8-119. Ten waits cost 100 of 129–130 s across two incorrect
 returns in one case. Next test an explicit group with simultaneous results,

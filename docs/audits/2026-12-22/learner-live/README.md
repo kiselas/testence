@@ -1,5 +1,9 @@
 # Live learner checks on the isolated RU stand
 
+[S8-207–209](access.md) covers the next five scenarios through nd058-355,
+a missed access window, a lost final observation, the separate live stale
+grade defect and two four-case batches.
+
 [S8-204–206](returns.md) continues with the coach, the two broken return
 paths and the cost of checking three recordings. The results below describe
 the previous run through nd058-280.
