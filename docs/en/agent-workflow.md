@@ -289,6 +289,39 @@ from it; an agent can be invoked later only when judgment is useful.
 
 This separation is what makes the economics predictable and the result reproducible.
 
+### Network diagnostics for multiple roles
+
+Use one collector per test. Here `operator` and `guest` are Actions objects
+with separate Playwright contexts. Leave each watch before stopping that engine.
+Keep the UI checks and independent reads in the test.
+
+```python
+from testence.signals import NetworkSignals
+
+signals = NetworkSignals({origin + "/api/events": "events"})
+try:
+    with signals.watch("operator", operator.engine), signals.watch("guest", guest.engine):
+        with signals.step(operator, "send"):
+            send_and_check_visible_result(operator)
+        with signals.step(guest, "send"):
+            send_and_check_visible_result(guest)
+finally:
+    summary = signals.report()
+```
+
+Supply static labels only. The optional report contains no URLs, query strings,
+body text or error messages. Match exact absolute routes without query or fragment.
+The engine's API filter still applies. Unknown routes and starts outside a step
+have null labels. Step names describe when Playwright reported a request start.
+Background work can overlap a step. Keep expected HTTP errors visible as well.
+
+Each watch reads the buffer once on exit. Never reset taps during a watch.
+A pending request can still finish later. Positive `limit_hits` include discarded
+bodies since the last reset. Null means the engine cannot supply this count.
+On snapshot failure, `capture_error` is true and `issues` is null. A clean
+summary alone proves neither that a request happened nor that the UI succeeded.
+See the [paired Chromium experiment](../audits/2026-12-23/loyalty/signals.md).
+
 ## 6. Judge from evidence
 
 On failure, the agent receives the smallest redacted pack that can support a decision and

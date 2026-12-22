@@ -3300,6 +3300,13 @@ class PlaywrightCdpEngine(Engine):
     def network_log(self) -> list[NetRecord]:
         return list(self._net)
 
+    def network_limit_hits(self) -> int:
+        """Count record and byte limit hits since reset, including discarded bodies."""
+        return sum(
+            self._capture_omissions.get(key, 0)
+            for key in ("network_record_cap", "network_byte_cap")
+        )
+
     def console_log(self) -> list[dict[str, Any]]:
         return list(self._console)
 

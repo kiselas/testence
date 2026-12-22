@@ -5,6 +5,10 @@ See [PyPI](https://pypi.org/project/testence/) for published versions and
 
 ## Unreleased
 
+- Experimental `testence.signals.NetworkSignals` records HTTP errors, failed
+  and unfinished requests by role and step across sibling Playwright sessions.
+  [Usage and limitations](agent-workflow.md#network-diagnostics-for-multiple-roles).
+
 - Python callers can opt into `ReadinessScope` to run common checks
   and the current plan's HTTP prerequisites on each preparation.
   The default continues to check the full project.

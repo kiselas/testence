@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-220](../audits/2026-12-23/loyalty/signals.md) · Two contexts, one
+route. Ten pairs kept the guest's 422 and 401 separate. Snapshot and
+serialization took a median 0.0644 ms. Next test four roles and measure
+simultaneous row checks for S8-119.
+
 [S8-219](../audits/2026-12-23/loyalty/privacy.md) · Ten dependency swaps
 now fail in the loyalty suite. Next preserve the role and step of network
 errors from sibling sessions before teardown.
