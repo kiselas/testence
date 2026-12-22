@@ -1,5 +1,9 @@
 # Roadmap
 
+[S8-217](../audits/2026-12-23/loyalty/reward.md) · Measure a shared wait
+for row and action state on CORE-299. Preserve hidden button and duplicate
+reward detection while reducing browser calls.
+
 [S8-214–216](../audits/2026-12-23/loyalty/spend.md) · Bind each action
 and result to a role. Challenge identical elements in different sessions.
 Separate reader failure from malformed input. Measured aggregate savings
