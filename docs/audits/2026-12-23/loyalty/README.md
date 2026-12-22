@@ -1,5 +1,8 @@
 # NextDish · loyalty, effective controls and QR capture
 
+[S8-214–216](spend.md) covers guest confirmation across two contexts,
+scanner setup, offline file checks and report export time.
+
 [S8-213 · Scanner, media teardown and setup time](scanner.md) covers CORE-296.
 
 22–23 December 2026. Windows 11, Python 3.13.11, Chromium 151.0.7922.34,

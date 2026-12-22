@@ -1,5 +1,12 @@
 # Roadmap
 
+[S8-214–216](../audits/2026-12-23/loyalty/spend.md) · Bind each action
+and result to a role. Challenge identical elements in different sessions.
+Separate reader failure from malformed input. Measured aggregate savings
+in NextDish were 82.78% for CSV reads and 20.03% for overlapping HTTPS
+startup and form preparation. These are stage timings only. HTTP checks
+outside plan mappings still used 49.44 of 53.08 s for 88 plans.
+
 [S8-213](../audits/2026-12-23/loyalty/scanner.md) · HTTP checks outside
 each plan's mappings took 55.01 of 59.03 s in a second inventory.
 Classify shared dependencies first. Trial concurrent HTTPS and browser
