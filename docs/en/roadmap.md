@@ -1,5 +1,12 @@
 # Roadmap
 
+[S8-210–212](../audits/2026-12-23/loyalty/README.md) · Classify shared
+dependencies first. HTTP checks outside the current plan's mappings used
+44.76 of 48.09 s across 86 plans. Keep the full inventory. Prove control
+activation and a new failure on a red baseline. Guarded QR capture and
+decoding saved 23.83% on static fixtures. Keep the ordinary capture path
+pending animation, mask and node replacement trials.
+
 [S8-207–209](../audits/2026-12-22/learner-live/access.md) · Two orders of
 four cases saved 9.1% and 16.6% of pytest time with 211 matching results.
 Measure wall time including sign-in limits. Exercise transient forbidden
