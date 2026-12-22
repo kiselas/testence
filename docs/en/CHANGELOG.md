@@ -5,6 +5,10 @@ See [PyPI](https://pypi.org/project/testence/) for published versions and
 
 ## Unreleased
 
+- Python callers can opt into `ReadinessScope` to run common checks
+  and the current plan's HTTP prerequisites on each preparation.
+  The default continues to check the full project.
+
 - Ordinary `expect_text` can confirm rendered text in one Playwright
   query. Duplicate matches retain native diagnostics, including hidden
   copies. On Playwright 1.49.0 shorter polling windows reduce missed

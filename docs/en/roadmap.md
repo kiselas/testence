@@ -1,5 +1,14 @@
 # Roadmap
 
+[S8-219](../audits/2026-12-23/loyalty/privacy.md) · Ten dependency swaps
+now fail in the loyalty suite. Next preserve the role and step of network
+errors from sibling sessions before teardown.
+
+[S8-218](../audits/2026-12-23/loyalty/scope.md) · Across five pairs,
+median wall time for 89 plans fell from 60.58 to 7.20 s with one worker.
+Keep full preparation by default. Next challenge a valid probe bound to
+the wrong scenario and continue S8-119.
+
 [S8-217](../audits/2026-12-23/loyalty/reward.md) · Measure a shared wait
 for row and action state on CORE-299. Preserve hidden button and duplicate
 reward detection while reducing browser calls.

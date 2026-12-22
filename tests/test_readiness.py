@@ -470,3 +470,195 @@ def test_fix_recipe_rejects_shell_command_strings(tmp_path):
 
     with pytest.raises(ReadinessError, match="fix.argv must be an array"):
         prepare_plan(plan, tmp_path)
+
+
+def _scope_project(tmp_path):
+    plan = _write_plan(tmp_path / "plan.json")
+    config = {
+        "schema": "testence/readiness/1",
+        "oracle_adapters": ["api"],
+        "checks": [_http("cart"), _http("login"), _http("catalog")],
+        "scenarios": {"checkout": ["cart"], "browse": ["catalog", "login"]},
+    }
+    _write_settings(tmp_path / "testence.json", config)
+    return plan, config
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_reviewed_scope_reads_fresh_and_blocks_common_failure(tmp_path, workers):
+    from http.server import BaseHTTPRequestHandler
+    from threading import Thread
+
+    from testence.loopback import LoopbackHTTPServer
+    from testence.readiness import ReadinessScope
+
+    plan, _ = _scope_project(tmp_path)
+    scope = ReadinessScope(common=("login",), scenario_http=("cart", "catalog"))
+    requests = []
+    down = set()
+
+    class Endpoint(BaseHTTPRequestHandler):
+        def do_GET(self):
+            path = self.path.partition("?")[0]
+            requests.append(path)
+            self.send_response(503 if path in down else 200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    with LoopbackHTTPServer(("127.0.0.1", 0), Endpoint) as server:
+        thread = Thread(target=server.serve_forever, args=(0.02,))
+        thread.start()
+        try:
+            path = tmp_path / "testence.json"
+            settings = json.loads(path.read_text(encoding="utf-8"))
+            settings["base_url"] = f"http://127.0.0.1:{server.server_port}"
+            path.write_text(json.dumps(settings), encoding="utf-8")
+            default = prepare_plan(plan, tmp_path)
+            assert requests == ["/cart", "/login", "/catalog"]
+            assert default["scenarios"][0]["checks"] == ["cart"]
+            for failed in (None, "login", "cart", None):
+                requests.clear()
+                down.clear()
+                if failed:
+                    down.add("/" + failed)
+                report = prepare_plan(plan, tmp_path, scope=scope, http_workers=workers)
+                validate_document(report, "readiness-report.schema.json")
+                assert sorted(requests) == ["/cart", "/login"]
+                assert [r["id"] for r in report["checks"]] == ["cart", "login"]
+                assert "private" not in json.dumps(report)
+                assert report["status"] == ("blocked" if failed else "ready")
+                scene = report["scenarios"][0]
+                assert scene["checks"] == ["cart", "login"]
+                assert [b["check_id"] for b in scene["blockers"]] == ([failed] if failed else [])
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@pytest.mark.parametrize("kind", ["file", "env"])
+def test_scoped_common_gate_is_fresh_even_without_direct_references(tmp_path, monkeypatch, kind):
+    from testence.readiness import ReadinessScope
+
+    plan, config = _scope_project(tmp_path)
+    config["checks"][1] = (
+        {"id": "login", "type": "file", "path": "stand.ready"}
+        if kind == "file"
+        else {"id": "login", "type": "env", "variables": ["TESTENCE_SCOPE_FIXTURE"]}
+    )
+    config["scenarios"]["browse"] = ["catalog"]
+    _write_settings(tmp_path / "testence.json", config)
+    calls = []
+
+    def observe(check, *_args):
+        calls.append(check["id"])
+        return True, "ok"
+
+    monkeypatch.setattr("testence.readiness._http_get", observe)
+    scope = ReadinessScope(common=("login",), scenario_http=("cart", "catalog"))
+    gate = tmp_path / "stand.ready"
+    gate.write_text("ready", encoding="utf-8")
+    monkeypatch.setenv("TESTENCE_SCOPE_FIXTURE", "available")
+    assert prepare_plan(plan, tmp_path, scope=scope)["status"] == "ready"
+    if kind == "file":
+        gate.unlink()
+    else:
+        monkeypatch.delenv("TESTENCE_SCOPE_FIXTURE")
+    report = prepare_plan(plan, tmp_path, scope=scope)
+    assert report["status"] == "blocked"
+    assert report["scenarios"][0]["blockers"][0]["check_id"] == "login"
+    assert calls == ["cart", "cart"]
+
+
+def test_scope_keeps_union_and_blocks_per_scenario(tmp_path, monkeypatch):
+    from testence.readiness import ReadinessScope
+
+    plan, _ = _scope_project(tmp_path)
+    data = json.loads(plan.read_text(encoding="utf-8"))
+    data["scenarios"].append({**data["scenarios"][0], "id": "browse"})
+    plan.write_text(json.dumps(data), encoding="utf-8")
+    visited = []
+
+    def probe(check, **kwargs):
+        visited.append(check["id"])
+        return check["id"] != broken, "probe"
+
+    monkeypatch.setattr("testence.readiness._run_check", probe)
+    scope = ReadinessScope(common=("login",), scenario_http=("cart", "catalog"))
+    for broken, count in (("login", 2), ("cart", 1), ("catalog", 1)):
+        visited.clear()
+        report = prepare_plan(plan, tmp_path, scope=scope)
+        assert visited == ["cart", "login", "catalog"]
+        assert report["summary"]["blocked"] == count
+        assert report["scenarios"][1]["checks"] == ["catalog", "login"]
+        for scene in report["scenarios"]:
+            assert (scene["status"] == "blocked") == (broken in scene["checks"])
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "unclassified",
+        "unknown",
+        "overlap",
+        "duplicate",
+        "unmapped",
+        "empty",
+        "missing",
+        "unknown_reference",
+        "file",
+        "env",
+        "fix",
+        "invalid_status",
+        "bad_pointer",
+        "non_strict",
+        "apply_fixes",
+        "bad_scope",
+        "no_common",
+    ],
+)
+def test_scope_rejects_drift_before_io(tmp_path, monkeypatch, case):
+    from testence.readiness import ReadinessScope
+
+    plan, config = _scope_project(tmp_path)
+    common = ("login",)
+    local = ("cart", "catalog")
+    if case == "unclassified":
+        local = ("cart",)
+    elif case == "unknown":
+        common += ("extra",)
+    elif case == "overlap":
+        common += ("cart",)
+    elif case == "duplicate":
+        local += ("cart",)
+    elif case == "unmapped":
+        del config["scenarios"]["browse"]
+    elif case == "empty":
+        config["scenarios"]["checkout"] = []
+    elif case == "missing":
+        del config["scenarios"]["checkout"]
+    elif case == "unknown_reference":
+        config["scenarios"]["browse"].append("oops")
+    elif case == "file":
+        config["checks"][2] = {"id": "catalog", "type": "file", "path": "seed"}
+    elif case == "env":
+        config["checks"][2] = {"id": "catalog", "type": "env", "variables": ["SEED"]}
+    elif case == "fix":
+        config["checks"][2]["fix"] = {"argv": ["tool"]}
+    elif case == "invalid_status":
+        config["checks"][2]["status"] = 0
+    elif case == "bad_pointer":
+        config["checks"][2]["json_pointer"] = "broken"
+    elif case == "non_strict":
+        config["require_scenario_checks"] = False
+    elif case == "no_common":
+        common = ()
+        local += ("login",)
+    _write_settings(tmp_path / "testence.json", config)
+    monkeypatch.setattr(
+        "testence.readiness._run_check", lambda *_a, **_kw: pytest.fail("unexpected I/O")
+    )
+    with pytest.raises(ReadinessError):
+        scope = False if case == "bad_scope" else ReadinessScope(common=common, scenario_http=local)
+        prepare_plan(plan, tmp_path, scope=scope, apply_fixes=case == "apply_fixes")

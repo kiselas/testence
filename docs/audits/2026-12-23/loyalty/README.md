@@ -1,5 +1,9 @@
 # NextDish · loyalty, effective controls and QR capture
 
+[S8-219](privacy.md) covers four sessions, lost mobile events and swapped dependencies.
+
+[S8-218](scope.md) measures scoped preparation across five pairs of 89 plans.
+
 [S8-217](reward.md) covers reward redemption, button readiness and a local DOM probe.
 
 [S8-214–216](spend.md) covers guest confirmation across two contexts,

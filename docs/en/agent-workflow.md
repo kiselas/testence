@@ -205,6 +205,32 @@ and `--apply-fixes`. Worker count only affects preparation. Every plan still
 reads each prerequisite afresh. With overlap, compare wall time using
 `timings.checks_ms` instead of summing individual durations.
 
+For a suite of plans with a reviewed dependency inventory, a Python
+caller can opt into per-plan HTTP selection. The CLI and calls without
+`scope` still probe the full project.
+
+```python
+from testence.readiness import ReadinessScope, prepare_plan
+
+scope = ReadinessScope(common=("login",), scenario_http=("cart", "catalog"))
+report = prepare_plan("specs/checkout.md", ".", scope=scope)
+```
+
+This example assumes exactly three checks. Map checkout to cart and
+browse to catalog in the project configuration. A checkout-only plan
+then reads cart and login afresh. A failed login blocks every scenario.
+Each report lists the actual checks and the effective dependencies per
+scenario. Archive the reviewed inventory with the batch and compare
+receipts against both the current plans and that inventory.
+
+Classify every check once. Include all environment and file checks
+and shared services in the nonempty common group. Only put independent
+read-only HTTP probes in the scenario group. Every such probe must be
+mapped. Empty or missing mappings, relaxed mapping rules and fix recipes
+are incompatible with this mode. Check coverage across the suite and keep
+full preparation for diagnostics of unrelated routes. A plan cannot
+detect an outage on a route it has no reason to visit.
+
 A readiness check may define `fix: {"argv": [...], "cwd": ".", "timeout_ms": 120000}`.
 After the blocked report has been reviewed and the project-owned recipe is authorized,
 rerun with `--apply-fixes`. Testence executes the argument array directly without a shell,

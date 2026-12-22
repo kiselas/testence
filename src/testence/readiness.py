@@ -42,6 +42,59 @@ class ReadinessConfig:
     require_scenario_checks: bool
 
 
+@dataclass(frozen=True, kw_only=True)
+class ReadinessScope:
+    """Explicit, exhaustive inventory for read-only preparation across related plans.
+
+    Common checks guard every scenario. Only reviewed HTTP probes mapped
+    exclusively to other scenarios can be omitted from this plan's report.
+    """
+
+    common: tuple[str, ...]
+    scenario_http: tuple[str, ...]
+
+    def resolve(
+        self, config: ReadinessConfig, plan: PlanSpec, settings: Settings
+    ) -> ReadinessConfig:
+        if not config.require_scenario_checks:
+            raise ReadinessError("scoped preparation requires strict scenario mappings")
+        if not self.common:
+            raise ReadinessError("scope.common must name at least one shared prerequisite")
+        for group in (self.common, self.scenario_http):
+            if not isinstance(group, tuple) or not all(isinstance(x, str) and x for x in group):
+                raise ReadinessError("scope requires tuples of check IDs")
+        declared = self.common + self.scenario_http
+        if len(set(declared)) != len(declared) or set(declared) != {c["id"] for c in config.checks}:
+            raise ReadinessError("scope must classify each configured check exactly once")
+        if any(not refs for refs in config.scenarios.values()):
+            raise ReadinessError("scoped preparation requires non-empty scenario mappings")
+        local = set(self.scenario_http)
+        mapped = {key for refs in config.scenarios.values() for key in refs}
+        if not local <= mapped:
+            raise ReadinessError("scope.scenario_http contains unmapped checks")
+        for check in config.checks:
+            if "fix" in check:
+                raise ReadinessError("scoped preparation does not permit fix recipes")
+            if check["type"] == "http":
+                _http_parameters(check, settings)
+                pointer = check.get("json_pointer")
+                if pointer and not pointer.startswith("/"):
+                    raise ReadinessError("http check json_pointer must be empty or start with '/'")
+            elif check["id"] in local:
+                raise ReadinessError("file and environment checks must be common")
+
+        scenarios = {}
+        selected = set(self.common)
+        for scenario in plan.scenarios:
+            references = config.scenarios.get(scenario.id)
+            if not references:
+                raise ReadinessError(f"missing readiness mapping for {scenario.id}")
+            scenarios[scenario.id] = tuple(dict.fromkeys(references + self.common))
+            selected.update(references)
+        checks = tuple(check for check in config.checks if check["id"] in selected)
+        return ReadinessConfig(checks, scenarios, config.oracle_adapters, True)
+
+
 def _strings(value: Any, label: str) -> tuple[str, ...]:
     if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
         raise ReadinessError(f"{label} must be an array of non-empty strings")
@@ -373,13 +426,16 @@ def prepare_plan(
     backend: str = "playwright-cdp",
     apply_fixes: bool = False,
     http_workers: int = 1,
+    scope: ReadinessScope | None = None,
 ) -> dict[str, Any]:
-    """Prepare a plan. Opt into two workers only for independent read-only HTTP probes."""
+    """Run all checks by default. Scope and overlap require reviewed, read-only probes."""
 
     if type(http_workers) is not int or http_workers not in (1, 2):
         raise ReadinessError("http_workers must be 1 or 2")
     if apply_fixes and http_workers != 1:
         raise ReadinessError("apply_fixes requires serial checks (http_workers=1)")
+    if scope is not None and (not isinstance(scope, ReadinessScope) or apply_fixes):
+        raise ReadinessError("scope requires a ReadinessScope and apply_fixes=False")
 
     started = time.perf_counter()
     phase_started = started
@@ -390,6 +446,8 @@ def prepare_plan(
     phase_started = time.perf_counter()
     settings = Settings.load(root, profile=profile)
     config = _load_config(settings, plan)
+    if scope is not None:
+        config = scope.resolve(config, plan, settings)
     timings["configuration_ms"] = round((time.perf_counter() - phase_started) * 1000, 1)
     if settings.project_id != plan.project_id:
         raise ReadinessError(
