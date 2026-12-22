@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-200–203](../audits/2026-12-22/learner-live/README.md) measured 4.1–5.1%
+less pytest time for a three-case live RU batch in two orders. All 206
+results matched including 24 failures. Next include successful tests,
+role-specific login costs and preparation time. Keep all 520 receipt
+mutations detectable and reject incomplete controls.
+
 [S8-195–199](../audits/2026-12-21/learner-cycle/knowledge.md) found that two
 separate waits can miss titles that never appear together. A scoped
 Playwright wait caught that defect and cut the reversed pair from
