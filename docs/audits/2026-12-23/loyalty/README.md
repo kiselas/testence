@@ -1,5 +1,7 @@
 # NextDish · loyalty, effective controls and QR capture
 
+[S8-213 · Scanner, media teardown and setup time](scanner.md) covers CORE-296.
+
 22–23 December 2026. Windows 11, Python 3.13.11, Chromium 151.0.7922.34,
 Playwright 1.62.0, local RU, one worker. Testence 9ae38dc1. NextDish
 application 04f436f9, frontend tree da400a5d. Tests at 15fb0de9 on

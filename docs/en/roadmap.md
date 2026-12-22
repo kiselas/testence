@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-213](../audits/2026-12-23/loyalty/scanner.md) · HTTP checks outside
+each plan's mappings took 55.01 of 59.03 s in a second inventory.
+Classify shared dependencies first. Trial concurrent HTTPS and browser
+startup for CORE-296 with fresh reads and an explicit stream leak control.
+
 [S8-210–212](../audits/2026-12-23/loyalty/README.md) · Classify shared
 dependencies first. HTTP checks outside the current plan's mappings used
 44.76 of 48.09 s across 86 plans. Keep the full inventory. Prove control
