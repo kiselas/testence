@@ -1,5 +1,9 @@
 # Live learner checks on the isolated RU stand
 
+[S8-204–206](returns.md) continues with the coach, the two broken return
+paths and the cost of checking three recordings. The results below describe
+the previous run through nd058-280.
+
 22 December 2026. Windows, Python 3.13.11, Chromium headless, Playwright
 1.62.0, Testence 0.1.0 at c24f2d3. NextDish application 04f436f9, frontend
 tree da400a5d, tests under tests_e2e/testence at 873fd346 on

@@ -1,5 +1,13 @@
 # Roadmap
 
+[S8-204–206](../audits/2026-12-22/learner-live/returns.md) raises the
+priority of S8-119. Ten waits cost 100 of 129–130 s across two incorrect
+returns in one case. Next test an explicit group with simultaneous results,
+bound row counts and a separate outcome per check. The synthetic Playwright
+probe reduced median time by 72.66–79.35%. The NextDish three-run diagnostic
+reduced review time by 67.23–69.36%. Preserve action windows, failed
+prerequisites and UI substitution checks during any transfer to Testence.
+
 [S8-200–203](../audits/2026-12-22/learner-live/README.md) measured 4.1–5.1%
 less pytest time for a three-case live RU batch in two orders. All 206
 results matched including 24 failures. Next include successful tests,

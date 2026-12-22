@@ -1,7 +1,7 @@
 param(
  [Parameter(Mandatory)][string]$RunnerPython,
  [Parameter(Mandatory)][ValidatePattern('^nd058-[0-9]+$')][string]$RunId,
- [Parameter(Mandatory)][ValidateSet("knowledge","competency","assessment","practice")][string[]]$Cases,
+ [Parameter(Mandatory)][ValidateSet("knowledge","competency","assessment","practice","advice")][string[]]$Cases,
  [string]$Control=''
 )
 $ErrorActionPreference='Stop'
