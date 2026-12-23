@@ -232,6 +232,14 @@ class PlanSpec:
                 or "together" in entry
                 or "unique" in entry
                 or entry.get("check") == "expect_value"
+                or "context_from" in entry
+                or (
+                    isinstance(entry.get("actions"), list)
+                    and any(
+                        isinstance(action, dict) and "context_from" in action
+                        for action in entry["actions"]
+                    )
+                )
             )
             for entry in ui.values()
         ):

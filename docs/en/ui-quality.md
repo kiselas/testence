@@ -17,6 +17,43 @@ be labeled retroactively. A note alone cannot prove a gesture, a network
 response, an authenticated identity or a visible change. Keep those
 checks separate and never copy form values into notes.
 
+### Bind actions to earlier observations
+
+For a multi-device flow, call `ex.record_browser_context()` before
+the first observation. In the reviewed `x-testence-ui` rule, name an
+earlier required UI assertion with its own rule using `context_from`.
+The result and each action inherit that engine. Override an individual
+action when another participant must perform it. For example, after a
+cancelled offer, the operator sends a new offer and the guest rejects it.
+
+```json
+{
+  "check": "expect_text",
+  "target": "testid='guest-status'",
+  "context_from": "guest.card",
+  "actions_after": "operator.cancelled",
+  "actions": [
+    {"method": "click", "target": "testid='send'", "context_from": "operator.ready"},
+    {"method": "click", "target": "testid='reject'"}
+  ]
+}
+```
+
+The example is one result rule. Define the three referenced assertions
+and review the exact final text in the same scenario. Use one reference
+per participant within a rule. Different references in `context_from`
+require different engines. Each source must pass in the same attempt
+before its assigned action. `actions_after` limits the whole sequence
+to the current operation, even when a previous operation used the same
+button. It does not identify a participant. Pin the window of the
+cancellation separately if needed.
+
+A rule with only a result can also use `context_from`. Grouped checks
+and strict transitions retain their single-engine action constraint.
+Use `ci evaluate --quality-mode assurance --ui-plan ...` to enforce the reviewed
+rules. An execution result alone does not establish that the check ran
+on the intended device.
+
 ## Checking properties of a single card
 
 For `expect_together`, use one unique outer row. A CSS row can be a

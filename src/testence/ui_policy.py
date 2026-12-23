@@ -15,6 +15,19 @@ from .export import LoadedRun, Test
 from .persistence import persistence_errors, persistence_rules
 from .together import validate_groups
 
+_DOM_CHECKS = UI_CHECKS - {"expect_screenshot"}
+_RULE_FIELDS = {
+    "check",
+    "target",
+    "actions",
+    "actions_after",
+    "transition_from",
+    "context_from",
+    "unique",
+    "together",
+}
+_ACTION_FIELDS = {"method", "target", "context_from"}
+
 
 def missing_ui_claims(plan: PlanSpec) -> set[str]:
     covered = {a.claim_id for a in plan.assertions if a.required and a.oracle == "ui"}
@@ -51,32 +64,71 @@ def _validate_transition(
                 raise ValueError(f"{label} conflicts with the expected state of {key}")
 
 
+def _validate_contexts(
+    plan: PlanSpec,
+    rules: Mapping[str, Any],
+    required: dict[str, str],
+    predecessors: dict[str, str],
+) -> None:
+    """Include every referenced actor and collapse simultaneous checks into one node."""
+    from graphlib import CycleError, TopologicalSorter
+
+    def node(aid: str) -> tuple[str, str]:
+        group = rules.get(aid, {}).get("together")
+        return ("group", group) if group else ("check", aid)
+
+    graph: TopologicalSorter[tuple[str, str]] = TopologicalSorter()
+    for aid, previous in predecessors.items():
+        graph.add(node(aid), node(previous))
+    for aid, rule in rules.items():
+        if "context_from" not in rule:
+            continue
+        owner = rule["context_from"]
+        refs: set[str] = set()
+        for item in (rule, *rule.get("actions", ())):
+            if "context_from" not in item:
+                continue
+            ref = text(item, "context_from", aid)
+            if ref == item["context_from"] and ref in refs:
+                continue
+            if (
+                ref != item["context_from"]
+                or ref not in rules
+                or any(
+                    required[aid] in case.claims and required[ref] not in case.claims
+                    for case in plan.scenarios
+                )
+            ):
+                raise ValueError(f"{aid}.context_from requires a UI rule in the same scenario")
+            if ref != owner and ("together" in rule or "transition_from" in rule):
+                raise ValueError(
+                    f"{aid}.context_from must match for grouped checks and transitions"
+                )
+            refs.add(ref)
+        graph.add(node(aid), *(node(ref) for ref in refs))
+    try:
+        graph.prepare()
+    except CycleError as exc:
+        raise ValueError("cycle in context_from or UI action boundaries") from exc
+
+
 def ui_rules(plan: PlanSpec) -> dict[str, Any]:
     """Optional exact action and result constraints, keyed by required UI assertion."""
     rules = mapping((plan.extensions or {}).get("x-testence-ui", {}), "x-testence-ui")
     required = {a.id: a.claim_id for a in plan.assertions if a.required and a.oracle == "ui"}
     known_fields(rules, set(required), "x-testence-ui")
     predecessors: dict[str, str] = {}
+    scoped = False
     for aid, raw in rules.items():
         spec = mapping(raw, aid)
-        known_fields(
-            spec,
-            {
-                "check",
-                "target",
-                "actions",
-                "actions_after",
-                "transition_from",
-                "unique",
-                "together",
-            },
-            aid,
-        )
-        if text(spec, "check", aid) not in UI_CHECKS - {"expect_screenshot"}:
+        known_fields(spec, _RULE_FIELDS, aid)
+        if text(spec, "check", aid) not in _DOM_CHECKS:
             raise ValueError(f"{aid}: expected a DOM check")
         if "unique" in spec and (spec["check"] != "expect_text" or spec["unique"] is not True):
             raise ValueError(f"{aid}.unique requires expect_text and literal true")
         text(spec, "target", aid)
+        if "context_from" in spec:
+            scoped = True
         actions = spec.get("actions", [])
         if not isinstance(actions, list):
             raise ValueError(f"{aid}.actions must be an array")
@@ -97,12 +149,16 @@ def ui_rules(plan: PlanSpec) -> dict[str, Any]:
             predecessors[aid] = previous
         for action in actions:
             item = mapping(action, aid)
-            known_fields(item, {"method", "target"}, aid)
+            known_fields(item, _ACTION_FIELDS, aid)
+            if "context_from" in item and "context_from" not in spec:
+                raise ValueError(f"{aid}: action context_from requires result context_from")
             if text(item, "method", aid) not in ("click", "fill"):
                 raise ValueError(f"{aid}: only click and fill can be required")
             text(item, "target", aid)
     expected = {a.id: a.expected for a in plan.assertions}
     validate_groups(rules, required, expected)
+    if scoped:
+        _validate_contexts(plan, rules, required, predecessors)
     for aid, rule in rules.items():
         if rule["check"] == "expect_value" and not expected[aid]:
             raise ValueError(f"{aid}: expect_value requires exact plan value")
@@ -168,6 +224,46 @@ def _action_index(
     return spans, actions
 
 
+def _resolve_contexts(
+    rule: dict[str, Any],
+    step: dict[str, Any],
+    steps: dict[str, dict[str, Any]],
+    seen: dict[str, dict[str, Any]],
+    spans: dict[int, _Span],
+    stop: int,
+) -> dict[str, tuple[str, int]] | str:
+    """Map each source check to its engine and first eligible event, or explain rejection."""
+    owner = rule["context_from"]
+    contexts: dict[str, tuple[str, int]] = {}
+    # A rule names one earlier successful check per participant. The
+    # source must precede that participant's gesture, not just the result.
+    used: set[str] = set()
+    for item in (rule, *rule.get("actions", ())):
+        ref = item.get("context_from", owner)
+        if ref in contexts:
+            continue
+        source = steps.get(ref)
+        span = spans.get(id(source))
+        if (
+            not source
+            or not span
+            or span[1] >= stop
+            or seen.get(ref, {}).get("outcome") != "passed"
+            or any(source.get(k) != step.get(k) for k in ("worker", "test", "attempt_id"))
+        ):
+            return f"context_from requires an earlier successful UI check {ref}"
+        engine = source["operation"].get("browser_context")
+        if not isinstance(engine, str) or not engine.strip():
+            return f"missing browser context for {ref}"
+        if engine in used:
+            return f"context_from requires distinct browser contexts for {ref}"
+        used.add(engine)
+        contexts[ref] = (engine, span[1] + 1)
+    if step["operation"].get("browser_context") != contexts[owner][0]:
+        return f"UI result differs from the browser context of {owner}"
+    return contexts
+
+
 def _action_error(
     rule: dict[str, Any],
     step: dict[str, Any],
@@ -183,7 +279,15 @@ def _action_error(
     cursor = 0
     transition = rule.get("transition_from")
     previous = transition or rule.get("actions_after")
+    owner = rule.get("context_from")
     context = step["operation"].get("browser_context") if rule.get("together") else None
+    if owner:
+        resolved = _resolve_contexts(rule, step, steps, seen, spans, stop[0])
+        if isinstance(resolved, str):
+            return resolved
+        contexts = resolved
+        if transition:
+            context = contexts[owner][0]
     required_edges: list[int] = []
     first = 0
     if previous:
@@ -201,7 +305,11 @@ def _action_error(
             return f"{prefix}missing earlier successful UI check {previous}"
         cursor = boundary[1] + 1
         first = cursor
-    for action in rule["actions"]:
+    for action in rule.get("actions", ()):
+        if owner:
+            ref = action.get("context_from", owner)
+            context, earliest = contexts[ref]
+            cursor = max(cursor, earliest)
         entries = actions.get(
             (
                 step.get("worker"),
@@ -222,7 +330,8 @@ def _action_error(
         if pos == len(entries) or entries[pos][1] >= stop[0]:
             window = f"after {previous} and before check" if previous else "before check"
             prefix = "transition: " if transition else ""
-            return f"{prefix}missing ordered UI action {action['method']} {window}"
+            actor = f" in the browser context of {ref}" if owner else ""
+            return f"{prefix}missing ordered UI action {action['method']} {window}{actor}"
         if transition:
             required_edges.extend(entries[pos])
         cursor = entries[pos][1] + 1
@@ -286,7 +395,7 @@ def _review_plan(
         return ["UI plan belongs to a different project"]
     for cid in sorted(missing_ui_claims(plan)):
         errors.append(f"{cid}: approved UI claim has no required UI assertion")
-    needs_actions = any(rule.get("actions") for rule in rules.values())
+    needs_actions = any(rule.get("actions") or "context_from" in rule for rule in rules.values())
     for case in plan.scenarios:
         specs = [a for a in plan.assertions if a.required and a.claim_id in case.claims]
         if not any(a.oracle == "ui" for a in specs):
@@ -383,7 +492,7 @@ def _review_plan(
                         or observation.get("actual") != observation["expected"]
                     ):
                         errors.append(f"{label}: missing matching enabled state")
-                if index and rule.get("actions"):
+                if index and (rule.get("actions") or "context_from" in rule):
                     error = _action_error(rule, step, steps, seen, *index, events)
                     if error:
                         errors.append(f"{label}: {error}")

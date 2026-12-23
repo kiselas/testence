@@ -14,12 +14,14 @@ class ContractError(ValueError):
 
 
 def mapping(value: Any, path: str) -> Mapping[str, Any]:
-    if not isinstance(value, Mapping):
+    if not isinstance(value, dict) and not isinstance(value, Mapping):
         raise ContractError(f"{path} must be an object")
     return value
 
 
 def known_fields(doc: Mapping[str, Any], allowed: set[str], path: str) -> None:
+    if isinstance(doc, dict) and allowed.issuperset(doc):
+        return
     unknown = sorted(set(doc) - allowed)
     if unknown:
         raise ContractError(f"{path} has unknown field(s): {', '.join(unknown)}")
