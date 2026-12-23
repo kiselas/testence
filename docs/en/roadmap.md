@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-260](../audits/2026-12-23/academy/README.md) · Checking two menu
+headings together cut one failing NextDish case from 21.76 s to 11.24 s.
+In the Academy, order analysis caught all 36 substitutions. The standard
+report added diagnostics for 27. Expose a missing action alongside a failed
+result, preserving both the existing failure and the original verdict.
+
 [S8-259](../audits/2026-12-23/select/collision.md) · Rejected a wrong
 value returned by Playwright when an earlier option had the same label.
 One change event had already fired. There is no retry or extra read.
