@@ -1,10 +1,16 @@
 # Roadmap
 
+[S8-226](../audits/2026-12-23/together/queue.md) · With a single lost
+WebSocket message, real and accelerated browser time yielded the same
+35 outcomes, including the redirect defect. One queue test took 7.34 s
+instead of 78.02 s. Next record clock operations and dropped messages
+by context, and measure batches including login limits.
+
 [S8-224](../audits/2026-12-23/together/nextdish.md) · Real CORE-340
 separates a wrong status from a settings redirect.
 [S8-225](../audits/2026-12-23/together/remount.md) reduced median step
 latency on short synthetic remounts by 17.2%. Next bind absence to a
-ready screen, check event recovery and measure polling cost on slow pages.
+ready screen and measure polling cost on slow pages.
 
 [S8-223](../audits/2026-12-23/together/README.md) · Experimental row checks
 retain separate results. With tracing, median latency on a ready row fell
