@@ -1,5 +1,13 @@
 # Roadmap
 
+[S8-227](../audits/2026-12-23/together/clock.md) records clock dispatch
+and gate ownership across devices. [S8-228–229](../audits/2026-12-23/together/builder.md)
+covers the public field-value schema and early validation of grouped
+CSS. All nine timing and gate mutations were detected. In S8-230 the
+NextDish harness accounted for six sign-ins across contexts and rejected
+six incomplete logs. Next measure total time including rate limit waits
+and test row order changes between reads.
+
 [S8-226](../audits/2026-12-23/together/queue.md) · With a single lost
 WebSocket message, real and accelerated browser time yielded the same
 35 outcomes, including the redirect defect. One queue test took 7.34 s
