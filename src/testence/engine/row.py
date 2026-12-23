@@ -70,9 +70,15 @@ def decode(flags: str | None, positions: list[int]) -> list[str | None]:
     ]
 
 
+def _poll_gap(misses: int) -> int:
+    # Short remounts benefit from a few close samples. Bound the number
+    # so a permanently wrong row does not keep polling at high frequency.
+    return 12 if misses <= 6 else 40
+
+
 def sample(page: Page, scan: Locator, positions: list[int], deadline: float) -> list[str | None]:
     last = None
-    gap = 12
+    misses = 0
     while (left := deadline - time.monotonic()) > 0:
         try:
             flags = scan.get_attribute("data-scan", timeout=math.ceil(left * 1000))
@@ -87,8 +93,10 @@ def sample(page: Page, scan: Locator, positions: list[int], deadline: float) -> 
         remaining = (deadline - time.monotonic()) * 1000
         if remaining > 0:
             # Leave a final opportunity to observe a replacement near the deadline.
-            page.wait_for_timeout(min(gap, remaining / 2 if remaining > 8 else remaining))
-            gap = min(40, gap * 2)
+            misses += 1
+            page.wait_for_timeout(
+                min(_poll_gap(misses), remaining / 2 if remaining > 8 else remaining)
+            )
     if last is None:
         raise TimeoutError("no complete row sample within the shared deadline")
     return last

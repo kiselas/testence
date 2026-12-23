@@ -1,6 +1,7 @@
 """An accepted group has distinct proofs sampled under one owner and deadline."""
 
 import json
+import time
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -207,6 +208,16 @@ def test_plan_errors(damage):
         rules["caption"]["together"] = ""
     with pytest.raises(ContractError):
         PlanSpec.from_dict(doc)
+
+
+@pytest.mark.parametrize("misses", [0, 1, 6, 7, 9])
+def test_ready_row_never_pauses_and_replacements_have_bounded_fast_polls(misses):
+    pauses = []
+    flags = iter(["row,v0"] * misses + ["row,v0,v1"])
+    page = SimpleNamespace(wait_for_timeout=pauses.append)
+    scan = SimpleNamespace(get_attribute=lambda attr, timeout: next(flags))
+    assert sample(page, scan, [1, 2], time.monotonic() + 2) == [None, None]
+    assert pauses == ([12] * 6 + [40] * 3)[:misses]
 
 
 def test_last_timely_sample_only(monkeypatch):

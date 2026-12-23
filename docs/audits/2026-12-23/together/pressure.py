@@ -7,7 +7,7 @@ from time import perf_counter_ns
 from unittest.mock import patch
 
 from measure import FIELDS, HTML, bind, contract, stats
-from remount import Pause
+from remount import Pause, sample_for_mode
 
 from testence.assurance import ui_steps
 from testence.dsl.steps import StepFailed
@@ -84,7 +84,7 @@ def main():
 
                         def sample(current, scan, positions, deadline, pause=pause):
                             assert current is pause.page
-                            return original(pause, scan, positions, deadline)
+                            return sample_for_mode(original, pause, scan, positions, deadline)
 
                         with patch.object(row, "sample", sample):
                             page.evaluate("html=>document.body.innerHTML=html", HTML)

@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-224](../audits/2026-12-23/together/nextdish.md) · Real CORE-340
+separates a wrong status from a settings redirect.
+[S8-225](../audits/2026-12-23/together/remount.md) reduced median step
+latency on short synthetic remounts by 17.2%. Next bind absence to a
+ready screen, check event recovery and measure polling cost on slow pages.
+
 [S8-223](../audits/2026-12-23/together/README.md) · Experimental row checks
 retain separate results. With tracing, median latency on a ready row fell
 from 33.42 to 11.29 ms. Next verify a NextDish status change end to end,

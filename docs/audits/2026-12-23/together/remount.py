@@ -30,6 +30,17 @@ REPLACE = """delay => {
 MODES = ("baseline", "cap12", "wake")
 
 
+def legacy_gap(misses):
+    return min(40, 12 * 2 ** (misses - 1))
+
+
+def sample_for_mode(original, pause, scan, positions, deadline):
+    if pause.mode == "burst":
+        return original(pause, scan, positions, deadline)
+    with patch.object(row, "_poll_gap", legacy_gap):
+        return original(pause, scan, positions, deadline)
+
+
 class Pause:
     def __init__(self, page, mode):
         self.page = page
@@ -41,7 +52,7 @@ class Pause:
         if self.mode == "wake":
             self.page.evaluate(WAKE, ms)
         else:
-            capped = self.mode == "cap12" or (self.mode == "burst" and self.calls <= 6)
+            capped = self.mode == "cap12"
             self.page.wait_for_timeout(min(12, ms) if capped else ms)
 
 
@@ -84,7 +95,7 @@ def main():
 
                         def sample(current, scan, positions, deadline, pause=pause):
                             assert current is pause.page
-                            return original(pause, scan, positions, deadline)
+                            return sample_for_mode(original, pause, scan, positions, deadline)
 
                         with patch.object(row, "sample", sample):
                             if delay:

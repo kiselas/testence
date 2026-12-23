@@ -41,7 +41,7 @@
 обнаружение кратковременного дубликата требуют отдельного контроля.
 Эти цифры нельзя переносить на полный прогон.
 
-Команды из каталога Testence с переменными из S8-223 до изменения движка.
+Команды из каталога Testence с переменными из S8-223 до изменения движка на коммите `ad32810`.
 
 ```powershell
 $file='docs/audits/2026-12-23/together/remount.py'
@@ -65,4 +65,43 @@ uv run --no-sync python $file --burst --seed 226 *> "$z/burst224b.log"
 
 ```powershell
 uv run --no-sync python docs/audits/2026-12-23/together/pressure.py *> "$z/pressure225.log"
+```
+
+## Переход на ограниченный частый опрос
+
+В движке после первых шести пауз до 12 мс используем до 40 мс.
+Последний интервал по-прежнему ограничен остатком срока. На уже готовой
+строке чтение одно. Исходная стратегия воспроизводится в этом опыте
+через `legacy_gap`, проверяемая стратегия использует рабочий код движка.
+
+С новым seed 227 в 100 сравнениях p95 разницы 65,74 → 35,13 мс.
+Медиана вызова 146,14 → 121,06 мс (−17,2%), p95 времени всего вызова
+210,42 → 175,99 мс. На коротких заменах в среднем 2,98 → 3,63 паузы,
+на десяти длинных 8,8 → 10,8. Подтверждены все 390 троек с прогревом.
+При повторе pressure.py на рабочем коде подтверждены все 58 ожидаемых
+провалов. Для постоянной ошибки медиана числа пауз 18 → 20, времени
+1017,73 → 1015,21 мс. Для повторной оценки на четырёх воркерах ещё
+нужны измерение потребления CPU и проверка длинных задержек.
+
+```powershell
+uv run --no-sync pytest -q tests/test_ui_together.py tests/test_reference_and_timing.py -p no:cacheprovider --basetemp="$z/pytest-together225" --tb=short *> "$z/together225.log"
+uv run --no-sync python docs/audits/2026-12-23/together/remount.py --burst --seed 227 *> "$z/burst225.log"
+uv run --no-sync python docs/audits/2026-12-23/together/pressure.py *> "$z/pressure225b.log"
+```
+
+Целевые проверки перед полным прогоном — 65 passed за 6,79 с.
+Полный повтор 03:53:25–04:11:03 UTC+3 со всеми исправлениями справочников
+и рабочим кодом опроса — 2597 passed, 4 skipped, 1 warning за 1049,70 с.
+В отдельном процессе примеры — 5 passed, 1 skipped за 6,83 с.
+Ruff проверил 425 файлов, mypy — 139. Документация — 14 passed за 0,26 с.
+Следующий тест переноса в приложение — CORE-341, пропуск одного события
+очереди персонала и сравнение с реальными интервалами.
+
+```powershell
+uv run --no-sync pytest -q -p no:cacheprovider --basetemp="$z/pytest-full225" --tb=short --durations=12 *> "$z/full225.log"
+uv run --no-sync pytest examples -q --testence-headless -p no:cacheprovider --basetemp="$z/pytest-examples225" --tb=short *> "$z/examples225.log"
+uv run --no-sync ruff format --check src tests bench scripts examples docs/audits/2026-12-23/together
+uv run --no-sync ruff check --no-fix src tests bench scripts examples docs/audits/2026-12-23/together
+uv run --no-sync mypy src scripts
+uv run --no-sync pytest -q tests/test_documentation.py -p no:cacheprovider --basetemp="$z/pytest-doc225" --tb=short *> "$z/doc225.log"
 ```
