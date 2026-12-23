@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator
+from uuid import uuid4
 
 from testence.engine import (
     Box,
@@ -31,6 +32,8 @@ from testence.evidence import EvidenceWriter
 from testence.fingerprints import FingerprintStore
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from testence.api import Response
     from testence.contracts import PlanSpec
     from testence.oracle import ExpectedState, OracleObservation
@@ -123,6 +126,8 @@ class _EngineOperation:
     engine_type: str
     method: str
     dispatch: str = "not_called"
+    together: str | None = None
+    browser_context: str | None = None
 
     def to_json(self) -> dict[str, str]:
         return {
@@ -130,6 +135,8 @@ class _EngineOperation:
             "engine_type": self.engine_type,
             "method": self.method,
             "dispatch": self.dispatch,
+            **({"together": self.together} if self.together else {}),
+            **({"browser_context": self.browser_context} if self.browser_context else {}),
         }
 
     def invoke(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -195,6 +202,13 @@ class Actions:
         self.fingerprints = fingerprints
         self._persistence = persistence
         self._plan = plan
+        self._contexts: list[tuple[Engine, str]] | None = None
+        if plan is not None:
+            rules = (plan.extensions or {}).get("x-testence-ui")
+            if isinstance(rules, dict) and any(
+                isinstance(v, dict) and "together" in v for v in rules.values()
+            ):
+                self._contexts = []
         #: Set when a step raises; the runner reads it to build a heal proposal.
         self.last_failure: StepFailure | None = None
         self._first_failed_step: int | None = None
@@ -421,10 +435,17 @@ class Actions:
 
     def _operation(self, method: str) -> _EngineOperation:
         engine_type = type(self.engine)
+        context = None
+        if self._contexts is not None:
+            context = next((name for engine, name in self._contexts if engine is self.engine), None)
+            if context is None:
+                context = uuid4().hex
+                self._contexts.append((self.engine, context))
         return _EngineOperation(
             producer=f"testence.dsl.steps.Actions.{method}",
             engine_type=f"{engine_type.__module__}.{engine_type.__qualname__}",
             method=method,
+            browser_context=context,
         )
 
     def goto(self, url: str, intent: str | None = None) -> None:
@@ -729,6 +750,77 @@ class Actions:
                         outcome=outcome,
                         step=step,
                     )
+
+    def expect_together(
+        self,
+        group: str,
+        targets: Mapping[str, Target],
+        intent: str | None = None,
+        *,
+        timeout_ms: int = 3000,
+    ) -> None:
+        """Check all declared properties of one row in the same browser sample.
+
+        Keys are the assertion IDs in the plan's together group. Each target
+        must have the same direct within parent. Text and button state come
+        from the plan. A duplicate match fails immediately.
+        """
+        from testence.engine.conditions import validate_wait
+        from testence.oracle import _emit_assertion, _source_location
+        from testence.together import bind, expected_ui, observed_ui
+
+        validate_wait(timeout_ms=timeout_ms)
+        row, checks = bind(self._plan, group, targets)
+        op = self._operation("expect_together")
+        op.together = group
+        with self.step(intent or f"expect {group} together", row, check=True, _operation=op):
+            require_capabilities(self.engine, "expect_together", Capability.DOM)
+            observe = self._engine_method("observe_together")
+            source = _source_location()
+            step = f"s{self._step_no}"
+            results: list[str | None] = ["unavailable"] * len(checks)
+
+            def read() -> list[str | None]:
+                values = observe(row, checks, timeout_ms)
+                if (
+                    not isinstance(values, list)
+                    or len(values) != len(checks)
+                    or any(v not in (None, "mismatch", "ambiguous") for v in values)
+                ):
+                    raise RuntimeError("invalid row results")
+                return values
+
+            try:
+                results = op.invoke(read)
+            finally:
+                for item, reason in zip(checks, results, strict=True):
+                    expected = expected_ui(
+                        group, item.method, item.target.describe(), item.expected
+                    )
+                    _emit_assertion(
+                        self.writer,
+                        self.test_id,
+                        assertion_id=item.assertion_id,
+                        claim_id=item.claim_id,
+                        oracle_kind="ui",
+                        expected=expected,
+                        actual=observed_ui(expected, reason),
+                        diffs=[],
+                        source=source,
+                        step=step,
+                        outcome="inconclusive"
+                        if reason == "unavailable"
+                        else "failed"
+                        if reason
+                        else "passed",
+                    )
+            failures = [
+                f"{item.assertion_id} ({reason})"
+                for item, reason in zip(checks, results, strict=True)
+                if reason
+            ]
+            if failures:
+                raise AssertionError(f"{group} did not hold together: {', '.join(failures)}")
 
     def expect_text(
         self,

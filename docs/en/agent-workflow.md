@@ -289,6 +289,40 @@ from it; an agent can be invoked later only when judgment is useful.
 
 This separation is what makes the economics predictable and the result reproducible.
 
+### Simultaneous checks in one row
+
+Use the experimental `expect_together` when a status and a button must
+agree at the same instant. Separate checks can each pass on a different
+render. In one claim declare three required UI assertions with IDs
+`status`, `caption` and `available` and expected values `Ready`, `Use`
+and `enabled`. In `x-testence-ui` give each assertion `"together": "offer"`,
+its own target from `Target.describe()` and the approved click action.
+Use `expect_text` for the first two checks and `expect_enabled` for the last.
+See the [complete plan](../../tests/test_ui_together.py) in `plan_doc`.
+
+```python
+from testence.engine import Target
+
+row = Target("testid", "reward")
+button = Target("css", "button", within=row)
+fields = {
+    "status": Target("css", ".state", within=row),
+    "caption": button,
+    "available": button,
+}
+ex.click(Target("testid", "issue"))
+ex.expect_together("offer", fields, timeout_ms=3000)
+```
+
+Supply all 2–8 IDs. Use one shared parent, exact targets without positions
+and simple CSS tags, classes or IDs. Every match must be unique. For a button
+with a caption and state, its visible text and accessible name must both
+match. Use `expect_disabled` for a disabled button. The group has one deadline,
+one row fingerprint and separate outcomes for each assertion. No complete
+sample means inconclusive evidence. The action check distinguishes engine
+instances within one Actions object. Use distinct engines for distinct users.
+Keep any independent read required by the plan.
+
 ### Network diagnostics for multiple roles
 
 Use one collector per test. Here `operator` and `guest` are Actions objects

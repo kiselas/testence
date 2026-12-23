@@ -229,6 +229,7 @@ class PlanSpec:
             isinstance(entry, dict)
             and (
                 "transition_from" in entry
+                or "together" in entry
                 or "unique" in entry
                 or entry.get("check") == "expect_value"
             )

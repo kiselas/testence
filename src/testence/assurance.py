@@ -58,23 +58,117 @@ _UI_IDENTITY = (
 )
 
 
+def _row_proof(
+    start: dict[str, Any],
+    end: dict[str, Any],
+    checks: list[dict[str, Any]],
+    declarations: dict[str, dict[str, Any]],
+) -> bool:
+    from .together import expected_ui, observed_ui
+
+    op = end["operation"]
+    group = op.get("together")
+    row = start.get("target")
+    if (
+        not isinstance(group, str)
+        or not group
+        or not isinstance(row, str)
+        or not row
+        or op.get("producer") != "testence.dsl.steps.Actions.expect_together"
+        or not isinstance(op.get("browser_context"), str)
+        or not op["browser_context"]
+        or not isinstance(op.get("engine_type"), str)
+        or not op["engine_type"]
+        or start.get("operation") != {**op, "dispatch": "not_called"}
+        or not start.get("step")
+        or end.get("children") != 0
+        or any(start.get(k) != e.get(k) for e in (*checks, end) for k in _UI_IDENTITY)
+    ):
+        return False
+    fields = [
+        a
+        for a in declarations.values()
+        if isinstance(a.get("simultaneous"), dict) and a["simultaneous"].get("together") == group
+    ]
+    if len(fields) != len(checks) or not 2 <= len(fields) <= 8:
+        return False
+    raised = op.get("dispatch") == "raised"
+    if not raised and op.get("dispatch") != "returned":
+        return False
+    for spec, event in zip(fields, checks, strict=True):
+        rule = spec["simultaneous"]
+        method, target = rule.get("check"), rule.get("target")
+        if (
+            method not in ("expect_text", "expect_enabled", "expect_disabled")
+            or not isinstance(target, str)
+            or not target.endswith(f" within=({row})")
+            or event.get("assertion_id") != spec.get("id")
+            or event.get("claim_id") != spec.get("claim_id")
+            or event.get("oracle_kind") != "ui"
+            or spec.get("oracle") != "ui"
+            or spec.get("required") is not True
+        ):
+            return False
+        expected = expected_ui(group, method, target, spec.get("expected"))
+        if not _same_row_values(event.get("expected"), expected):
+            return False
+        outcome = event.get("outcome")
+        if raised:
+            if outcome != "inconclusive" or event.get("actual") != {"error": "unavailable"}:
+                return False
+        elif outcome == "passed":
+            if not _same_row_values(event.get("actual"), observed_ui(expected, None)):
+                return False
+        elif outcome != "failed" or event.get("actual") not in (
+            {"error": "mismatch"},
+            {"error": "ambiguous"},
+        ):
+            return False
+    passed = all(c["outcome"] == "passed" for c in checks)
+    return bool(end.get("status") == ("ok" if passed else "fail"))
+
+
+def _same_row_values(data: Any, reference: dict[str, Any]) -> bool:
+    # JSON 1 == True in Python. Require the exact type for boolean UI facts.
+    return (
+        isinstance(data, dict)
+        and data == reference
+        and all(data[k] is v for k, v in reference.items() if isinstance(v, bool))
+    )
+
+
 def ui_steps(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Match one DSL check to one observation inside its own attempt and step."""
+    """Bind each UI observation to its own attempt and enclosing check step."""
     steps: dict[str, dict[str, Any]] = {}
+    grouped: dict[str, dict[str, Any]] = {}
     stack: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
     for event in events:
         kind = event.get("kind")
         if kind == "test.end":
             break
-        if kind == "step.start":
+        if kind == "test.start":
+            grouped = {
+                a["id"]: a
+                for a in event.get("assertions") or ()
+                if isinstance(a, dict) and isinstance(a.get("id"), str) and "simultaneous" in a
+            }
+        elif kind == "step.start":
             stack.append((event, []))
         elif kind == "assertion" and stack:
             stack[-1][1].append(event)
         elif kind == "step.end" and stack:
             start, observations = stack.pop()
+            operation = event.get("operation")
+            if isinstance(operation, dict) and operation.get("method") == "expect_together":
+                if _row_proof(start, event, observations, grouped):
+                    for observation in observations:
+                        steps[observation["assertion_id"]] = start
+                continue
             if len(observations) != 1:
                 continue
             check = observations[0]
+            if str(check.get("assertion_id")) in grouped:
+                continue
             op = event.get("operation")
             if not isinstance(op, dict) or not isinstance(op.get("method"), str):
                 continue

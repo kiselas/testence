@@ -13,6 +13,7 @@ from .contracts.plan import PlanSpec
 from .engine import BUILTIN_ENGINE_TYPES
 from .export import LoadedRun, Test
 from .persistence import persistence_errors, persistence_rules
+from .together import validate_groups
 
 
 def missing_ui_claims(plan: PlanSpec) -> set[str]:
@@ -59,7 +60,17 @@ def ui_rules(plan: PlanSpec) -> dict[str, Any]:
     for aid, raw in rules.items():
         spec = mapping(raw, aid)
         known_fields(
-            spec, {"check", "target", "actions", "actions_after", "transition_from", "unique"}, aid
+            spec,
+            {
+                "check",
+                "target",
+                "actions",
+                "actions_after",
+                "transition_from",
+                "unique",
+                "together",
+            },
+            aid,
         )
         if text(spec, "check", aid) not in UI_CHECKS - {"expect_screenshot"}:
             raise ValueError(f"{aid}: expected a DOM check")
@@ -91,6 +102,7 @@ def ui_rules(plan: PlanSpec) -> dict[str, Any]:
                 raise ValueError(f"{aid}: only click and fill can be required")
             text(item, "target", aid)
     expected = {a.id: a.expected for a in plan.assertions}
+    validate_groups(rules, required, expected)
     for aid, rule in rules.items():
         if rule["check"] == "expect_value" and not expected[aid]:
             raise ValueError(f"{aid}: expect_value requires exact plan value")
@@ -171,6 +183,7 @@ def _action_error(
     cursor = 0
     transition = rule.get("transition_from")
     previous = transition or rule.get("actions_after")
+    context = step["operation"].get("browser_context") if rule.get("together") else None
     required_edges: list[int] = []
     first = 0
     if previous:
@@ -181,6 +194,7 @@ def _action_error(
             or not boundary
             or boundary[1] >= stop[0]
             or seen.get(previous, {}).get("outcome") != "passed"
+            or (context and anchor["operation"].get("browser_context") != context)
             or any(anchor.get(k) != step.get(k) for k in ("worker", "test", "attempt_id"))
         ):
             prefix = "transition: " if transition else ""
@@ -199,6 +213,12 @@ def _action_error(
             [],
         )
         pos = bisect_left(entries, (cursor, -1))
+        while (
+            context
+            and pos < len(entries)
+            and events[entries[pos][0]]["operation"].get("browser_context") != context
+        ):
+            pos += 1
         if pos == len(entries) or entries[pos][1] >= stop[0]:
             window = f"after {previous} and before check" if previous else "before check"
             prefix = "transition: " if transition else ""
@@ -323,7 +343,20 @@ def _review_plan(
                 rule = rules.get(spec.id)
                 if not rule:
                     continue
-                if step["operation"]["method"] != rule["check"] or step["target"] != rule["target"]:
+                if "together" in rule:
+                    op = step["operation"]
+                    expected = observation["expected"]
+                    if (
+                        op["method"] != "expect_together"
+                        or op.get("together") != rule["together"]
+                        or expected.get("check") != rule["check"]
+                        or expected.get("target") != rule["target"]
+                    ):
+                        errors.append(f"{label}: missing approved simultaneous UI proof")
+                        continue
+                elif (
+                    step["operation"]["method"] != rule["check"] or step["target"] != rule["target"]
+                ):
                     errors.append(f"{label}: UI check or target differs from the approved plan")
                 if rule["check"] == "expect_text":
                     expected = observation["expected"]

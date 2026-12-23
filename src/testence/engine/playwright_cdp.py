@@ -56,7 +56,7 @@ from testence.engine.rendered_text import SELECTOR, rendered_text, text_collecti
 
 from .capabilities import Capability
 from .native_routes import NativeRoutes
-from .protocol import Engine, NetRecord, Target
+from .protocol import Engine, NetRecord, RowCheck, Target
 from .response_rewrites import ResponseRewrites
 from .ws_gates import DropRule, WsGate
 from .ws_match import WsMatch
@@ -1891,6 +1891,21 @@ class PlaywrightCdpEngine(Engine):
                     f"expected text {text!r} {'exactly' if exact else 'within'} "
                     f"{target.describe()}, which did not appear"
                 ) from exc
+
+    def observe_together(
+        self, row: Target, checks: list[RowCheck], timeout_ms: int
+    ) -> list[str | None]:
+        """One coherent sample with one result per field, in declaration order."""
+        from .row import build_scan, sample
+
+        with self._timed("observe_together", f"{len(checks)} checks"):
+            deadline = time.monotonic() + timeout_ms / 1000
+            page = self._require_page()
+            keys = dict.fromkeys(check.target for check in checks)
+            children = {target: self._locate(target) for target in keys}
+            positions = {target: i for i, target in enumerate(keys, 1)}
+            scan = build_scan(self._scope or page, self._locate(row), children, checks)
+            return sample(page, scan, [positions[c.target] for c in checks], deadline)
 
     def expect_unique_text(
         self, target: Target, text: str, timeout_ms: int | None = None, *, exact: bool = True

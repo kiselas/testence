@@ -69,6 +69,15 @@ class Target:
 
 
 @dataclass(frozen=True)
+class RowCheck:
+    assertion_id: str
+    claim_id: str
+    method: str
+    target: Target
+    expected: str | None
+
+
+@dataclass(frozen=True)
 class Box:
     """Where an element is drawn, in CSS pixels of the page's viewport.
 

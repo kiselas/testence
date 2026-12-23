@@ -383,12 +383,16 @@ class _TestContract:
     persistence: dict[str, Rule]
 
     def ledger_context(self) -> dict[str, Any]:
+        from testence.together import declarations
+
+        grouped = declarations(self.plan)
         assertions = [
             {
                 "id": assertion.id,
                 "claim_id": assertion.claim_id,
                 "oracle": assertion.oracle,
                 "required": assertion.required,
+                **({"simultaneous": grouped[assertion.id]} if assertion.id in grouped else {}),
                 **(
                     {"persistence": self.persistence[assertion.id].declaration()}
                     if assertion.id in self.persistence

@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-223](../audits/2026-12-23/together/README.md) · Experimental row checks
+retain separate results. With tracing, median latency on a ready row fell
+from 33.42 to 11.29 ms. Next verify a NextDish status change end to end,
+then reduce detection lag on remount under load.
+
 [S8-222](../audits/2026-12-23/loyalty/row.md) · P0 for S8-119.
 On an already-ready row, one simultaneous selector improved the median
 from 7.32 to 2.93 ms across 400 pairs and caught split-frame success.

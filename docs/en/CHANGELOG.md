@@ -5,6 +5,10 @@ See [PyPI](https://pypi.org/project/testence/) for published versions and
 
 ## Unreleased
 
+- [`ex.expect_together`](agent-workflow.md#simultaneous-checks-in-one-row)
+  checks two to eight properties of one row at once, with individual
+  evidence for exact text and button states.
+
 - Experimental `testence.signals.NetworkSignals` records HTTP errors, failed
   and unfinished requests by role and step across sibling Playwright sessions.
   [Usage and limitations](agent-workflow.md#network-diagnostics-for-multiple-roles).

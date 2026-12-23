@@ -1,0 +1,94 @@
+"""Sample rendered text and button states atomically, inside a single live scope."""
+
+from __future__ import annotations
+
+import math
+import re
+import time
+
+from playwright.sync_api import FrameLocator, Locator, Page
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+from .playwright_wait import visible_only
+from .protocol import RowCheck, Target
+from .rendered_text import rendered_text
+
+
+def build_scan(
+    scope: Page | FrameLocator,
+    row: Locator,
+    children: dict[Target, Locator],
+    checks: list[RowCheck],
+) -> Locator:
+    # Each arm runs in the isolated Playwright selector world. Only the end arm
+    # returns a detached result. Count second matches before applying filters.
+    scan = scope.locator("testence_scan=start")
+    for i, element in enumerate((row, *children.values())):
+        scan = scan.or_(element.nth(1).locator(f"testence_scan=d{i}"))
+    scan = scan.or_(visible_only(row).first.locator("testence_scan=row"))
+    buttons = {c.target for c in checks if c.method != "expect_text"}
+    for i, check in enumerate(checks):
+        candidate = children[check.target]
+        if check.method == "expect_text":
+            if not check.expected:
+                raise ValueError("missing exact row text")
+            text = check.expected
+            candidate = candidate.filter(
+                has_text=re.compile(rf"^\s*{re.escape(text)}\s*$")
+            ).locator(rendered_text(text, True))
+            if check.target in buttons:
+                candidate = candidate.and_(scope.get_by_role("button", name=text, exact=True))
+        elif check.method in ("expect_enabled", "expect_disabled"):
+            candidate = candidate.and_(
+                scope.get_by_role("button", disabled=check.method == "expect_disabled")
+            )
+        else:
+            raise ValueError("unsupported row check")
+        scan = scan.or_(visible_only(candidate).first.locator(f"testence_scan=v{i}"))
+    return scan.or_(scope.locator("testence_scan=end"))
+
+
+def decode(flags: str | None, positions: list[int]) -> list[str | None]:
+    if flags is None:
+        raise RuntimeError("missing simultaneous observation")
+    tokens = flags.split(",") if flags else []
+    found = set(tokens)
+    allowed = (
+        [f"d{i}" for i in range(max(positions) + 1)]
+        + ["row"]
+        + [f"v{i}" for i in range(len(positions))]
+    )
+    if tokens != [tag for tag in allowed if tag in found]:
+        raise RuntimeError("invalid simultaneous observation")
+    return [
+        "ambiguous"
+        if "d0" in found or f"d{pos}" in found
+        else "mismatch"
+        if "row" not in found or f"v{i}" not in found
+        else None
+        for i, pos in enumerate(positions)
+    ]
+
+
+def sample(page: Page, scan: Locator, positions: list[int], deadline: float) -> list[str | None]:
+    last = None
+    gap = 12
+    while (left := deadline - time.monotonic()) > 0:
+        try:
+            flags = scan.get_attribute("data-scan", timeout=math.ceil(left * 1000))
+        except PlaywrightTimeoutError:
+            break
+        if time.monotonic() > deadline:
+            break
+        # Always replace the whole sample. Never merge properties from two frames.
+        last = decode(flags, positions)
+        if not any(last) or "ambiguous" in last:
+            return last
+        remaining = (deadline - time.monotonic()) * 1000
+        if remaining > 0:
+            # Leave a final opportunity to observe a replacement near the deadline.
+            page.wait_for_timeout(min(gap, remaining / 2 if remaining > 8 else remaining))
+            gap = min(40, gap * 2)
+    if last is None:
+        raise TimeoutError("no complete row sample within the shared deadline")
+    return last

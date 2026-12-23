@@ -1,0 +1,402 @@
+"""An accepted group has distinct proofs sampled under one owner and deadline."""
+
+import json
+from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from testence.assurance import evaluate_attempt, ui_steps
+from testence.contracts import PlanSpec, load_plan
+from testence.contracts._validation import ContractError
+from testence.debug import debug
+from testence.dsl.steps import Actions, StepFailed
+from testence.engine import Target
+from testence.engine.playwright_cdp import PlaywrightCdpEngine
+from testence.engine.row import decode, sample
+from testence.export import LoadedRun
+from testence.metrics import load_run
+from testence.pytest_plugin import _TestContract
+from testence.ui_policy import ui_plan_errors
+
+ROW = Target("testid", "reward")
+BUTTON = Target("css", "button", within=ROW)
+FIELDS = {"status": Target("css", ".state", within=ROW), "caption": BUTTON, "available": BUTTON}
+MARKUP = (
+    '<article data-testid="reward"><span class="state">Ready</span><button>Use</button></article>'
+)
+METHODS = {"status": "expect_text", "caption": "expect_text", "available": "expect_enabled"}
+
+
+def plan_doc():
+    return {
+        "schema": "testence/planspec/2",
+        "id": "rows",
+        "project_id": "audit",
+        "title": "Rewards",
+        "scenarios": [{"id": "one", "title": "One reward", "claims": ["reward"]}],
+        "claims": [dict(id="reward", statement="Review one reward", oracles=["ui"])],
+        "assertions": [
+            dict(id=k, claim_id="reward", oracle="ui", expected=v)
+            for k, v in (("status", "Ready"), ("caption", "Use"), ("available", "enabled"))
+        ],
+        "x-testence-ui": {
+            k: dict(
+                check=METHODS[k],
+                target=v.describe(),
+                together="offer",
+                actions=[dict(method="click", target="testid='issue'")],
+            )
+            for k, v in FIELDS.items()
+        },
+    }
+
+
+@pytest.fixture(scope="module")
+def browser():
+    engine = PlaywrightCdpEngine(headed=False, debug_port=0)
+    try:
+        engine.start()
+        yield engine
+    finally:
+        engine.stop()
+
+
+@pytest.fixture
+def observed(browser):
+    plan = PlanSpec.from_dict(plan_doc())
+    events = [
+        dict(
+            kind="test.start",
+            **_TestContract(plan, "plan.json", ("reward",), "one", {}).ledger_context(),
+        )
+    ]
+    writer = SimpleNamespace(emit=lambda kind, **data: events.append({"kind": kind, **data}))
+    browser.native_page().set_content(MARKUP)
+    return Actions(browser, writer, "case", plan=plan), events
+
+
+@pytest.mark.parametrize(
+    ("damage", "failed"),
+    [
+        ("document.querySelector('.state').textContent='Spent'", {"status"}),
+        ("document.querySelector('button').disabled=true", {"available"}),
+        ("document.querySelector('button').setAttribute('aria-label','Wrong')", {"caption"}),
+        ("document.querySelector('button').setAttribute('aria-disabled','true')", {"available"}),
+        ("document.querySelector('button').textContent='Refund'", {"caption"}),
+        ("document.querySelector('.state').style.opacity=0", {"status"}),
+        ("document.querySelector('button').hidden=true", {"available", "caption"}),
+        (
+            "document.querySelector('.state').insertAdjacentHTML('afterend','<span class=state hidden>Ready</span>')",
+            {"status"},
+        ),
+        (
+            "const row=document.querySelector('article'); row.after(row.cloneNode(true))",
+            set(FIELDS),
+        ),
+        (
+            "const b=document.querySelector('button');document.body.appendChild(b)",
+            {"available", "caption"},
+        ),
+        ("document.body.replaceChildren()", set(FIELDS)),
+    ],
+)
+def test_one_snapshot_reports_each_property(observed, damage, failed):
+    ex, events = observed
+    ex.engine.native_page().evaluate("()=>{" + damage + "}")
+    with pytest.raises(StepFailed):
+        ex.expect_together("offer", FIELDS, timeout_ms=170)
+    proofs = [e for e in events if e["kind"] == "assertion"]
+    assert {e["assertion_id"] for e in proofs if e["outcome"] == "failed"} == failed
+    assert {e["assertion_id"] for e in proofs if e["outcome"] == "passed"} == FIELDS.keys() - failed
+    assert set(ui_steps(events)) == set(FIELDS)
+
+
+def test_remount_and_order_independent_mapping(observed):
+    ex, events = observed
+    ex.engine.native_page().evaluate("""() => {
+        const row=document.querySelector('article'), fresh=row.cloneNode(true)
+        row.querySelector('button').disabled=true
+        setTimeout(()=>row.replaceWith(fresh),75)
+    }""")
+    ex.expect_together("offer", dict(reversed(FIELDS.items())), timeout_ms=1300)
+    assert list(ui_steps(events)) == list(FIELDS)
+    assert all(e.get("outcome", "passed") == "passed" for e in events)
+
+
+def test_split_frames_never_add_up(observed):
+    ex, events = observed
+    ex.engine.native_page().evaluate("""() => {
+        const b=document.querySelector('button'), s=document.querySelector('.state')
+        function frame(){
+            if(!b.isConnected)return
+            b.disabled=!b.disabled
+            s.textContent=b.disabled?'Ready':'Spent'
+            requestAnimationFrame(frame)
+        }
+        frame()
+    }""")
+    with pytest.raises(StepFailed):
+        ex.expect_together("offer", FIELDS, timeout_ms=280)
+    assert set(ui_steps(events)) == set(FIELDS)
+    assert [e["assertion_id"] for e in events if e.get("outcome") == "failed"] in (
+        ["status"],
+        ["available"],
+    )
+
+
+def test_unavailable_transport_cannot_be_a_ui_failure(observed, monkeypatch):
+    ex, events = observed
+
+    def broken(*args):
+        raise RuntimeError("unavailable")
+
+    monkeypatch.setattr(ex.engine, "observe_together", broken)
+    with pytest.raises(StepFailed):
+        ex.expect_together("offer", FIELDS)
+    assert set(ui_steps(events)) == set(FIELDS)
+    assert {e["outcome"] for e in events if e["kind"] == "assertion"} == {"inconclusive"}
+
+
+@pytest.mark.parametrize(
+    "damage", ["missing", "extra", "scope", "position", "wrong", "group", "unbound"]
+)
+def test_input_invalid_before_engine(observed, damage):
+    ex, events = observed
+    fields = FIELDS.copy()
+    group = "offer"
+    if damage == "missing":
+        del fields["caption"]
+    if damage == "extra":
+        fields["other"] = BUTTON
+    if damage == "scope":
+        fields["caption"] = Target("css", "button", within=Target("testid", "other"))
+    if damage == "position":
+        fields["caption"] = Target("css", "button", nth=0, within=ROW)
+    if damage == "wrong":
+        fields["caption"] = Target("css", "span", within=ROW)
+    if damage == "group":
+        group = "other"
+    if damage == "unbound":
+        ex = Actions(ex.engine, ex.writer, "case")
+    with pytest.raises(ValueError):
+        ex.expect_together(group, fields)
+    assert len(events) == 1
+
+
+@pytest.mark.parametrize(
+    "damage", ["missing", "collision", "singleton", "unsupported", "state", "dependency", "empty"]
+)
+def test_plan_errors(damage):
+    doc = plan_doc()
+    rules = doc["x-testence-ui"]
+    if damage == "missing":
+        del doc["assertions"][0]["expected"]
+    if damage == "collision":
+        rules["status"]["target"] = BUTTON.describe()
+    if damage == "singleton":
+        rules["caption"]["together"] = "own"
+    if damage == "unsupported":
+        rules["status"]["check"] = "expect_visible"
+    if damage == "state":
+        doc["assertions"][-1]["expected"] = "disabled"
+    if damage == "dependency":
+        rules["available"]["actions_after"] = "caption"
+    if damage == "empty":
+        rules["caption"]["together"] = ""
+    with pytest.raises(ContractError):
+        PlanSpec.from_dict(doc)
+
+
+def test_last_timely_sample_only(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr("testence.engine.row.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    page = SimpleNamespace(wait_for_timeout=lambda ms: None)
+    flags = iter(["row,v0", "row,v1", "row,v0,v1"])
+
+    def read(attr, timeout):
+        clock[0] += 0.09
+        return next(flags)
+
+    scan = SimpleNamespace(get_attribute=read)
+    assert sample(page, scan, [1, 2], 0.2) == ["mismatch", None]
+    with pytest.raises(TimeoutError):
+        sample(page, scan, [1, 2], 0.2)
+
+
+@pytest.mark.parametrize("flags", [None, "v0,row", "v0,v0", "row,v4", "d9,row,v0", "row,v0,v1,v0"])
+def test_unknown_or_corrupted_flags(flags):
+    with pytest.raises(RuntimeError):
+        decode(flags, [1, 2])
+
+
+@pytest.fixture(scope="module")
+def replay(tmp_path_factory):
+    root = tmp_path_factory.mktemp("joint")
+    (root / "testence.json").write_text(
+        json.dumps({"project_id": "audit", "base_url": "http://127.0.0.1:1"})
+    )
+    (root / "plan.json").write_text(json.dumps(plan_doc()))
+    (root / "test_reward.py").write_text(r"""import pytest
+from testence.engine import Target
+
+@pytest.mark.testence(plan="plan.json",case_id="one",claims=["reward"])
+def test_reward(ex):
+    ex.goto("data:text/html,<button data-testid='issue' onclick='document.querySelector(\"article\").hidden=false'>Issue</button><article hidden data-testid='reward'><span class='state'>Ready</span><button>Use</button></article>")
+    ex.click(Target("testid","issue"))
+    row=Target("testid","reward")
+    button=Target("css","button",within=row)
+    ex.expect_together("offer",{"status":Target("css",".state",within=row),"caption":button,"available":button})
+""")
+    result = debug(root, "test_reward.py::test_reward")
+    assert result["exit_code"] == 0, result["output_tail"]
+    return load_plan(root / "plan.json"), load_run(Path(result["run_dir"]))
+
+
+def test_review_and_projection(replay):
+    plan, events = replay
+    run = LoadedRun.from_events(events)
+    assert run.tests[0].assurance == "verified"
+    assert not ui_plan_errors(run, plan)
+    assert len({id(s) for s in ui_steps(events).values()}) == 1
+    assert list(ui_steps(events)) == list(FIELDS)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "missing",
+        "order",
+        "extra",
+        "context",
+        "wrong-action",
+        "identity",
+        "result",
+        "declaration",
+        "group",
+        "owner",
+        "dispatch",
+    ],
+)
+def test_tampering(replay, damage):
+    plan, original = replay
+    events = deepcopy(original)
+    run = LoadedRun.from_events(events)
+    checks = [e for e in events if e["kind"] == "assertion"]
+    edges = [e for e in events if e.get("operation", {}).get("method") == "expect_together"]
+    actions = [e for e in events if e.get("operation", {}).get("method") == "click"]
+    if damage == "missing":
+        events.remove(checks[0])
+    if damage == "order":
+        i = events.index(checks[0])
+        events[i : i + 2] = list(reversed(checks[:2]))
+    if damage == "extra":
+        events.insert(events.index(checks[0]), checks[0].copy())
+    if damage == "context":
+        for e in actions:
+            e["operation"]["browser_context"] = "another"
+    if damage == "wrong-action":
+        actions[0]["target"] = "testid='other'"
+    if damage == "identity":
+        checks[0]["attempt_id"] = "another"
+    if damage == "result":
+        checks[0]["actual"]["matched"] = False
+    if damage == "declaration":
+        next(e for e in events if e["kind"] == "test.start")["assertions"][0].pop("simultaneous")
+    if damage == "group":
+        for e in edges:
+            e["operation"]["together"] = "another"
+    if damage == "owner":
+        edges[0]["target"] = "testid='other'"
+    if damage == "dispatch":
+        edges[-1]["operation"]["dispatch"] = "not_called"
+    run.events[:] = events
+    assert ui_plan_errors(run, plan)
+    if damage not in ("context", "wrong-action"):
+        assert not ui_steps(events)
+        assert evaluate_attempt(events, {"status": "passed"})["assurance"] != "verified"
+
+
+@pytest.mark.parametrize("other", [True, False])
+def test_action_owner_is_a_real_browser_context(observed, other):
+    ex, events = observed
+    main = ex.engine
+    sibling = main.sibling()
+    try:
+        for actor in (main, sibling):
+            actor.native_page().set_content('<button data-testid="issue">Issue</button>' + MARKUP)
+        ex.engine = sibling if other else main
+        ex.click(Target("testid", "issue"))
+        ex.engine = main
+        ex.expect_together("offer", FIELDS)
+        plan = PlanSpec.from_dict(plan_doc())
+        for event in events:
+            event.update(proof_id="proof", plan_digest=plan.digest)
+        test = SimpleNamespace(plan_id="rows", case_id="one", proof_id="proof", nodeid="case")
+        run = SimpleNamespace(project_id="audit", events=events, tests=[test])
+        errors = ui_plan_errors(run, plan)
+        if other:
+            assert len(errors) == 3
+            assert all("missing ordered UI action" in e for e in errors)
+        else:
+            assert errors == []
+    finally:
+        ex.engine = main
+        sibling.stop()
+
+
+def test_only_the_frame_under_test_may_supply_a_match(observed):
+    ex, events = observed
+    page = ex.engine.native_page()
+    page.set_content(MARKUP + "<iframe></iframe>")
+    page.frames[1].set_content(MARKUP.replace("Ready", "Spent"))
+    with ex.frame(Target("css", "iframe")), pytest.raises(StepFailed):
+        ex.expect_together("offer", FIELDS, timeout_ms=180)
+    assert set(ui_steps(events)) == set(FIELDS)
+    assert [a["assertion_id"] for a in events if a.get("outcome") == "failed"] == ["status"]
+
+
+def test_disabled_and_named_button_in_shadow_root(browser):
+    doc = plan_doc()
+    doc["assertions"][2]["expected"] = "disabled"
+    rules = doc["x-testence-ui"]
+    rules["available"]["check"] = "expect_disabled"
+    named = Target("role", "button", name="Use", within=ROW)
+    for k in ("caption", "available"):
+        rules[k]["target"] = named.describe()
+    plan = PlanSpec.from_dict(doc)
+    events = [
+        dict(
+            kind="test.start",
+            **_TestContract(plan, "plan.json", ("reward",), "one", {}).ledger_context(),
+        )
+    ]
+    writer = SimpleNamespace(emit=lambda kind, **data: events.append({"kind": kind, **data}))
+    ex = Actions(browser, writer, "case", plan=plan)
+    page = browser.native_page()
+    page.set_content("<main></main>")
+    page.evaluate(
+        """html=>{document.querySelector('main').attachShadow({mode:'open'}).innerHTML=html}""",
+        MARKUP.replace("<button>", "<button disabled>"),
+    )
+    ex.expect_together("offer", dict(FIELDS, caption=named, available=named), timeout_ms=650)
+    assert set(ui_steps(events)) == set(FIELDS)
+
+
+def test_separate_assertions_cannot_replace_the_group(observed):
+    ex, events = observed
+    for aid, expected in (("status", "Ready"), ("caption", "Use")):
+        ex.expect_text(FIELDS[aid], expected, unique=True, claim_id="reward", assertion_id=aid)
+    ex.expect_enabled(BUTTON, claim_id="reward", assertion_id="available")
+    assert len([e for e in events if e["kind"] == "assertion" and e["outcome"] == "passed"]) == 3
+    assert not ui_steps(events)
+
+
+@pytest.mark.parametrize("key", ["unique", "matched", "enabled"])
+def test_integer_is_not_boolean_proof(replay, key):
+    _, original = replay
+    events = deepcopy(original)
+    check = next(e for e in events if e.get("kind") == "assertion" and key in e["actual"])
+    check["actual"][key] = 1
+    assert not ui_steps(events)

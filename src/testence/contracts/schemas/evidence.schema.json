@@ -117,7 +117,9 @@
       "properties": {
         "producer": {"type": "string", "minLength": 1},
         "engine_type": {"type": "string", "minLength": 1},
-        "method": {"enum": ["click", "fill", "expect_visible", "expect_text", "expect_enabled", "expect_disabled", "expect_screenshot"]},
+        "method": {"enum": ["click", "fill", "expect_visible", "expect_text", "expect_enabled", "expect_disabled", "expect_screenshot", "expect_together"]},
+        "together": {"$ref": "#/$defs/id"},
+        "browser_context": {"type": "string", "minLength": 1},
         "dispatch": {"enum": ["not_called", "raised", "returned"]}
       }
     },
