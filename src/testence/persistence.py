@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from .assurance import attempt_scope
 from .contracts._validation import ContractError, known_fields, mapping, text
 
 if TYPE_CHECKING:
@@ -273,6 +274,7 @@ def persistence_errors(
     start = next((e for e in events if e["kind"] == "test.start"), {})
     if not start or not all(start.get(k) for k in _IDENTITY):
         return dict.fromkeys(rules, "missing attempt identity")
+    scope = attempt_scope(start)
     positions = {}
     by_id: dict[str, dict[str, Any]] = {}
     opened: dict[str, dict[str, Any]] = {}
@@ -288,7 +290,7 @@ def persistence_errors(
     for pos, e in enumerate(events):
         if e["kind"] == "test.end":
             break
-        if any(e.get(k) != start.get(k) for k in _IDENTITY):
+        if attempt_scope(e) != scope:
             continue
         positions[id(e)] = pos
         key = e.get("event_id")

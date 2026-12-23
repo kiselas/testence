@@ -149,12 +149,15 @@ def test_pair(ex):
 
 @pytest.fixture(scope="module")
 def observed(tmp_path_factory):
-    root = tmp_path_factory.mktemp("paired")
+    return _observe_pair(tmp_path_factory.mktemp("paired"), doc())
+
+
+def _observe_pair(root, reviewed):
     (root / "testence.json").write_text(
         json.dumps({"project_id": "audit", "base_url": "http://127.0.0.1:1"})
     )
     path = root / "pair.json"
-    path.write_text(json.dumps(doc()))
+    path.write_text(json.dumps(reviewed))
     (root / "test_pair.py").write_text(CASE)
     result = debug(root, "test_pair.py::test_pair")
     assert result["exit_code"] == 0, result["output_tail"]
@@ -165,18 +168,20 @@ def observed(tmp_path_factory):
     return Path(result["run_dir"]), load_plan(path)
 
 
-def test_result_only_context_without_action_rules(observed):
+def test_result_only_context_without_action_rules(observed, tmp_path):
     directory, original = observed
     data = doc()
     for rule in data["x-testence-ui"].values():
         rule.pop("actions", None)
         rule.pop("actions_after", None)
-    plan = PlanSpec.from_dict(data, digest="result-only-synthetic")
+    result_directory, plan = _observe_pair(tmp_path, data)
     run = LoadedRun.from_events(load_run(directory))
     assert any("changed approved" in error for error in ui_plan_errors(run, plan))
     start = next(e for e in run.events if e["kind"] == "test.start")
     assert start["plan_digest"] == original.digest
     start["plan_digest"] = plan.digest
+    assert any("different attempt" in error for error in ui_plan_errors(run, plan))
+    run = LoadedRun.from_events(load_run(result_directory))
     assert ui_plan_errors(run, plan) == []
     pairs = [e for e in run.events if e.get("operation", {}).get("method") == "expect_text"]
     for edge in pairs[-2:]:

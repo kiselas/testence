@@ -181,7 +181,8 @@ def test_real_dispatch_and_failed_result_do_not_imply_action_omission(selection)
     assert len(actions) == 4
     for edge in actions[-2:]:
         edge["variant_id"] = "different"
-    messages = ui_plan_errors(run, plan)
+    scope, *messages = ui_plan_errors(run, plan)
+    assert scope == f"{run.tests[0].nodeid}: evidence belongs to a different attempt"
     assert len(messages) == 2 and messages[0] == errors[0]
     assert "missing ordered UI action select" in messages[1]
 

@@ -7,7 +7,13 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .assurance import UI_CHECKS, ui_steps
+from .assurance import (
+    UI_CHECKS,
+    assertion_inventory,
+    attempt_scope,
+    index_attempt,
+    ui_steps,
+)
 from .contracts._validation import known_fields, mapping, text
 from .contracts.plan import PlanSpec
 from .engine import BUILTIN_ENGINE_TYPES
@@ -198,22 +204,6 @@ _ActionKey = tuple[str | None, str | None, str | None, str, str]
 _Span = tuple[int, int]
 
 
-def _action_scope(event: dict[str, Any]) -> tuple[Any, ...]:
-    # Worker, test and attempt_id are already in the lookup key. Both edges
-    # must also belong to the result's variant, run and reviewed sources.
-    return (
-        event.get("project_id"),
-        event.get("run_id"),
-        event.get("proof_id"),
-        event.get("case_id"),
-        event.get("variant_id"),
-        event.get("attempt"),
-        event.get("plan_digest"),
-        event.get("test_digest"),
-        event.get("policy_digest"),
-    )
-
-
 def _action_index(
     events: list[dict[str, Any]],
 ) -> tuple[dict[int, _Span], dict[_ActionKey, list[_Span]]]:
@@ -256,12 +246,7 @@ def _action_index(
 
 
 def _same_attempt(first: dict[str, Any], other: dict[str, Any]) -> bool:
-    return (
-        first.get("worker") == other.get("worker")
-        and first.get("test") == other.get("test")
-        and first.get("attempt_id") == other.get("attempt_id")
-        and _action_scope(first) == _action_scope(other)
-    )
+    return attempt_scope(first) == attempt_scope(other)
 
 
 def _binding_error(
@@ -351,7 +336,7 @@ def _action_error(
         if transition:
             context = contexts[owner][0]
     required_edges: list[int] = []
-    scope = _action_scope(step)
+    scope = attempt_scope(step)
     first = 0
     if previous:
         anchor = steps.get(previous)
@@ -394,7 +379,7 @@ def _action_error(
             if (
                 (not context or op.get("browser_context") == context)
                 and (action["method"] != "select" or op.get("by") == action["by"])
-                and _action_scope(events[start]) == scope == _action_scope(events[end])
+                and attempt_scope(events[start]) == scope == attempt_scope(events[end])
             ):
                 break
             pos += 1
@@ -445,12 +430,15 @@ def ui_plan_errors_batch(run: LoadedRun, plans: Sequence[PlanSpec]) -> list[list
         return []
     by_proof: dict[str, list[dict[str, Any]]] = defaultdict(list)
     by_case: dict[tuple[str, str], list[Test]] = defaultdict(list)
+    recorded: dict[tuple[str, str], set[str]] = defaultdict(set)
     for event in run.events:
         if proof_id := event.get("proof_id"):
             by_proof[proof_id].append(event)
+            if event["kind"] == "test.start" and isinstance(event.get("plan"), dict):
+                recorded[str(event["plan"].get("id")), str(event.get("case_id"))].add(proof_id)
     for test in run.tests:
         by_case[test.plan_id, test.case_id].append(test)
-    return [_review_plan(run.project_id, plan, by_proof, by_case) for plan in plans]
+    return [_review_plan(run.project_id, plan, by_proof, by_case, recorded) for plan in plans]
 
 
 def _review_plan(
@@ -458,6 +446,7 @@ def _review_plan(
     plan: PlanSpec,
     by_proof: Mapping[str, list[dict[str, Any]]],
     by_case: Mapping[tuple[str, str], list[Test]],
+    recorded: Mapping[tuple[str, str], set[str]],
 ) -> list[str]:
     rules = ui_rules(plan)
     persistence = persistence_rules(plan)
@@ -474,17 +463,44 @@ def _review_plan(
         tests = by_case.get((plan.id, case.id), [])
         if not tests:
             errors.append(f"{case.id}: missing approved UI scenario")
+            continue
+        covered = {test.proof_id for test in tests}
+        if len(covered) != len(tests):
+            errors.append(f"{case.id}: repeated proof across approved UI attempts")
+        # A recorded retry can be folded under its final result by LoadedRun.
+        for test in tests:
+            for retry in test.reruns:
+                if retry.variant_id == test.variant_id and any(
+                    e["kind"] == "test.end" and e.get("rerun") is True
+                    for e in by_proof.get(retry.proof_id, ())
+                ):
+                    covered.add(retry.proof_id)
+        if recorded.get((plan.id, case.id), set()) - covered:
+            errors.append(f"{case.id}: missing recorded UI attempt in report")
         for test in tests:
             events = by_proof.get(test.proof_id, [])
             starts = [e for e in events if e["kind"] == "test.start"]
             if len(starts) != 1 or starts[0].get("plan_digest") != plan.digest:
                 errors.append(f"{test.nodeid}: missing or changed approved UI plan")
                 continue
-            seen = {
-                e["assertion_id"]: e
-                for e in events
-                if e["kind"] == "assertion" and e.get("assertion_id")
-            }
+            start = starts[0]
+            if (
+                test.project_id != start.get("project_id")
+                or test.case_id != start.get("case_id")
+                or test.variant_id != start.get("variant_id")
+                or test.attempt_id != start.get("attempt_id")
+                or test.parameters != start.get("parameters", {})
+                or not isinstance(start.get("plan"), dict)
+                or start["plan"].get("id") != plan.id
+            ):
+                errors.append(f"{test.nodeid}: report does not match the recorded UI attempt")
+            declared, problem = assertion_inventory(starts[0])
+            if problem:
+                errors.append(f"{test.nodeid}: {problem}")
+            evidence = index_attempt(events, starts[0], ui=True)
+            if evidence.error:
+                errors.append(f"{test.nodeid}: {evidence.error}")
+            seen = {key: items[-1] for key, items in evidence.observed.items()}
             terminal = next((e for e in reversed(events) if e["kind"] == "test.end"), {})
             if terminal.get("status") in ("skipped", "aborted", "not_run"):
                 errors.append(f"{test.nodeid}: approved UI scenario ended as {terminal['status']}")
@@ -495,13 +511,8 @@ def _review_plan(
                     a.id: persistence[a.id].declaration() for a in specs if a.id in persistence
                 }
                 if complete:
-                    declarations = {
-                        a["id"]: a.get("persistence")
-                        for a in starts[0].get("assertions", [])
-                        if isinstance(a, dict) and a.get("id")
-                    }
                     for aid, declaration in complete.items():
-                        if declarations.get(aid) != declaration:
+                        if declared.get(aid, {}).get("persistence") != declaration:
                             errors.append(
                                 f"{test.nodeid} / {aid}: missing or changed persistence rule"
                             )
@@ -513,6 +524,13 @@ def _review_plan(
             for spec in specs:
                 observation = seen.get(spec.id, {})
                 label = f"{test.nodeid} / {spec.id}"
+                item = declared.get(spec.id, {})
+                if (
+                    item.get("required", True) is not True
+                    or item.get("claim_id") != spec.claim_id
+                    or item.get("oracle") != spec.oracle
+                ):
+                    errors.append(f"{label}: missing or changed approved declaration")
                 if spec.id in interrupted:
                     errors.append(f"{label}: unexpected test API request during UI check")
                 matches = (
@@ -556,14 +574,10 @@ def _review_plan(
                     if rule.get("unique") and expected.get("unique") is not True:
                         errors.append(f"{label}: missing unique text proof")
                 if rule["check"] == "expect_value":
-                    declared = [
-                        a.get("expected")
-                        for a in starts[0].get("assertions", [])
-                        if isinstance(a, dict) and a.get("id") == spec.id
-                    ]
-                    if observation["expected"].get("value_from_plan") is not True or declared != [
-                        spec.expected
-                    ]:
+                    if (
+                        observation["expected"].get("value_from_plan") is not True
+                        or item.get("expected") != spec.expected
+                    ):
                         errors.append(f"{label}: expected exact plan value")
                 if not failed and rule["check"] in ("expect_enabled", "expect_disabled"):
                     enabled = rule["check"] == "expect_enabled"

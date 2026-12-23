@@ -342,16 +342,47 @@ def test_action_owner_is_a_real_browser_context(observed, other):
         ex.engine = main
         ex.expect_together("offer", FIELDS)
         plan = PlanSpec.from_dict(plan_doc())
-        for event in events:
-            event.update(proof_id="proof", plan_digest=plan.digest)
-        test = SimpleNamespace(plan_id="rows", case_id="one", proof_id="proof", nodeid="case")
-        run = SimpleNamespace(project_id="audit", events=events, tests=[test])
+        # Exercise the report projection with a complete attempt, keeping both
+        # browser contexts and all recorded actions exactly as emitted.
+        events.append({"kind": "test.end", "status": "passed"})
+        for i, event in enumerate(events, 2):
+            event.update(
+                v="testence/2",
+                run="row",
+                run_id="row",
+                worker="controller",
+                seq=i,
+                event_id=f"controller:{i}",
+                project_id="audit",
+                case_id="one",
+                variant_id="default",
+                attempt_id="attempt-controller-1",
+                test="case",
+                parameters={},
+                proof_id="proof",
+                plan_digest=plan.digest,
+                policy_digest=events[0]["policy_digest"],
+                test_digest="sha256:" + "b" * 64,
+            )
+        meta = dict(
+            v="testence/2", run="row", run_id="row", worker="controller", project_id="audit"
+        )
+        n = len(events) + 2
+        run = LoadedRun.from_events(
+            [
+                dict(meta, kind="run.start", event_id="controller:1", seq=1),
+                *events,
+                dict(meta, kind="run.end", event_id=f"controller:{n}", seq=n, status="passed"),
+            ]
+        )
         errors = ui_plan_errors(run, plan)
         if other:
             assert len(errors) == 3
             assert all("missing ordered UI action" in e for e in errors)
         else:
             assert errors == []
+            run.events[:] = [e for e in run.events if e["kind"] != "test.end"]
+            assert any("missing attempt end" in e for e in ui_plan_errors(run, plan))
     finally:
         ex.engine = main
         sibling.stop()

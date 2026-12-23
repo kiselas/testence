@@ -289,6 +289,17 @@ assertion per executed variant. UI proof requires a built-in engine. Omitting
 a scenario or replacing UI with API fails quality. The receipt includes
 `quality.ui_plan`. The `proven` mode still needs negative controls.
 
+Each recorded attempt must have its own result. The reviewer compares the
+report with the recorded variants, checks each required declaration against
+the plan and binds UI observations and linked reads to the same attempt.
+A repeated assertion ID or a second variant borrowing the first one's result
+fails review. An earlier failed attempt may appear under its final result.
+
+To detect a variant missing from every run, keep a separate [reviewed
+inventory](ci.md) and use `--variant-inventory` with `--quality-mode proven`.
+Derive the expected variants from the agreed cases before running tests.
+`--require-variant-proof` alone only covers variants present in the evidence.
+
 To catch a check on an unrelated element, add a rule for each important result
 at the PlanSpec root. Here the click must precede the text check.
 

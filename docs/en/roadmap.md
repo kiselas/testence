@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-275](../audits/2026-12-23/attempt-integrity/README.md) · The reviewed plan rejected all 27 Save mutations.
+Two recorded variants exposed 49 further mismatches, including nine
+report edits. A variant absent from both the summary and the ledger
+still needs an independent expected inventory.
+
 [S8-274](../audits/2026-12-23/playwright-diagnostics/README.md) · Refreshing one of 1,000 rows was 11.59% faster
 across 24 Chromium pairs. The separate scoped field experiment saved
 7.75%. Recheck the smaller table where scoped p95 rose from 473.59 ms

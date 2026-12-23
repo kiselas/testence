@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from testence.assurance import evaluate_attempt
 from testence.contracts import PlanSpec, load_plan
 from testence.contracts._validation import ContractError
 from testence.debug import debug
@@ -64,6 +65,148 @@ def test_exact_transition_and_intermediate_api_read_are_valid(valid):
     root, events = valid
     plan = load_plan(root / "plan.json")
     assert not ui_plan_errors(LoadedRun.from_events(events), plan)
+
+
+@pytest.mark.parametrize("aid", ["a.visible", "a.stored"])
+@pytest.mark.parametrize("field", ["variant_id", "worker", "parameters", "attempt_id"])
+def test_other_variant_cannot_supply_a_whole_ui_check_or_api_observation(valid, aid, field):
+    root, events = valid
+    run = LoadedRun.from_events(deepcopy(events))
+    plan = load_plan(root / "plan.json")
+    assert not ui_plan_errors(run, plan)
+    starts = [e for e in run.events if e["kind"] == "test.start"]
+    a, b = starts
+    assert a["variant_id"] != b["variant_id"] and a["parameters"] != b["parameters"]
+    for selected, other in ((a, b), (b, a)):
+        rows = [e for e in run.events if e.get("proof_id") == selected["proof_id"]]
+        end = next(e for e in rows if e["kind"] == "test.end")
+        observed = next(e for e in rows if e.get("assertion_id") == aid)
+        change = [observed]
+        if aid == "a.visible":
+            change.extend(
+                e
+                for e in rows
+                if e["kind"] in {"step.start", "step.end"} and e["step"] == observed["step"]
+            )
+            assert len(change) == 3
+        # A scheduler may assign both variants to one worker.
+        foreign = other[field] if selected[field] != other[field] else "another-worker"
+        for event in change:
+            event[field] = foreign
+        state = evaluate_attempt(rows, end)
+        assert state["assurance"] == "unverified"
+        # The approved persistence rule depends on a.visible after the click.
+        if aid == "a.visible":
+            assert state["observed_required_assertions"] == 1
+            assert any(
+                "unverified persistence a.stored" in msg for msg in state["assurance_reasons"]
+            )
+        else:
+            assert state["observed_required_assertions"] == 2
+        assert state["required_assertions"] == 3
+        assert any("different attempt" in e for e in ui_plan_errors(run, plan))
+        for event in change:
+            event[field] = selected[field]
+        assert evaluate_attempt(rows, end)["assurance"] == "verified"
+        assert not ui_plan_errors(run, plan)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "proof_id",
+        "variant_id",
+        "parameters",
+        "attempt_id",
+        "project_id",
+        "case_id",
+        "double",
+        "lost",
+        "folded",
+    ],
+)
+def test_report_cannot_hide_or_relabel_a_recorded_variant(valid, change):
+    root, events = valid
+    plan = load_plan(root / "plan.json")
+    run = LoadedRun.from_events(deepcopy(events))
+    a, b = run.tests
+    if change == "double":
+        run.tests[:] = [a, a]
+    elif change in {"lost", "folded"}:
+        run.tests.remove(b)
+        if change == "folded":
+            a.reruns.append(b)
+    else:
+        other = getattr(a, change)
+        setattr(b, change, other if other != getattr(b, change) else "different")
+    assert ui_plan_errors(run, plan)
+
+
+def test_report_preserves_a_recorded_rerun_under_the_same_variant(valid):
+    root, events = valid
+    plan = load_plan(root / "plan.json")
+    rows = deepcopy(events)
+    start = next(e for e in rows if e["kind"] == "test.start")
+    # Model a setup failure in the report only. The prior attempt supplies no checks.
+    prior = dict(
+        start,
+        attempt_id=start["attempt_id"].rsplit("-", 1)[0] + "-0",
+        proof_id="prior-attempt",
+        event_id="prior-start",
+    )
+    end = dict(prior, kind="test.end", event_id="prior-end", rerun=True, status="failed")
+    pos = rows.index(start)
+    rows[pos:pos] = [prior, end]
+    run = LoadedRun.from_events(rows)
+    assert len(run.tests) == 2 and sum(len(t.reruns) for t in run.tests) == 1
+    assert next(t.reruns[0] for t in run.tests if t.reruns).status == "failed"
+    assert not ui_plan_errors(run, plan)
+
+
+@pytest.mark.parametrize("kind", ["api.request", "persistence.write", "oracle"])
+@pytest.mark.parametrize("field", ["parameters", "plan_digest", "test_digest", "policy_digest"])
+def test_linked_evidence_must_match_the_reviewed_variant(valid, kind, field):
+    root, events = valid
+    plan = load_plan(root / "plan.json")
+    run = LoadedRun.from_events(deepcopy(events))
+    start = next(e for e in run.events if e["kind"] == "test.start")
+    rows = [e for e in run.events if e.get("proof_id") == start["proof_id"]]
+    end = next(e for e in rows if e["kind"] == "test.end")
+    link = next(e["persistence"] for e in rows if e.get("assertion_id") == "a.stored")
+    if kind == "api.request":
+        target = next(e for e in rows if e.get("event_id") == link["read_id"])
+    else:
+        target = next(
+            e for e in rows if e["kind"] == kind and (kind != "oracle" or e.get("persistence"))
+        )
+    assert target["kind"] == kind
+    target[field] = {"variant": "foreign"} if field == "parameters" else "different"
+    state = evaluate_attempt(rows, end)
+    assert state["assurance"] == "unverified"
+    assert state["observed_required_assertions"] == 2
+    assert any("unverified persistence" in msg for msg in ui_plan_errors(run, plan))
+
+
+@pytest.mark.parametrize("aid", ["a.visible", "a.stored"])
+@pytest.mark.parametrize("change", ["optional", "alias", "missing", "oracle", "claim", "integer"])
+def test_approved_inventory_cannot_be_rewritten_behind_the_same_plan_digest(valid, aid, change):
+    root, events = valid
+    run = LoadedRun.from_events(deepcopy(events))
+    plan = load_plan(root / "plan.json")
+    start = next(e for e in run.events if e["kind"] == "test.start")
+    items = start["assertions"]
+    item = next(i for i in items if i["id"] == aid)
+    if change == "alias":
+        items.append({**item, "required": False})
+    elif change == "missing":
+        items.remove(item)
+    elif change == "claim":
+        item["claim_id"] = "other"
+    elif change == "oracle":
+        item["oracle"] = "custom"
+    else:
+        item["required"] = 1 if change == "integer" else False
+    assert any("declaration" in e for e in ui_plan_errors(run, plan))
 
 
 @pytest.mark.parametrize(
