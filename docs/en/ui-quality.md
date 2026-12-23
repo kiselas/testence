@@ -1,5 +1,22 @@
 # Reviewing a UI test
 
+## Correlating actions across devices
+
+Call `ex.record_browser_context()` before the first observed action in a
+multi-device test. It returns an opaque ID and enables `browser_context`
+on subsequent typed operations in this `Actions` instance. Use the same
+instance across engine switches. For example, collect the current ID on
+both sides of a form submission with `ex.note("begin form",
+browser_context=ex.record_browser_context())` and an equivalent end note.
+Require both notes and both edges of the completed click to agree. Check
+that independent devices use distinct IDs within the same attempt.
+
+An ID follows an engine instance. Tabs on that engine share it. A new
+`Actions` instance starts a separate mapping. Earlier operations cannot
+be labeled retroactively. A note alone cannot prove a gesture, a network
+response, an authenticated identity or a visible change. Keep those
+checks separate and never copy form values into notes.
+
 ## Checking properties of a single card
 
 For `expect_together`, use one unique outer row. A CSS row can be a

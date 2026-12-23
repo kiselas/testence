@@ -132,16 +132,21 @@ class _EngineOperation:
     preset: bool | None = None
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        fields: dict[str, Any] = {
             "producer": self.producer,
             "engine_type": self.engine_type,
             "method": self.method,
             "dispatch": self.dispatch,
-            **({"together": self.together} if self.together else {}),
-            **({"browser_context": self.browser_context} if self.browser_context else {}),
-            **({"ticks": self.ticks} if self.ticks is not None else {}),
-            **({"preset": self.preset} if self.preset is not None else {}),
         }
+        if self.together:
+            fields["together"] = self.together
+        if self.browser_context:
+            fields["browser_context"] = self.browser_context
+        if self.ticks is not None:
+            fields["ticks"] = self.ticks
+        if self.preset is not None:
+            fields["preset"] = self.preset
+        return fields
 
     def invoke(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         try:
@@ -441,6 +446,15 @@ class Actions:
         return method  # type: ignore[no-any-return]
 
     # -- primitives ------------------------------------------------------------
+
+    def record_browser_context(self) -> str:
+        """Enable context IDs on subsequent typed operations and return the current ID.
+
+        Call before the first action to correlate. IDs follow engine instances
+        within this Actions object. Tabs on one engine share an ID. The ID
+        identifies neither a user nor an authenticated session.
+        """
+        return self._context_id(self.engine)
 
     def _context_id(self, engine: Engine) -> str:
         """One opaque identity per engine in this test, even when switching back."""

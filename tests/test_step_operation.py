@@ -229,6 +229,38 @@ class ClockEngine(RecordingEngine):
         self.calls.append(None)
 
 
+def test_explicit_context_recording_starts_at_call_and_follows_identity(tmp_path):
+    class EqualEngine(ClockEngine):
+        def __eq__(self, other):
+            return True
+
+    writer = EvidenceWriter(tmp_path, worker="")
+    primary = EqualEngine()
+    ex = Actions(primary, writer, "switch")
+    target = Target("css", "#submit")
+    ex.click(target)
+    first = ex.record_browser_context()
+    assert first and first == ex.record_browser_context()
+    ex.click(target)
+    ex.engine = EqualEngine()
+    ex.fill(target, "synthetic-input")
+    second = ex.record_browser_context()
+    assert second and second != first
+    ex.clock.run_for(0)
+    ex.engine = primary
+    ex.click(target)
+    assert ex.record_browser_context() == first
+    events = _events(writer)
+    assert all("browser_context" not in e["operation"] for e in events[:2])
+    assert [e["operation"]["browser_context"] for e in events[2:]] == (
+        [first] * 2 + [second] * 4 + [first] * 2
+    )
+    for event in events:
+        validate_document(event, "evidence.schema.json")
+    assert "synthetic-input" not in writer.path.read_text(encoding="utf-8")
+    assert Actions(primary, writer, "new").record_browser_context() not in {first, second}
+
+
 def test_clock_context_is_per_engine_and_never_records_arbitrary_moments(tmp_path):
     writer = EvidenceWriter(tmp_path, worker="")
     primary = ClockEngine()
