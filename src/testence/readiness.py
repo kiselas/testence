@@ -34,6 +34,7 @@ _BUILTIN_ORACLES = {
 }
 _CHECK_TYPES = frozenset({"env", "file", "http"})
 _HttpParameters = tuple[str, set[int], int]
+_REDIRECTS = frozenset({301, 302, 303, 307, 308})
 
 
 class ReadinessError(ValueError):
@@ -161,6 +162,7 @@ def _load_config(settings: Settings, plan: PlanSpec) -> ReadinessConfig:
                 "status",
                 "timeout_ms",
                 "connect_timeout_ms",
+                "redirects",
                 "json_pointer",
                 "equals",
                 "fix",
@@ -380,6 +382,42 @@ def _run_check(
     return _http_get(check, settings, url, statuses, timeout_ms)
 
 
+def _route(url: str) -> str:
+    parts = urlsplit(url)
+    return (parts.path or "/") + ("?" + parts.query if parts.query else "")
+
+
+def _validate_redirects(check: dict[str, Any], url: str) -> None:
+    moves = check["redirects"]
+    label = f"readiness check {check['id']}.redirects"
+    if not isinstance(moves, list) or len(moves) > 10:
+        raise ReadinessError(f"{label} must be a list of up to ten expected hops")
+    seen = {_route(url)}
+    for i, move in enumerate(moves):
+        if (
+            not isinstance(move, dict)
+            or move.keys() != {"status", "target"}
+            or type(move["status"]) is not int
+            or move["status"] not in _REDIRECTS
+        ):
+            raise ReadinessError(f"{label}[{i}] requires a redirect status and target")
+        target = move["target"]
+        if (
+            not isinstance(target, str)
+            or not target.startswith("/")
+            or target.startswith("//")
+            or not re.fullmatch(r"[!-~]+", target)
+            or "#" in target
+            or "\\" in target
+            or target in seen
+            or _route(urljoin(url, target)) != target
+        ):
+            raise ReadinessError(
+                f"{label}[{i}] requires a unique absolute path with optional query"
+            )
+        seen.add(target)
+
+
 def _http_parameters(check: dict[str, Any], settings: Settings) -> _HttpParameters:
     if "url" in check and "path" in check:
         raise ReadinessError(f"readiness check {check['id']} needs exactly one of url or path")
@@ -399,6 +437,8 @@ def _http_parameters(check: dict[str, Any], settings: Settings) -> _HttpParamete
         )
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ReadinessError(f"readiness check {check['id']} URL must use http or https")
+    if "redirects" in check:
+        _validate_redirects(check, url)
     statuses_raw = check.get("status", 200)
     values = statuses_raw if isinstance(statuses_raw, list) else [statuses_raw]
     if not values or not all(type(item) is int and 100 <= item <= 599 for item in values):
@@ -441,22 +481,27 @@ def _http_parameters(check: dict[str, Any], settings: Settings) -> _HttpParamete
     return url, set(values), timeout_ms
 
 
-class _LoopbackHandler(urllib.request.HTTPSHandler, urllib.request.HTTPHandler):
+class _LazyHTTPS(urllib.request.HTTPSHandler):
+    """Create the default TLS context only if a request actually needs HTTPS."""
+
+    def __init__(self, context: ssl.SSLContext | None):
+        urllib.request.AbstractHTTPHandler.__init__(self)
+        self.context = context
+
+    def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(http.client.HTTPSConnection, req, context=self.context)
+
+
+class _LoopbackHandler(_LazyHTTPS, urllib.request.HTTPHandler):
     """Limit TCP setup on the original direct request only, before TLS or HTTP."""
 
     def __init__(
         self, request: urllib.request.Request, limit: float, context: ssl.SSLContext | None
     ):
-        # Let HTTPSConnection create its default context on demand. Building a
-        # certificate store for every plain HTTP probe would dominate local GETs.
-        urllib.request.AbstractHTTPHandler.__init__(self)
-        self.context = context
+        super().__init__(context)
         self.request = request
         self.host = request.host
         self.limit = limit
-
-    def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
-        return self.do_open(http.client.HTTPSConnection, req, context=self.context)
 
     def do_open(self, http_class: Any, req: urllib.request.Request, **kwargs: Any) -> Any:
         if (
@@ -488,6 +533,64 @@ class _LoopbackHandler(urllib.request.HTTPSHandler, urllib.request.HTTPHandler):
         return super().do_open(connection, req, **kwargs)
 
 
+class _NoFollow(urllib.request.HTTPRedirectHandler):
+    """Return each redirect response intact so the caller can decide before the next GET."""
+
+    def http_error_302(self, req: Any, fp: Any, code: int, msg: str, headers: Any) -> Any:
+        return fp
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+class _RedirectRejected(Exception):
+    pass
+
+
+def _open_reviewed(
+    request: urllib.request.Request,
+    check: dict[str, Any],
+    timeout: float,
+    context: ssl.SSLContext | None,
+) -> Any:
+    moves = check["redirects"]
+    origin = _origin(request.full_url)
+    handlers: list[Any] = [_NoFollow()]
+    if "connect_timeout_ms" in check:
+        handlers.append(_LoopbackHandler(request, check["connect_timeout_ms"] / 1000, context))
+    else:
+        handlers.append(_LazyHTTPS(context))
+    opener = urllib.request.build_opener(*handlers)
+    index = 0
+    while True:
+        try:
+            response = opener.open(request, timeout=timeout)
+        except urllib.error.HTTPError as error:
+            response = error
+        if response.status not in _REDIRECTS:
+            if index != len(moves):
+                response.close()
+                raise _RedirectRejected(f"missing redirect at hop {index + 1}")
+            return response
+        with response:
+            code = response.status
+            locations = response.headers.get_all("Location", [])
+            if len(locations) != 1 or response.headers.get("URI") is not None:
+                raise _RedirectRejected(f"invalid redirect at hop {index + 1}")
+            location = locations[0]
+            if not re.fullmatch(r"[!-~]+", location) or "#" in location or "\\" in location:
+                raise _RedirectRejected(f"invalid redirect at hop {index + 1}")
+            try:
+                url = urljoin(request.full_url, location)
+            except ValueError:
+                raise _RedirectRejected(f"invalid redirect at hop {index + 1}") from None
+            if _origin(url) != origin:
+                raise _RedirectRejected("redirected to another origin")
+            if index >= len(moves) or moves[index] != {"status": code, "target": _route(url)}:
+                raise _RedirectRejected(f"unexpected redirect at hop {index + 1}")
+        index += 1
+        request = urllib.request.Request(url, method="GET")
+
+
 def _http_get(
     check: dict[str, Any], settings: Settings, url: str, statuses: set[int], timeout_ms: int
 ) -> tuple[bool, str]:
@@ -499,23 +602,36 @@ def _http_get(
         context = ssl.create_default_context(cafile=settings.ca_bundle)
     request = urllib.request.Request(url, method="GET")
     try:
-        if "connect_timeout_ms" in check:
+        if "redirects" in check:
+            response = _open_reviewed(request, check, timeout_ms / 1000, context)
+        elif "connect_timeout_ms" in check:
             handler = _LoopbackHandler(request, check["connect_timeout_ms"] / 1000, context)
             response = urllib.request.build_opener(handler).open(request, timeout=timeout_ms / 1000)
         else:
             response = urllib.request.urlopen(request, timeout=timeout_ms / 1000, context=context)
+    except _RedirectRejected as exc:
+        return False, f"GET {report_url} {exc}"
     except urllib.error.HTTPError as exc:
         response = exc
     except (OSError, TimeoutError) as exc:
         return False, f"GET {report_url} failed: {type(exc).__name__}"
-    # A redirect to another host lets that host answer for the target, while the
-    # report names only the configured URL. The check carries no credentials, so
-    # refusing the answer is enough; ApiClient refuses the redirect itself.
     final_url = str(getattr(response, "url", "") or url)
-    if _origin(final_url) != _origin(url):
-        response.close()
-        return False, f"GET {report_url} redirected to another origin"
     with response:
+        # urllib records followed redirects on the original Request, including
+        # a detour that ends at the original address. Also check the final path
+        # for openers that return a different URL without populating this map.
+        # A byte-identical URL needs no second origin or route parse. The
+        # independent history check is still mandatory on a round trip.
+        changed = final_url != url
+        if changed and _origin(final_url) != _origin(url):
+            return False, f"GET {report_url} redirected to another origin"
+        if getattr(request, "redirect_dict", None):
+            return False, f"GET {report_url} unexpected redirect"
+        moves = check.get("redirects")
+        if changed or moves:
+            expected = moves[-1]["target"] if moves else _route(url)
+            if _route(final_url) != expected:
+                return False, f"GET {report_url} unexpected redirect"
         status = int(response.status)
         body = response.read(1_048_577)
     if status not in statuses:

@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-270](../audits/2026-12-23/readiness-redirects/README.md) · Readiness
+rejects undeclared redirects even on a round trip. With `"redirects": []`
+four probes stopped before a delayed login page in 18.8 instead of 291.5 ms
+with an artificial 60 ms delay per page. Next, check the content of direct
+200 responses.
+
 [S8-269](../audits/2026-12-23/readiness-guards/opener.md) · With a healthy
 local service the separate connection limit added 5.60–19.75 ms per
 26 probes in paired runs. Reusing the opener in a prototype reduced

@@ -267,6 +267,37 @@ JSON booleans are distinct from numbers even inside arrays and objects.
 Use UTF-8 JSON with unique keys. Specify exactly one HTTP target
 (`path` or `url`). An environment check must name at least one variable.
 
+A 200 from a login page after a redirect no longer establishes readiness.
+Without `redirects`, the regular urllib path may follow a redirect before
+the check rejects the answer. To stop before following **any** redirect,
+set `"redirects": []`. If a route is expected to move, specify every
+required hop in order. For example, this check requires a single 307
+and then a 200 with a JSON boolean at `/ready`.
+
+```json
+{
+  "id": "cart",
+  "type": "http",
+  "path": "/cart",
+  "redirects": [{"status": 307, "target": "/cart/?scope=example"}],
+  "status": 200,
+  "json_pointer": "/ready",
+  "equals": true
+}
+```
+
+Each target is an origin-relative path starting with a single slash,
+including the exact query string. Encode non-ASCII characters. No fragments,
+repeated targets or changes of origin. Up to ten hops with codes 301, 302,
+303, 307 and 308 are supported. A missing, extra or different hop fails.
+The terminal response must still meet the original status and body checks.
+A direct 200 alone does not establish which content was returned.
+
+An explicit list uses a dedicated opener that checks each hop before
+following it. Review the proxy and TLS configuration separately if you rely
+on an application-installed opener. Update reviewed readiness digests
+after reviewing a change to the list. Plans using this option require S8-270.
+
 For an already started local service, an HTTP check can set a separate
 TCP connection limit in milliseconds, for example
 `{"id":"local","type":"http","url":"http://127.0.0.1:8000/health","connect_timeout_ms":500,"timeout_ms":5000}`.
