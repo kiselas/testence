@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-273](../audits/2026-12-23/ui-client/actions.md) · An isolated
+prototype caught 470 affected bindings across 255 injected writes
+before result checks. All 109 focused tests passed. Review 29 findings
+in CORE-282 and CORE-283 involving negative API tests and one session
+boundary in CORE-322 before adopting this policy.
+
 [S8-272](../audits/2026-12-23/ui-client/README.md) · Detected all 260
 test client write or unknown-method events inside checks in CORE-134
 and CORE-342. All 156 read controls preserved their verdicts. Next,
