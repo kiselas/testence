@@ -159,6 +159,7 @@ ex.wait_for_view([
 | `--testence-schedule longest-first` | самые долгие модули первыми под xdist |
 | `--testence-schedule balanced` | [распределение начальной очереди](configuration.md#распределение-начальной-очереди) по истории, для помеченных групп используйте `--dist loadgroup` |
 | `--testence-control NAME` | негативный контроль |
+| `--testence-variant-inventory FILE` | [сверка вариантов до запуска](ci.md#сверка-вариантов-до-запуска), включая локальный xdist |
 | `--testence-runs-root DIR` | куда пишутся прогоны |
 | `--testence-allure-results DIR`, `--testence-empty-testplan`, `--testence-testplan-unresolved` | Allure и TestOps |
 | `--testence-full-trace` | все кадры трассировки |

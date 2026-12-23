@@ -207,6 +207,31 @@ blunt for `proven` to say much ([ADR-0033](adr/0033-negative-proof.md#tripwire))
 warning does not change the exit code. Each control costs one more run, and some
 claims have no honest control, so `proven` is a stricter level for the claims that matter most, not the default.
 
+### Checking selection before setup
+
+Use the reviewed inventory described below to stop an incomplete run before
+pytest starts fixtures. Pass the file to pytest itself. A separate collection
+process is unnecessary.
+
+```bash
+pytest -n 4 --testence-headless --testence-variant-inventory reviewed.json
+```
+
+The check compares the set of project, plan, case, variant and required claim
+bindings after selection. Several tests can contribute to one binding. It
+cannot detect the loss of one of two tests proving exactly the same binding.
+Tests without a PlanSpec supply no bindings. For a deliberate subset use an
+independently reviewed inventory of that subset. With a full inventory a
+partial selection fails. Keep the reviewed file outside test authors' control.
+
+An unreadable file or mismatch produces a collection error and pytest exit 4.
+With xdist the controller checks the inventory once and compares each worker's
+ordered bindings and plan digests before dispatch. Workers need access to the
+controller's temporary directory. Missing worker data fails the check.
+Collection cannot verify browser actions or an actual result. Keep the final
+`ci evaluate --quality-mode proven --ui-plan plan.json --variant-inventory reviewed.json`
+check with its negative runs.
+
 ### Negative proof by variant
 
 With negative runs the summary shows both claims and variant-claim bindings.

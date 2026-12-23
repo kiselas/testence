@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-278](../audits/2026-12-23/collection-guard/README.md) · Pytest can compare selected variants with a reviewed
+inventory before setup. Four workers rejected three defective 1,000-case
+collections, including a different mapping under identical pytest IDs on one
+worker. All 12 variants detected a broken button in Chromium.
+
 [S8-277](../audits/2026-12-23/variant-inventory/collect.md) · A collect-only prototype read and compared
 1,000 bindings in 5.84 ms median. All eight faulty sets were detected.
 Check shared claims, partial runs and worker collection before integration.

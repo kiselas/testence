@@ -120,6 +120,11 @@ def close_warm_engine() -> None:
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("testence")
     group.addoption(
+        "--testence-variant-inventory",
+        metavar="FILE",
+        help="check the selected required PlanSpec bindings against a reviewed inventory before setup",
+    )
+    group.addoption(
         "--testence-fixture-timing",
         action="store_true",
         help="measure fixture setup and request finalizers by scope and name",
@@ -250,6 +255,11 @@ def pytest_configure(config: pytest.Config) -> None:
         raise pytest.UsageError("--testence-control cannot be combined with --testence-reruns")
     if reruns and not config.pluginmanager.has_plugin("testence-reruns"):
         config.pluginmanager.register(Reruns(reruns), "testence-reruns")
+    inventory = config.getoption("--testence-variant-inventory", default=None)
+    if inventory is not None:
+        from .variant_collection import VariantCollection
+
+        config.pluginmanager.register(VariantCollection(inventory), "testence-variant-inventory")
     config.stash[_RECORD_KEY] = _asked_to_record(config)
     try:
         from testence import allure_hooks
@@ -346,6 +356,7 @@ def _asked_to_record(config: pytest.Config) -> bool:
 #: Options that configure a Testence session. The two Allure test plan policies are
 #: not among them: they only matter to a session that is already recording.
 _RECORDING_OPTIONS = (
+    "--testence-variant-inventory",
     "--testence-fixture-timing",
     "--testence-base-url",
     "--testence-profile",

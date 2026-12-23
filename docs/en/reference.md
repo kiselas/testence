@@ -159,6 +159,7 @@ document's light DOM.
 | `--testence-schedule longest-first` | slowest modules first under xdist |
 | `--testence-schedule balanced` | [balance the initial queue](configuration.md#balancing-the-initial-queue) using duration history, use `--dist loadgroup` for marked groups |
 | `--testence-control NAME` | a negative control |
+| `--testence-variant-inventory FILE` | [check selected bindings before setup](ci.md#checking-selection-before-setup), including local xdist |
 | `--testence-runs-root DIR` | where runs are written |
 | `--testence-allure-results DIR`, `--testence-empty-testplan`, `--testence-testplan-unresolved` | Allure and TestOps |
 | `--testence-full-trace` | keep every traceback frame |
