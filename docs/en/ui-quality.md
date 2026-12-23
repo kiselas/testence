@@ -54,6 +54,52 @@ Use `ci evaluate --quality-mode assurance --ui-plan ...` to enforce the reviewed
 rules. An execution result alone does not establish that the check ran
 on the intended device.
 
+## Check the contents of an HTML table
+
+Use `expect_table` for a nonempty result where sorting may change. The
+reviewed plan supplies the expected cells. Each occurrence counts. In this
+example two rows for the same employee must survive a new assignment.
+The required UI assertion `active` belongs to `launch`. Omit the separate
+free-text `expected` field. The plan must also declare the earlier required
+UI check `draft` in the same scenario.
+
+```json
+{
+  "x-testence-ui": {
+    "active": {
+      "check": "expect_table",
+      "target": "css='section.progress table'",
+      "columns": [1, 2, 4],
+      "rows": [
+        ["Sam", "Done", "1 / 1"],
+        ["Sam", "Learning", "1 / 3"],
+        ["Sam", "New", "0 / 1"]
+      ],
+      "actions_after": "draft",
+      "actions": [{"method": "click", "target": "css='button.launch'"}]
+    }
+  }
+}
+```
+
+```python
+ex.click(Target("css", "button.launch"))
+ex.expect_table(Target("css", "section.progress table"), assertion_id="active", claim_id="launch")
+```
+
+Use a simple CSS path to a single table. Columns are distinct, one-based
+cell positions. Each poll checks the entire body in one synchronous sample.
+The header and footer are excluded. Selected cells must have visible text.
+Comparison trims outer whitespace and preserves case and internal spacing.
+A hidden row or table copy cannot satisfy the check. Body spans, nested
+tables in selected cells, positional selectors and empty expectations are
+unsupported. Use a separate approved empty-state check for zero results.
+
+This checks the rendered body only. Check pagination totals, persistence
+and any separate roles independently. The assertion records counts and a
+digest. The selector receives the expected data. Use synthetic values.
+Browser traces, screenshots and other artifacts can contain page content.
+
 ## Checking properties of a single card
 
 For the `within` form of `expect_together`, use one unique outer row. A CSS row can be a

@@ -131,6 +131,9 @@ class _EngineOperation:
     ticks: int | str | None = None
     preset: bool | None = None
     by: str | None = None
+    # A table supplies its text-free fingerprint in the exact same sample.
+    # Never carry it to another step or serialize it as operation metadata.
+    snapshot: dict[str, Any] | None = None
 
     def to_json(self) -> dict[str, Any]:
         fields: dict[str, Any] = {
@@ -296,7 +299,10 @@ class Actions:
             **_step_source(self.test_id),
             **({"operation": _operation.to_json()} if _operation else {}),
         )
-        private_field = _operation is not None and _operation.method == "expect_value"
+        private_field = _operation is not None and _operation.method in (
+            "expect_value",
+            "expect_table",
+        )
         selection = _operation is not None and _operation.method == "select"
         started = time.perf_counter()
         try:
@@ -368,6 +374,7 @@ class Actions:
             intent,
             target,
             private_field=private_field or selection,
+            snapshot=_operation.snapshot if _operation else None,
         )
         if kept:
             self._annotations[-1]["fingerprint_kept"] = kept
@@ -385,7 +392,12 @@ class Actions:
         )
 
     def _fingerprint(
-        self, intent: str, target: Target | None, *, private_field: bool = False
+        self,
+        intent: str,
+        target: Target | None,
+        *,
+        private_field: bool = False,
+        snapshot: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any] | None, str]:
         """The element's fingerprint after a green step, and why none was taken.
 
@@ -404,7 +416,7 @@ class Actions:
             and self.store.holds(self.test_id, intent, target.describe())
         ):
             return None, "stored"
-        fingerprint = self.engine.element_fingerprint(target)
+        fingerprint = snapshot if snapshot is not None else self.engine.element_fingerprint(target)
         if private_field and fingerprint:
             # A textarea may contain its initial value, a select its option labels.
             fingerprint = {**fingerprint, "text": ""}
@@ -742,7 +754,7 @@ class Actions:
         target: Target,
         intent: str,
         expected: dict[str, Any],
-        check: Callable[[], None],
+        check: Callable[[], Any],
         assertion_id: str | None,
         claim_id: str | None,
     ) -> None:
@@ -773,7 +785,11 @@ class Actions:
                 button_state = method in ("expect_enabled", "expect_disabled")
                 if button_state:
                     self.engine.expect_visible(target)
-                check()
+                observed = check()
+                if method == "expect_table":
+                    if not isinstance(observed, dict) or observed.get("tag") != "table":
+                        raise RuntimeError("table observation unavailable")
+                    operation.snapshot = observed
                 # The control may have disappeared while its state was pending.
                 # Do not let a later reappearance stand in for the observed result.
                 if button_state and not self.engine.is_visible(target):
@@ -801,6 +817,33 @@ class Actions:
                         outcome=outcome,
                         step=step,
                     )
+
+    def expect_table(
+        self,
+        target: Target,
+        intent: str | None = None,
+        *,
+        assertion_id: str,
+        claim_id: str,
+        timeout_ms: int = 3000,
+    ) -> None:
+        """Check all visible body rows together using the exact columns and rows in the plan."""
+        from testence.engine.conditions import validate_wait
+        from testence.table import bind, declaration
+
+        validate_wait(timeout_ms=timeout_ms)
+        rule = bind(self._plan, target, assertion_id, claim_id)
+        self._ui_check(
+            "expect_table",
+            target,
+            intent or f"expect exact table at {target.describe()}",
+            declaration(rule),
+            lambda: self._engine_method("expect_table")(
+                target, rule["columns"], rule["rows"], timeout_ms
+            ),
+            assertion_id,
+            claim_id,
+        )
 
     def expect_together(
         self,

@@ -1,5 +1,12 @@
 # Roadmap
 
+[S8-265](../audits/2026-12-23/table/README.md) · Experimental
+[`expect_table`](ui-quality.md#check-the-contents-of-an-html-table) checks
+all rows in one sample against the reviewed plan. A 25-row synthetic
+comparison took 2.49 ms versus 337.70 ms across separate cell calls.
+In CORE-336 the existing custom code was faster. Both caught wrong progress.
+Next, measure duplicate timeout costs without skipping any observations.
+
 [S8-264](../audits/2026-12-23/select/schema.md) · The evidence schema
 now accepts all 264 typed step events in CORE-336, including 48 previously
 rejected selection events. All 48 malformed variants were rejected.

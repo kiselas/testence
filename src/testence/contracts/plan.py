@@ -231,7 +231,9 @@ class PlanSpec:
                 "transition_from" in entry
                 or "together" in entry
                 or "unique" in entry
-                or entry.get("check") in ("expect_value", "expect_count")
+                or entry.get("check") in ("expect_value", "expect_count", "expect_table")
+                or "rows" in entry
+                or "columns" in entry
                 or "context_from" in entry
                 or (
                     isinstance(entry.get("actions"), list)

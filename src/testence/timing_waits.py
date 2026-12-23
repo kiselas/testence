@@ -30,6 +30,7 @@ OPERATIONS = frozenset(OP_HINTS) | {
 }
 _OUTCOMES = ("ok", "failed", "unknown")
 _CONDITIONS = ("matched", "mismatch", "ambiguous", "unknown")
+_GROUPED = frozenset({"observe_together", "expect_table"})
 
 
 def summarize_operations(ledger: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -41,7 +42,7 @@ def summarize_operations(ledger: list[dict[str, Any]]) -> dict[str, dict[str, An
         outcome = "ok" if ok is True else "failed" if ok is False else "unknown"
         part = group["outcomes"].setdefault(outcome, {"n": 0, "ms": 0.0})
         rows = [group, part]
-        if entry["op"] == "observe_together" and ok is True:
+        if entry["op"] in _GROUPED and ok is True:
             condition = entry.get("condition")
             if condition not in _CONDITIONS:
                 condition = "unknown"
@@ -111,7 +112,7 @@ class WaitOutcomes:
                 self.invalid = True
                 return
             name = op if op in OPERATIONS else "other"
-            if op == "observe_together" and not self._read_conditions(group, parts.get("ok")):
+            if op in _GROUPED and not self._read_conditions(group, parts.get("ok")):
                 self.invalid = True
                 return
             n = duration = 0

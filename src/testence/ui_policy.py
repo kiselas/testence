@@ -13,6 +13,8 @@ from .contracts.plan import PlanSpec
 from .engine import BUILTIN_ENGINE_TYPES
 from .export import LoadedRun, Test
 from .persistence import persistence_errors, persistence_rules
+from .table import declaration as table_declaration
+from .table import validate as validate_table
 from .together import validate_groups
 
 _DOM_CHECKS = UI_CHECKS - {"expect_screenshot"}
@@ -26,6 +28,7 @@ _RULE_FIELDS = {
     "unique",
     "together",
 }
+_TABLE_FIELDS = _RULE_FIELDS | {"columns", "rows"}
 _ACTION_FIELDS = {"method", "target", "context_from"}
 _SELECT_FIELDS = _ACTION_FIELDS | {"by"}
 _ORDERED_METHODS = ("click", "fill", "select")
@@ -123,13 +126,15 @@ def ui_rules(plan: PlanSpec) -> dict[str, Any]:
     scoped = False
     for aid, raw in rules.items():
         spec = mapping(raw, aid)
-        known_fields(spec, _RULE_FIELDS, aid)
         check = text(spec, "check", aid)
+        known_fields(spec, _TABLE_FIELDS if check == "expect_table" else _RULE_FIELDS, aid)
         if check not in _DOM_CHECKS and not (check == "expect_count" and "together" in spec):
             raise ValueError(f"{aid}: expected a DOM check")
         if "unique" in spec and (spec["check"] != "expect_text" or spec["unique"] is not True):
             raise ValueError(f"{aid}.unique requires expect_text and literal true")
         text(spec, "target", aid)
+        if check == "expect_table":
+            validate_table(aid, spec)
         if "context_from" in spec:
             scoped = True
         actions = spec.get("actions", [])
@@ -166,6 +171,8 @@ def ui_rules(plan: PlanSpec) -> dict[str, Any]:
     if scoped:
         _validate_contexts(plan, rules, required, predecessors)
     for aid, rule in rules.items():
+        if rule["check"] == "expect_table" and expected[aid] is not None:
+            raise ValueError(f"{aid}: declare the expected cells only in rows")
         if rule["check"] == "expect_value" and not expected[aid]:
             raise ValueError(f"{aid}: expect_value requires exact plan value")
     consumed: set[str] = set()
@@ -272,6 +279,8 @@ def _binding_error(
             return "missing approved simultaneous UI proof"
     elif op["method"] != rule["check"] or step["target"] != rule["target"]:
         return "UI check or target differs from the approved plan"
+    elif rule["check"] == "expect_table" and observation["expected"] != table_declaration(rule):
+        return "table differs from the approved plan"
     return None
 
 

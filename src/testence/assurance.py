@@ -33,6 +33,7 @@ POLICY_DIGEST = _digest(DEFAULT_POLICY)
 UI_CHECKS = frozenset(
     {
         "expect_text",
+        "expect_table",
         "expect_value",
         "expect_visible",
         "expect_enabled",
@@ -239,6 +240,7 @@ def ui_steps(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Bind each UI observation to its own attempt and enclosing check step."""
     steps: dict[str, dict[str, Any]] = {}
     grouped: dict[str, dict[str, Any]] = {}
+    tables: dict[str, dict[str, Any]] = {}
     stack: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
     for event in events:
         kind = event.get("kind")
@@ -251,13 +253,20 @@ def ui_steps(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                 for a in inventory
                 if isinstance(a, dict) and isinstance(a.get("id"), str) and "simultaneous" in a
             }
+            tables = {
+                a["id"]: a
+                for a in inventory
+                if isinstance(a, dict) and isinstance(a.get("id"), str) and "table" in a
+            }
             # A second declaration can hide a conflicting owner or scope when
             # indexing by ID. Include ungrouped aliases of a grouped ID too.
-            if grouped and sum(
+            if (grouped or tables) and sum(
                 1
                 for a in inventory
-                if isinstance(a, dict) and isinstance(a.get("id"), str) and a["id"] in grouped
-            ) != len(grouped):
+                if isinstance(a, dict)
+                and isinstance(a.get("id"), str)
+                and (a["id"] in grouped or a["id"] in tables)
+            ) != len(grouped) + len(tables):
                 return {}
         elif kind == "step.start":
             stack.append((event, []))
@@ -322,6 +331,29 @@ def ui_steps(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                         or actual.get("unique") is not True
                     )
                 ):
+                    continue
+            if method == "expect_table" or tables:
+                declared = tables.get(str(check.get("assertion_id")))
+                if method == "expect_table":
+                    if (
+                        not declared
+                        or declared.get("claim_id") != check.get("claim_id")
+                        or declared.get("oracle") != "ui"
+                        or declared.get("required", True) is not True
+                        or not isinstance(expected, dict)
+                        or set(expected) != {"target", "table_digest", "row_count"}
+                        or type(expected["row_count"]) is not int
+                        or expected["row_count"] <= 0
+                        or not isinstance(expected["table_digest"], str)
+                        or not re.fullmatch("sha256:[a-f0-9]{64}", expected["table_digest"])
+                        or not _same_row_values(declared["table"], expected)
+                        or (
+                            outcome == "passed"
+                            and not _same_row_values(check.get("actual"), expected)
+                        )
+                    ):
+                        continue
+                elif declared:
                     continue
             if method == "expect_value":
                 actual = check.get("actual")

@@ -32,6 +32,7 @@ OP_HINTS = {
     "expect_settled": "Check layout shifts and transitions before measuring geometry.",
     "expect_count": "Check placeholders and duplicate elements in the active list.",
     "observe_together": "Check duplicate rows and whether all fields agree in one sample.",
+    "expect_table": "Check the visible row count, repeated values and selected columns.",
     "expect_enabled": "Check readiness and validation before the action.",
     "expect_disabled": "Check validation and the expected disabled state.",
     "expect_checked": "Check that the intended control accepted the change.",

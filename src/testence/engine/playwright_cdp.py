@@ -44,7 +44,7 @@ from playwright.sync_api import expect as pw_expect
 
 from testence._process import ProcessTree
 from testence.config import default_browser_channel
-from testence.engine import outcome_snapshot
+from testence.engine import outcome_snapshot, table
 from testence.engine.playwright_wait import (
     has_fixed_visibility_backoff,
     is_default_test_id,
@@ -598,6 +598,11 @@ class PlaywrightCdpEngine(Engine):
         playwright.selectors.register("testence_rendered", SELECTOR, content_script=True)
         playwright.selectors.register(
             "testence_scan", outcome_snapshot.SELECTOR, content_script=True
+        )
+        playwright.selectors.register(
+            "testence_table",
+            table.SELECTOR.replace("__FINGERPRINT__", self._FINGERPRINT_FN),
+            content_script=True,
         )
         if self.cdp_url:
             assert self._browser is not None
@@ -1895,6 +1900,28 @@ class PlaywrightCdpEngine(Engine):
                     f"expected text {text!r} {'exactly' if exact else 'within'} "
                     f"{target.describe()}, which did not appear"
                 ) from exc
+
+    def expect_table(
+        self, target: Target, columns: list[int], rows: list[list[str]], timeout_ms: int
+    ) -> dict[str, Any]:
+        """Check the complete table body, including exact multiplicities, in one sample."""
+        with self._timed("expect_table", target.describe()) as record:
+            deadline = time.monotonic() + timeout_ms / 1000
+            page = self._require_page()
+            scan = table.build_scan(self._scope or page, self._locate(target), columns, rows)
+            try:
+                snapshot = table.sample(page, scan, deadline)
+            except AssertionError:
+                record["condition"] = "mismatch"
+                raise
+            if (
+                not self._valid_fingerprint(snapshot)
+                or snapshot["tag"] != "table"
+                or snapshot["text"] != ""
+            ):
+                raise RuntimeError("invalid table snapshot")
+            record["condition"] = "matched"
+            return snapshot
 
     def observe_together(
         self, row: Target, checks: list[RowCheck], timeout_ms: int
