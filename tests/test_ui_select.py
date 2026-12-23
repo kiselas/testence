@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from testence.ci import QUALITY_FAILURE_EXIT, evaluate_ci
-from testence.contracts import PlanSpec, load_plan
+from testence.contracts import DocumentError, PlanSpec, load_plan, validate_document
 from testence.contracts._validation import ContractError
 from testence.debug import debug
 from testence.dsl import Actions
@@ -100,6 +100,27 @@ def test_time(ex):
     result = debug(root, "test_booking.py::test_time")
     assert result["exit_code"] == 0, result["output_tail"]
     return plan, result
+
+
+def test_evidence_schema_requires_select_mode_only_on_selections(selection):
+    _, result = selection
+    events = load_run(Path(result["run_dir"]))
+    edges = [e for e in events if e.get("operation", {}).get("method") == "select"]
+    assert len(edges) == 8
+    assert {e["operation"]["by"] for e in edges} == {"label", "value"}
+    for event in edges:
+        validate_document(event, "evidence.schema.json")
+        op = event["operation"]
+        for invalid in (
+            {k: v for k, v in op.items() if k != "by"},
+            {**op, "by": "index"},
+            {**op, "by": True},
+            {**op, "method": "click"},
+            {**op, "together": "row"},
+            {**op, "label": "unreviewed"},
+        ):
+            with pytest.raises(DocumentError):
+                validate_document({**event, "operation": invalid}, "evidence.schema.json")
 
 
 @pytest.fixture(scope="module")

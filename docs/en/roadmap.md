@@ -1,5 +1,9 @@
 # Roadmap
 
+[S8-264](../audits/2026-12-23/select/schema.md) · The evidence schema
+now accepts all 264 typed step events in CORE-336, including 48 previously
+rejected selection events. All 48 malformed variants were rejected.
+
 [S8-263](../audits/2026-12-23/academy-launch/README.md) · Three filtering
 stages in CORE-336 caught all 171 action substitutions. The three table
 reads took 8.5–9.2 ms in total. Evaluate a built-in single-sample row
