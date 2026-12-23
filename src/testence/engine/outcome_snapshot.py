@@ -33,6 +33,10 @@ SELECTOR = """(() => {
             events = undefined;
             return [result];
         }
+        if (token === 'fingerprint') {
+            events.push(JSON.stringify((__CURRENT_FINGERPRINT__)(root)));
+            return [];
+        }
         if (count === undefined) events.push(token);
         else if (++count <= 3) events.push(root.innerText ?? null);
         return [];
@@ -111,3 +115,14 @@ def describe(scope: Page | FrameLocator, locator: Locator) -> tuple[int, list[st
     ):
         raise ValueError("invalid match summary")
     return count, texts
+
+
+def fingerprint(scope: Page, locator: Locator) -> object:
+    """Capture a fresh diagnostic while the native locator is still resolved."""
+    scan = (
+        scope.locator("testence_scan=start")
+        .or_(locator.first.locator("testence_scan=fingerprint"))
+        .or_(scope.locator("testence_scan=end"))
+    )
+    raw = scan.get_attribute("data-scan", timeout=500)
+    return json.loads(raw) if raw else None

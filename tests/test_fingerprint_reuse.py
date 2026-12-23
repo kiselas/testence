@@ -482,6 +482,8 @@ def test_detached_snapshot_does_not_overwrite_green_baseline(
         assert known and known["id"] == "known"
         page.locator("button").evaluate("el => el.id='obsolete'")
         with monkeypatch.context() as patch:
+            # With tracing the diagnostic still travels through the match array.
+            patch.setattr(browser, "_tracing", True)
             patch.setattr(locator_cls, "evaluate_all", interrupted)
             actions.expect_visible(SAVE, "save")
         assert len(calls) == 1
@@ -567,3 +569,91 @@ def test_complex_attributes_stay_on_locator(browser, monkeypatch, selector):
     monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
     locator = browser._require_page().locator(selector)
     assert not playwright_wait.is_simple_css(locator, selector)
+
+
+def test_role_capture_uses_native_name_and_one_isolated_read(browser, monkeypatch):
+    from playwright.sync_api import Locator
+
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content("""<span id=label>Save</span>
+      <button hidden id=hidden>Save</button>
+      <button id=decoy aria-label=Other>Save</button>
+      <button id=main aria-labelledby=label>First</button>
+      <article></article>
+      <script>
+      document.querySelector("article").attachShadow({mode:"open"}).innerHTML =
+       '<button id=second aria-label=Save>Second</button>'
+      </script>""")
+    original = Locator.get_attribute
+    reads = []
+
+    def record(locator, name, **kwargs):
+        reads.append(name)
+        return original(locator, name, **kwargs)
+
+    monkeypatch.setattr(Locator, "get_attribute", record)
+    for expected in ("main", "second", None):
+        reference = browser._locate(SAVE).evaluate_all(browser._FIRST_FINGERPRINT) or {}
+        assert reference.get("id") == expected
+        reads.clear()
+        assert browser.element_fingerprint(SAVE) == reference
+        assert reads == ["data-scan"]
+        if expected:
+            page.locator("#" + expected).evaluate("el=>el.remove()")
+    page.set_content("<button>Save</button>")
+    page.evaluate("""() => { Object.defineProperty(Element.prototype, "id",
+        {get: () => 'page override'}) }""")
+    assert browser.element_fingerprint(SAVE)["id"] is None
+    page.goto("about:blank")
+
+
+@pytest.mark.parametrize("damage", ["interrupted", "malformed", "absent"])
+def test_failed_role_capture_never_falls_back(browser, monkeypatch, damage):
+    from playwright.sync_api import Locator
+
+    browser.native_page().set_content("<button>Save</button>")
+    calls = []
+
+    def broken(*args, **kwargs):
+        calls.append("read")
+        if damage == "interrupted":
+            raise RuntimeError("destroyed")
+        return '{"id":"obsolete"}' if damage == "malformed" else ""
+
+    monkeypatch.setattr(Locator, "get_attribute", broken)
+    monkeypatch.setattr(Locator, "evaluate_all", lambda *a, **kw: pytest.fail("replayed"))
+    assert browser.element_fingerprint(SAVE) == {}
+    assert calls == ["read"]
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        Target("label", 'City "A"', exact=True),
+        Target("placeholder", 'City "A"', exact=True),
+        Target("text", 'City "A"', exact=True),
+    ],
+)
+def test_semantic_snapshots_follow_live_native_matches(browser, target, monkeypatch):
+    from playwright.sync_api import Locator
+
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content("""<article></article>
+        <script>
+        document.querySelector("article").attachShadow({mode:"open"}).innerHTML =
+          '<label for=field>City "A"</label><input id=field placeholder="City &quot;A&quot;">'
+        </script>""")
+    for change in ("before", "after", None):
+        if change:
+            page.locator("label,input").evaluate_all(
+                "(nodes,c) => nodes.forEach(el => el.className=c)", change
+            )
+        else:
+            page.locator("article").evaluate("el=>el.remove()")
+        expected = browser._locate(target).evaluate_all(browser._FIRST_FINGERPRINT) or {}
+        assert expected.get("classes") == ([change] if change else None)
+        with monkeypatch.context() as patch:
+            patch.setattr(Locator, "evaluate_all", lambda *a, **kw: pytest.fail("main world"))
+            assert browser.element_fingerprint(target) == expected

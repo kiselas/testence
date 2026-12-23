@@ -597,7 +597,9 @@ class PlaywrightCdpEngine(Engine):
         # the first locator initializes Playwright's script on the open page.
         playwright.selectors.register("testence_rendered", SELECTOR, content_script=True)
         playwright.selectors.register(
-            "testence_scan", outcome_snapshot.SELECTOR, content_script=True
+            "testence_scan",
+            outcome_snapshot.SELECTOR.replace("__CURRENT_FINGERPRINT__", self._CURRENT_FINGERPRINT),
+            content_script=True,
         )
         if self.cdp_url:
             assert self._browser is not None
@@ -3228,8 +3230,9 @@ class PlaywrightCdpEngine(Engine):
 
         Returns ``{}`` when the element is absent — an expected outcome after a step
         that waited for something to disappear, not an error worth waiting for.
-        ``evaluate_all`` snapshots the current match set without auto-waiting and
-        avoids the old count-then-evaluate pair of browser round-trips.
+        Top-level semantic queries emit a result even for an absent match, without
+        bootstrapping a main-world script. Scoped or traced queries retain
+        the non-waiting ``evaluate_all`` path.
         """
         try:
             locator = self._locate(target)
@@ -3245,6 +3248,8 @@ class PlaywrightCdpEngine(Engine):
                 )
                 if not isinstance(fingerprint, dict) or fingerprint.get("testid") != target.value:
                     return {}
+            elif direct and target.kind in ("role", "label", "placeholder", "text"):
+                fingerprint = outcome_snapshot.fingerprint(self._require_page(), locator)
             elif direct and target.kind == "css" and is_simple_css(locator, target.value):
                 fingerprint = self._require_page().evaluate(
                     self._DIRECT_FINGERPRINT, [None, target.value]
