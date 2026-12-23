@@ -29,6 +29,7 @@ Every step takes an `intent` (what the user does or sees) and records it.
 | State | `ex.set_storage({...}, session=False)`, `ex.reset_storage(keys)`, `ex.clock` (`install`, `fast_forward`, `run_for`, `pause_at`, `resume`, `set_fixed_time`) |
 | Oracles | `ex.verify(name, expected, actual)`, `ex.verify_state(name, read, expected)`; `save_and_verify_state(...)` from `testence.oracle` |
 | Evidence | `ex.attach(name, data)`, `ex.note(text)` |
+| [Device correlation](ui-quality.md#correlating-actions-across-devices) | `ex.record_browser_context()` returns the current engine ID and enables IDs on subsequent typed operations in this Actions instance. Tabs on one engine share an ID. |
 | Raw access | `with ex.native(intent) as page:` (keeps the page from being handed on) |
 | Plumbing | `with ex.step(intent, target):` for a kit or an adapter, `ex.finish()` (the plugin calls it) |
 

@@ -1,5 +1,15 @@
 # Roadmap
 
+[S8-232–234](../audits/2026-12-23/together/actors.md) · Bind each action
+to a participant and the start of the current operation. On copied logs
+the prototype caught 16 context swaps that escaped UI policy checks.
+Next, generalize fixture readiness and native form validation from CORE-008.
+
+[S8-231](../audits/2026-12-23/together/context.md) · Explicit context IDs
+exposed swapped clicks on separate devices. All 18 mutations were rejected.
+Measure time to the next start under real sign-in limits before estimating
+the end-to-end benefit of advancing browser timers.
+
 [S8-227](../audits/2026-12-23/together/clock.md) records clock dispatch
 and gate ownership across devices. [S8-228–229](../audits/2026-12-23/together/builder.md)
 covers the public field-value schema and early validation of grouped

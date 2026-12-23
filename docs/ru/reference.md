@@ -29,6 +29,7 @@
 | Состояние | `ex.set_storage({...}, session=False)`, `ex.reset_storage(keys)`, `ex.clock` (`install`, `fast_forward`, `run_for`, `pause_at`, `resume`, `set_fixed_time`) |
 | Оракулы | `ex.verify(name, expected, actual)`, `ex.verify_state(name, read, expected)`; `save_and_verify_state(...)` из `testence.oracle` |
 | Улики | `ex.attach(name, data)`, `ex.note(text)` |
+| [Связь действий с устройством](../en/ui-quality.md#correlating-actions-across-devices) | `ex.record_browser_context()` возвращает ID текущего движка и включает запись ID для следующих типизированных операций в этом экземпляре Actions. Вкладки одного движка разделяют ID. |
 | Прямой доступ | `with ex.native(intent) as page:` (страница после него не передаётся дальше) |
 | Служебное | `with ex.step(intent, target):` для кита или адаптера, `ex.finish()` (его вызывает плагин) |
 
