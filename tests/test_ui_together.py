@@ -395,6 +395,73 @@ def test_disabled_and_named_button_in_shadow_root(browser):
     assert set(ui_steps(events)) == set(FIELDS)
 
 
+@pytest.mark.parametrize(
+    "selector",
+    [
+        ".row:nth-child(1)",
+        ".row:has(svg)",
+        ".row:has(.x)",
+        ".row:has(svg.x,svg.y)",
+        ".row:has(svg.x):first-child",
+        ".row:has(svg.x) >> nth=1",
+        ".row:has(svg.x) .state",
+    ],
+)
+def test_unsupported_row_css_fails_in_the_plan(selector):
+    doc = plan_doc()
+    parent = Target("css", selector)
+    doc["x-testence-ui"]["status"]["target"] = Target("css", ".state", within=parent).describe()
+    with pytest.raises(ContractError, match="non-positional CSS row"):
+        PlanSpec.from_dict(doc)
+
+
+def test_icon_selector_is_not_a_property_filter():
+    doc = plan_doc()
+    doc["x-testence-ui"]["status"]["target"] = Target(
+        "css", ".state:has(svg.x)", within=ROW
+    ).describe()
+    with pytest.raises(ContractError, match="simple CSS property"):
+        PlanSpec.from_dict(doc)
+
+
+@pytest.mark.parametrize("damage", ["none", "hidden-copy", "wrong-icon", "label"])
+def test_select_unique_row_by_icon_before_checking_fields(browser, damage):
+    row = Target("css", "article:has(svg.cloud)")
+    fields = {key: Target("css", target.value, within=row) for key, target in FIELDS.items()}
+    doc = plan_doc()
+    for key, target in fields.items():
+        doc["x-testence-ui"][key]["target"] = target.describe()
+    plan = PlanSpec.from_dict(doc)
+    events = [
+        dict(
+            kind="test.start",
+            **_TestContract(plan, "plan.json", ("reward",), "one", {}).ledger_context(),
+        )
+    ]
+    writer = SimpleNamespace(emit=lambda kind, **data: events.append({"kind": kind, **data}))
+    ex = Actions(browser, writer, "case", plan=plan)
+    card = MARKUP.replace("<span", '<svg class="cloud"></svg><span')
+    if damage == "hidden-copy":
+        card += card.replace("<article ", "<article hidden ")
+    if damage == "wrong-icon":
+        card = card.replace("cloud", "bell")
+    if damage == "label":
+        card = card.replace("Ready", "Spent")
+    browser.native_page().set_content(MARKUP + card)
+    if damage == "none":
+        ex.expect_together("offer", fields, timeout_ms=600)
+        assert set(ui_steps(events)) == set(fields)
+    else:
+        with pytest.raises(StepFailed):
+            ex.expect_together("offer", fields, timeout_ms=180)
+        failed = {
+            e["assertion_id"]
+            for e in events
+            if e["kind"] == "assertion" and e["outcome"] == "failed"
+        }
+        assert failed == ({"status"} if damage == "label" else set(fields))
+
+
 def test_separate_assertions_cannot_replace_the_group(observed):
     ex, events = observed
     for aid, expected in (("status", "Ready"), ("caption", "Use")):

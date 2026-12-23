@@ -51,6 +51,7 @@ def validate_groups(
         keys = set()
         for aid in ids:
             rule = rules[aid]
+            _validate_css_description(aid, rule["target"])
             if rule.get("transition_from", rule.get("actions_after")) in ids:
                 raise ValueError(f"{name}: simultaneous checks cannot depend on each other")
             key = (rule["target"], rule["check"] == "expect_text")
@@ -59,13 +60,26 @@ def validate_groups(
             keys.add(key)
 
 
-def _address(target: Target) -> None:
+_SIMPLE = r"[.#]?[A-Za-z_][\w-]*(?:[.#][A-Za-z_][\w-]*)*"
+_ROW = _SIMPLE + r"(?::has\(svg\.[A-Za-z_][\w-]*\))?"
+
+
+def _validate_css_description(aid: str, description: str) -> None:
+    """Reject unsupported CSS in canonical Target descriptions during preparation."""
+    child, _, parent = description.rpartition(" within=(")
+    if not child:
+        child, parent = description, ""
+    if child.startswith("css=") and not re.fullmatch(rf"css='{_SIMPLE}'", child):
+        raise ValueError(f"{aid}: together requires a simple CSS property selector")
+    if parent.startswith("css=") and not re.fullmatch(rf"css='{_ROW}'\)", parent):
+        raise ValueError(f"{aid}: together requires a non-positional CSS row")
+
+
+def _address(target: Target, *, row: bool = False) -> None:
     if target.nth is not None or not target.matches_exactly() or not target.value.strip():
         raise ValueError("together requires exact, non-positional targets")
-    if target.kind == "css" and not re.fullmatch(
-        r"[.#]?[A-Za-z_][\w-]*(?:[.#][A-Za-z_][\w-]*)*", target.value
-    ):
-        raise ValueError("together supports only simple CSS tags, classes and IDs")
+    if target.kind == "css" and not re.fullmatch(_ROW if row else _SIMPLE, target.value):
+        raise ValueError("unsupported CSS selector for together")
 
 
 def bind(
@@ -91,7 +105,7 @@ def bind(
         if not parent or parent.within or (row is not None and row != parent):
             raise ValueError("together needs the same single enclosing row for every target")
         row = parent
-        _address(row)
+        _address(row, row=True)
         _address(target)
         if target.describe() != rule["target"]:
             raise ValueError(f"{spec.id}: target differs from the plan")

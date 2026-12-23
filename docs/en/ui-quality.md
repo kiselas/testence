@@ -1,5 +1,20 @@
 # Reviewing a UI test
 
+## Checking properties of a single card
+
+For `expect_together`, use one unique outer row. A CSS row can be a
+simple tag, ID or class combination such as `article.action`, optionally
+with one icon selector such as `.action:has(svg.cloud)`. Child CSS
+selectors must be simple. Position, lists and text filters can conceal
+duplicates or couple row selection to the text being checked. Review
+the identity separately from order. For example, check the exact title
+and hint together in the unique card with a cloud icon, then verify the
+icon in the first position and the names of the remaining cards.
+Duplicate matching cards, including hidden copies, invalidate the group.
+The plan validator rejects unsupported CSS before replay.
+
+## Following a change through the UI
+
 Write down the actor, initial state, gesture, visible change and any durable
 effect. Give each required check a separate assertion ID. For Save, review
 the following evidence.
