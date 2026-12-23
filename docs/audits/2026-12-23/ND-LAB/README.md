@@ -180,8 +180,8 @@ UI проверяются обе границы попытки и идентич
 На текущем коде исходный Save прошёл в
 `$z/focus/ui-policy0/runs/r-20261223-110621-43554a/run.jsonl`.
 Шаг s2 начат на seq 21, видимый результат s3 на seq 24, отдельный
-`a.stored` на seq 28, конец на seq 39. Обе проверки всех 11 подмен
-их отвергли. [proof.py](proof.py) отдельно сравнивает каждый механизм
+`a.stored` на seq 28, конец на seq 39. Оба механизма отвергли
+все 11 подмен. [proof.py](proof.py) отдельно сравнивает каждый механизм
 на одном исходном журнале, без запуска приложения.
 
 В первом общем запуске `focus.log` за 82,76 с прошли 333 теста,
@@ -260,3 +260,69 @@ Invoke-SerialLab {
     uv run --no-sync python bench/assertion_latency.py *> "$z/assertion.log"
 }
 ```
+
+## Проверка и передача
+
+Ревизии в порядке применения — `5c594d3` (подключение), `a32648d`
+(сравнение JSON), `837830c` (доказательства) и `bf76415` (диагностика).
+На момент запуска полной регрессии оба последних изменения уже были
+в рабочем дереве. Во время прогона добавлены записи аудита и измеритель
+`proof.py`. Состав исполняемого ядра и тестов соответствует `bf76415`.
+
+```powershell
+# Переменные, каталог tmp и Invoke-SerialLab заданы выше.
+Invoke-SerialLab {
+    uv run --no-sync pytest -q -p no:cacheprovider --basetemp="$z/full" --tb=short --durations=12 *> "$z/full.log"
+    uv run --no-sync pytest examples -q --testence-headless -p no:cacheprovider --basetemp="$z/examples" --tb=short *> "$z/examples.log"
+}
+uv run --no-sync ruff format --check src tests bench scripts examples
+uv run --no-sync ruff check src tests bench scripts examples
+uv run --no-sync mypy src scripts
+uv run --no-sync ruff check docs/audits/2026-12-23/ND-LAB
+uv run --no-sync ruff format --check docs/audits/2026-12-23/ND-LAB
+```
+
+* `$z/full.log` и `runs/r-20261223-110812-3e41cd` — 2 904 успешных,
+  4 пропуска, 1 148,13 с. Одно прежнее предупреждение PytestWarning
+  в `pytest_plugin.py:768` о параметре теста
+  `test_secret_outside_values.py::test_pytest_id_escapes_are_a_known_form`.
+* Последний запуск примеров `runs/r-20261223-112722-cf61d3`,
+  `$z/examples.log` — 5 успешных, 1 пропуск за 6,59 с.
+* Формат и линтер прошли для 425 файлов и отдельно для аудита,
+  mypy прошёл для 139 файлов. Новых пропусков в тесты не добавляли.
+
+Дополнительный замер после регрессии. На сохранённом сценарии Save
+в семи блоках по 200 вызовов медиана времени оценки одной попытки
+выросла с 16,57 до 30,98 мкс. Сверка с планом выросла с 26,53 до
+42,91 мкс. Это цена проверки границ и результата на маленьком журнале.
+Чтение с диска и формирование модели вне таймера. На базе 9 из 11
+подмен получили `verified`, 10 из 11 остались без ошибки при сверке
+с планом. На `bf76415` для всех 11 получены `unverified` и ошибка
+проверки плана. Неизменённый образец принят в обоих процессах.
+Вместо перезаписи журналов при повторе используйте новые имена файлов.
+
+```powershell
+Invoke-SerialLab {
+    $record="$z/focus/ui-policy0/runs/r-20261223-110621-43554a"
+    $env:PYTHONPATH="$z"
+    uv run --no-sync python "$d/proof.py" "$record" *> "$z/proof-base.log"
+    $env:PYTHONPATH="$PWD/src"
+    uv run --no-sync python "$d/proof.py" "$record" --require *> "$z/proof.log"
+}
+```
+
+Открытых отказов в этих проверках нет. Для продолжения проверить
+цену усиления на более длинной синтетической попытке. При смене версии
+Python сначала подтвердить восстановление тайм-аута перед TLS. Для следующего прогона
+в обычном окружении возьмите новый временный каталог.
+
+```powershell
+Invoke-SerialLab { uv run --no-sync pytest -q tests/test_readiness.py tests/test_ui_policy.py tests/test_failure_diagnostics.py --basetemp="$z/next-$([guid]::NewGuid().ToString('N'))" --tb=short }
+```
+
+Скорость полного прогона NextDish и его бизнес-результаты здесь
+не оценивались. Эти данные характеризуют локальную ветку Testence.
+
+После заполнения аудита прошли 19 проверок документации и времени
+за 0,63 с командой
+`uv run --no-sync pytest -q tests/test_documentation.py tests/test_reference_and_timing.py --basetemp=.tmp-pytest-nd-final --tb=short`.
