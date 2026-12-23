@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-272](../audits/2026-12-23/ui-client/README.md) · Detected all 260
+test client write or unknown-method events inside checks in CORE-134
+and CORE-342. All 156 read controls preserved their verdicts. Next,
+protect the actions before the check, including overlapping intervals
+and failed results.
+
 [S8-271](../audits/2026-12-23/secondary-waits/README.md) · Two NextDish
 runs each showed a gap of 101 out of 2,170 clicks and fills. On a
 seven-case Chromium reproduction, timing now counts all 108 actions

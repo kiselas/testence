@@ -292,6 +292,25 @@ def test_launch(ex):
     return load_plan(plan), load_run(Path(result["run_dir"]))
 
 
+@pytest.mark.parametrize("method", ["POST", "GET", "UNKNOWN"])
+def test_table_read_keeps_other_observations_on_interruption(ledger, method):
+    plan, events = ledger
+    observation = next(e for e in events if e.get("assertion_id") == "before")
+    index = events.index(observation)
+    request = {**observation, "kind": "api.request", "method": method, "event_id": "gw0:9999"}
+    for pos in (index, index + 1):
+        edited = events[:pos] + [request] + events[pos:]
+        run = LoadedRun.from_events(edited)
+        errors = ui_plan_errors(run, plan)
+        assert ui_plan_errors_batch(run, [plan]) == [errors]
+        if method == "GET":
+            assert not errors
+            assert set(ui_steps(edited)) == {"before", "after"}
+        else:
+            assert set(ui_steps(edited)) == {"after"}
+            assert len(errors) == 1 and "before: unexpected test API request" in errors[0]
+
+
 def test_reviewed_table_cli(ledger):
     plan, events = ledger
     run = LoadedRun.from_events(events)

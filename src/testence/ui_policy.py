@@ -485,7 +485,11 @@ def _review_plan(
                 for e in events
                 if e["kind"] == "assertion" and e.get("assertion_id")
             }
-            steps = ui_steps(events)
+            terminal = next((e for e in reversed(events) if e["kind"] == "test.end"), {})
+            if terminal.get("status") in ("skipped", "aborted", "not_run"):
+                errors.append(f"{test.nodeid}: approved UI scenario ended as {terminal['status']}")
+            interrupted: dict[str, dict[str, Any]] = {}
+            steps = ui_steps(events, interrupted=interrupted)
             if persistence:
                 complete = {
                     a.id: persistence[a.id].declaration() for a in specs if a.id in persistence
@@ -503,10 +507,14 @@ def _review_plan(
                             )
                     for aid, reason in persistence_errors(events, complete, steps).items():
                         errors.append(f"{test.nodeid} / {aid}: unverified persistence: {reason}")
+            # Retain chronology for later action windows, never as proof.
+            boundaries = steps | interrupted if interrupted else steps
             index = _action_index(events) if needs_actions else None
             for spec in specs:
                 observation = seen.get(spec.id, {})
                 label = f"{test.nodeid} / {spec.id}"
+                if spec.id in interrupted:
+                    errors.append(f"{label}: unexpected test API request during UI check")
                 matches = (
                     observation.get("claim_id") == spec.claim_id
                     and observation.get("oracle_kind") == spec.oracle
@@ -519,7 +527,7 @@ def _review_plan(
                         continue
                 if spec.oracle != "ui":
                     continue
-                step = steps.get(spec.id)
+                step = boundaries.get(spec.id)
                 if not step or step["operation"]["engine_type"] not in BUILTIN_ENGINE_TYPES:
                     if not failed:
                         errors.append(f"{label}: no bound UI check from an approved browser engine")
@@ -566,7 +574,7 @@ def _review_plan(
                         errors.append(f"{label}: missing matching enabled state")
                 if index and (rule.get("actions") or "context_from" in rule):
                     error = _action_error(
-                        rule, step, steps, seen, *index, events, failed_check=failed
+                        rule, step, boundaries, seen, *index, events, failed_check=failed
                     )
                     if error:
                         errors.append(f"{label}: {error}")

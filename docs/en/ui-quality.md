@@ -1,5 +1,13 @@
 # Reviewing a UI test
 
+Since S8-272 a test client request inside a bound UI check invalidates
+the evidence unless its method is GET, HEAD or OPTIONS. An unknown
+method invalidates the check too. For a simultaneous read, the whole
+group loses its proof. The page's own network traffic is separate.
+Prepare data before the reviewed sequence and keep the independent
+read of the result. A skipped, aborted or not_run scenario fails plan
+review even if all observations are present.
+
 ## Correlating actions across devices
 
 Call `ex.record_browser_context()` before the first observed action in a
