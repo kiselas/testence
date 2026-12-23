@@ -86,6 +86,22 @@ uv run --no-sync pytest -q tests/test_documentation.py tests/test_reference_and_
 
 ## S8-249 · Повторное использование модели в NextDish
 
+Итоговые версии — Testence `1299949` в `codex/outcome-scopes` и
+NextDish `b118d7e1` в `codex/nextdish-testence-local`. Команды проверки
+обвязки, описание параметров и точка продолжения в NextDish —
+`tests_e2e/testence/SERIAL_REVIEW.md`. Все восемь файлов в каталоге
+рядом с приложением совпали с веткой по SHA-256. Из этого каталога
+получен тот же JSON по сохранённой серии, включая ожидаемый код 1.
+
+```powershell
+$env:PYTHONPATH="$fw/src"
+Push-Location 'D:/Projects/ai_rest_gid/tests_e2e/testence'
+uv run --no-project --python $tv python -m stand.review_ui "$suite/runs/nd058-476" --with-logins *> "$z/mirror249.json"
+if($LASTEXITCODE -ne 1){throw 'unexpected report status'}
+if((Get-FileHash "$suite/.local/review-249-476.json").Hash -ne (Get-FileHash "$z/mirror249.json").Hash){throw 'different reports'}
+Pop-Location
+```
+
 `stand.compare` проверяет согласованные источники, идентификаторы попыток,
 статусы, пропуски и завершение на исходных событиях. Для UI дополнительно
 проверяются границы попыток до и после сортировки. Обвязка строит модель
