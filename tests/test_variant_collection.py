@@ -170,6 +170,30 @@ def test_flag_is_opt_in(tmp_path):
     assert code == 0 and "4 passed" in output, output
 
 
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        (SOURCE.replace("plan.json", "absent.json"), "cannot read PlanSpec"),
+        (SOURCE.replace("plan=", "tms=False,plan="), "tms must be a mapping"),
+    ],
+    ids=["missing-plan", "malformed-metadata"],
+)
+def test_original_contract_error_survives_inventory_check(tmp_path, source, message):
+    project(tmp_path, inventory(range(1, 5)), source)
+    code, output = run(tmp_path)
+    assert code == 4 and not (tmp_path / "setup").exists(), output
+    assert "invalid Testence contract" in output and message in output, output
+    assert "inventory differs" not in output
+
+
+def test_one_worker_with_invalid_metadata_blocks_scheduling(tmp_path):
+    bad = 'tms=False if os.environ.get("PYTEST_XDIST_WORKER") == "gw1" else {},plan='
+    project(tmp_path, inventory(range(1, 5)), SOURCE.replace("plan=", bad))
+    code, output = run(tmp_path, workers=2)
+    assert code == 4 and not (tmp_path / "setup").exists(), output
+    assert "worker collection failed" in output and "inventory differs" not in output, output
+
+
 @pytest.mark.parametrize("damage", ["absent", "truncated", "size", "shape"])
 def test_missing_or_malformed_worker_report_is_a_usage_error(tmp_path, damage):
     from testence.variant_collection import VariantCollection

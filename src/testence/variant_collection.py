@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, NoReturn
@@ -12,6 +13,7 @@ import pytest
 from .variant_proof import Binding, load_inventory
 
 _RECEIPT = "testence_variant_collection"
+_ABORTED = b'{"collection":"aborted"}'
 
 
 def _reject(config: pytest.Config, message: str) -> NoReturn:
@@ -82,6 +84,15 @@ class VariantCollection:
         self.directory: Path | None = None
         self.receipts: dict[Any, Path] = {}
         self.reference: bytes | None = None
+        self.ready = False
+
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_collection_modifyitems(self) -> Iterator[None]:
+        # pytest runs collection_finish in a finally block, even on a bad
+        # marker. Never inspect a partially populated stash or mask that error.
+        self.ready = False
+        yield
+        self.ready = True
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_configure_node(self, node: Any) -> None:
@@ -97,14 +108,17 @@ class VariantCollection:
     def pytest_collection_finish(self, session: pytest.Session) -> None:
         # xdist's normal hook sends the node IDs immediately. Close the file
         # first so the controller can reject it before the scheduler sees them.
-        rows = _rows(session.items)
         worker = getattr(session.config, "workerinput", None)
         if worker is None:
-            _check(self.path, session.config, rows)
+            if self.ready:
+                _check(self.path, session.config, _rows(session.items))
             return
         try:
             with Path(worker[_RECEIPT]).open("xb") as file:
-                file.write(json.dumps(rows, separators=(",", ":")).encode())
+                if self.ready:
+                    file.write(json.dumps(_rows(session.items), separators=(",", ":")).encode())
+                else:
+                    file.write(_ABORTED)
         except OSError:
             # The controller reports missing or incomplete receipts. Do not exit
             # just one worker and leave the scheduler waiting for its collection.
@@ -116,6 +130,8 @@ class VariantCollection:
             data = self.receipts[node].read_bytes()
         except OSError:
             _reject(node.config, "cannot read variant bindings from worker (shared temp required)")
+        if data == _ABORTED:
+            _reject(node.config, "worker collection failed before variant validation")
         if self.reference is None:
             try:
                 rows = json.loads(data)

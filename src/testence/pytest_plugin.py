@@ -32,7 +32,7 @@ from testence.assurance import POLICY_DIGEST
 from testence.auth import AuthContext, from_settings
 from testence.auth.base import session_secrets
 from testence.auth.strategies import api_headers_from_storage, is_custom_scheme
-from testence.config import Settings
+from testence.config import Settings, SettingsError
 from testence.contracts import PlanSpec, load_plan
 from testence.contracts._validation import ContractError
 from testence.contracts.plan import collection_plan_loader
@@ -306,7 +306,7 @@ def _plan_schedule(config: pytest.Config) -> None:
         return  # a serial run has no workers to balance
     try:
         runs_root = _settings_from_config(config).runs_root
-    except (OSError, ValueError):
+    except (OSError, ValueError, SettingsError):
         return  # the session reports invalid settings itself
     durations = durations_from_history(runs_root, exclude_run=os.environ.get(RUN_ID_ENV, ""))
     if not durations:
@@ -1096,7 +1096,7 @@ def _xdist_worker(config: pytest.Config) -> str:
 def _new_lifecycle(config: pytest.Config) -> _LifecycleState:
     try:
         settings = _settings_from_config(config)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, SettingsError) as exc:
         # A usage error is one line naming the setting; an exception escaping a
         # session hook is an INTERNALERROR traceback that reads like a crash.
         raise pytest.UsageError(f"invalid Testence settings: {exc}") from exc
