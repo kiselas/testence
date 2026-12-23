@@ -175,3 +175,14 @@ uv run --no-sync pytest -q tests/test_documentation.py tests/test_reference_and_
 и запрет публикации. Следующая ручная проверка — сочетание чтения
 снимка и печати в banquet_printing.py и отдельных фаз в banquet_persons.py.
 Не переносить решение одной фазы на все вызовы общего помощника.
+
+## Передача
+
+Testence `9a2cef2` в локальной ветке codex/outcome-scopes. NextDish
+`b265ce3c` проверен на origin/codex/nextdish-testence-local, 13 файлов
+синхронизированы с каталогом приложения. CI/CD не запускали.
+Новый набор требует Testence с S8-252. Для воспроизведения после
+обновления приложения использовать свежие ID и команды NextDish
+из COMPARISONS.md. Для следующего измерения скорости без стенда
+сначала выполнить контроль [S8-254](../source-cost/README.md)
+на смену каталогов и недоступный путь.
