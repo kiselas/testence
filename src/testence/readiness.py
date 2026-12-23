@@ -179,6 +179,14 @@ def _load_config(settings: Settings, plan: PlanSpec) -> ReadinessConfig:
                 + ", ".join(unknown_checks)
             )
         scenarios[scenario_id] = parsed
+    # Check before scope resolution can add common checks. Neither a relaxed
+    # project nor an unrelated check with a passing result can waive the plan.
+    for scenario_id, required in plan.readiness_requirements().items():
+        missing = sorted(set(required).difference(scenarios.get(scenario_id, ())))
+        if missing:
+            raise ReadinessError(
+                f"{scenario_id} missing required readiness checks: {', '.join(missing)}"
+            )
 
     adapters = frozenset(_strings(raw.get("oracle_adapters", []), "readiness.oracle_adapters"))
     unknown_oracles = sorted(adapters - {"api", "a11y", "custom", "visual"})

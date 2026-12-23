@@ -559,6 +559,142 @@ def test_fix_recipe_rejects_shell_command_strings(tmp_path):
         prepare_plan(plan, tmp_path)
 
 
+def _pin_readiness(path, mapping):
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["x-testence-readiness"] = mapping
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "mapping",
+    [
+        None,
+        [],
+        {},
+        {"other": ["cart"]},
+        {"checkout": ["cart"], "other": ["catalog"]},
+        {"checkout": []},
+        {"checkout": "cart"},
+        {"checkout": [""]},
+        {"checkout": [False]},
+        {"checkout": ["cart", "cart"]},
+        {"checkout": [" cart"]},
+    ],
+)
+def test_invalid_readiness_inventory_is_a_plan_error(tmp_path, capsys, mapping):
+    plan = _write_plan(tmp_path / "plan.json")
+    _pin_readiness(plan, mapping)
+    assert main(["plan", "validate", str(plan), "--json"]) == 2
+    captured = capsys.readouterr()
+    assert "x-testence-readiness" in captured.err and not captured.out
+
+
+@pytest.mark.parametrize("strict", [True, False])
+@pytest.mark.parametrize("refs", [None, [], ["login"], ["login", "catalog"]])
+def test_reviewed_readiness_rejects_drift_before_any_probe(
+    tmp_path, monkeypatch, capsys, strict, refs
+):
+    from testence.readiness import ReadinessScope
+
+    plan, config = _scope_project(tmp_path)
+    _pin_readiness(plan, {"checkout": ["login", "cart"]})
+    config["require_scenario_checks"] = strict
+    if refs is None:
+        del config["scenarios"]["checkout"]
+    else:
+        config["scenarios"]["checkout"] = refs
+    _write_settings(tmp_path / "testence.json", config)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("the binding mismatch must precede all probes and fixes")
+
+    for name in ("_initial_checks", "_run_check", "_apply_fix", "create_engine"):
+        monkeypatch.setattr("testence.readiness." + name, forbidden)
+    for args in (
+        ["validate", str(plan), "--check-bindings", str(tmp_path)],
+        ["prepare", str(plan), "--project", str(tmp_path), "--apply-fixes"],
+    ):
+        assert main(["plan", *args, "--json"]) == 2
+        captured = capsys.readouterr()
+        assert "checkout missing required readiness checks: cart" in captured.err
+        assert "private" not in captured.err and not captured.out
+    scope = ReadinessScope(common=("login",), scenario_http=("cart", "catalog"))
+    with pytest.raises(ReadinessError, match="checkout missing required"):
+        prepare_plan(plan, tmp_path, scope=scope)
+
+
+def test_common_check_does_not_restore_lost_explicit_binding(tmp_path):
+    from testence.readiness import ReadinessScope
+
+    plan, _ = _scope_project(tmp_path)
+    _pin_readiness(plan, {"checkout": ["login", "cart"]})
+    scope = ReadinessScope(common=("login",), scenario_http=("cart", "catalog"))
+    with pytest.raises(ReadinessError, match="checkout missing required readiness checks: login"):
+        prepare_plan(plan, tmp_path, scope=scope)
+
+
+def test_reviewed_minimum_preserves_additional_fresh_checks(tmp_path, capsys):
+    from testence.contracts import load_plan
+
+    plan = _write_plan(tmp_path / "plan.json")
+    previous = load_plan(plan).digest
+    _pin_readiness(plan, {"checkout": ["login", "cart"]})
+    assert previous != load_plan(plan).digest
+    _write_settings(
+        tmp_path / "testence.json",
+        {
+            "schema": "testence/readiness/1",
+            "oracle_adapters": ["api"],
+            "checks": [
+                {"id": name, "type": "file", "path": name} for name in ("login", "cart", "extra")
+            ],
+            "scenarios": {"checkout": ["extra", "cart", "login"]},
+        },
+    )
+    assert main(["plan", "validate", str(plan), "--check-bindings", str(tmp_path), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["bindings_valid"]
+    for name in ("login", "cart", "extra"):
+        (tmp_path / name).touch()
+    assert prepare_plan(plan, tmp_path)["status"] == "ready"
+    for name in ("extra", "cart"):
+        (tmp_path / name).unlink()
+        report = prepare_plan(plan, tmp_path)
+        assert report["status"] == "blocked"
+        assert report["scenarios"][0]["blockers"][0]["check_id"] == name
+        (tmp_path / name).touch()
+
+
+def test_exchanging_known_scenario_routes_is_not_a_valid_mapping(tmp_path):
+    plan, config = _scope_project(tmp_path)
+    doc = json.loads(plan.read_text(encoding="utf-8"))
+    doc["scenarios"].append(dict(doc["scenarios"][0], id="browse"))
+    plan.write_text(json.dumps(doc), encoding="utf-8")
+    _pin_readiness(plan, config["scenarios"])
+    config["scenarios"] = {"browse": ["cart"], "checkout": ["catalog", "login"]}
+    _write_settings(tmp_path / "testence.json", config)
+    with pytest.raises(ReadinessError, match="checkout missing required readiness checks: cart"):
+        prepare_plan(plan, tmp_path)
+
+
+def test_readiness_inventory_schema(tmp_path):
+    from testence.contracts import DocumentError
+
+    doc = json.loads(_write_plan(tmp_path / "plan.json").read_text(encoding="utf-8"))
+    key = "x-testence-readiness"
+    validate_document({**doc, key: {"checkout": ["a", "cart"]}}, "planspec.schema.json")
+    for bad in (
+        None,
+        {},
+        {"checkout": []},
+        {"checkout": [False]},
+        {"checkout": ["a", "a"]},
+        {"checkout": [" cart"]},
+        {"checkout": ["cart\n"]},
+    ):
+        with pytest.raises(DocumentError):
+            validate_document({**doc, key: bad}, "planspec.schema.json")
+
+
 def _scope_project(tmp_path):
     plan = _write_plan(tmp_path / "plan.json")
     config = {

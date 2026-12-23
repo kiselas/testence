@@ -113,6 +113,23 @@ class PlanSpec:
             )
         return matches[0]
 
+    def readiness_requirements(self) -> dict[str, tuple[str, ...]]:
+        """Return the reviewed minimum set of check IDs for each scenario."""
+        key = "x-testence-readiness"
+        extensions = self.extensions or {}
+        if key not in extensions:
+            return {}
+        raw = mapping(extensions[key], key)
+        if raw.keys() != {s.id for s in self.scenarios}:
+            raise ContractError(f"{key} must cover exactly the scenarios in this plan")
+        result = {}
+        for scenario, values in raw.items():
+            checks = string_list(values, f"{key}.{scenario}", non_empty=True)
+            if list(checks) != values:
+                raise ContractError(f"{key}.{scenario} check IDs must not have outer whitespace")
+            result[scenario] = checks
+        return result
+
     def summary(self) -> dict[str, Any]:
         return {
             "valid": True,
@@ -224,6 +241,8 @@ class PlanSpec:
             requirements=requirements,
             issues=issues,
         )
+        if "x-testence-readiness" in doc:
+            plan.readiness_requirements()
         ui = doc.get("x-testence-ui")
         if isinstance(ui, dict) and any(
             isinstance(entry, dict)

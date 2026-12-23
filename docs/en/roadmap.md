@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-266](../audits/2026-12-23/readiness-bindings/mapping.md) · A reviewed
+minimum set of readiness check IDs blocked all 714 missing or substituted
+dependencies in copies of the NextDish mappings. All 429 valid inputs
+were accepted. Test a changed check definition under an unchanged ID next.
+
 [S8-265](../audits/2026-12-23/table/README.md) · Experimental
 [`expect_table`](ui-quality.md#check-the-contents-of-an-html-table) checks
 all rows in one sample against the reviewed plan. A 25-row synthetic

@@ -187,8 +187,10 @@ Ruff проверил 430 файлов, mypy проверил 141 файл. В �
 успешных проверок за 0,37 с. Примеры `runs/r-20261223-150213-5c43b8`
 дали 5 успешных и 1 пропуск за 6,33 с.
 
-Три отказа исправлены и проверены вместе за 0,28 с. Следующая
-проверка — полный регрессионный прогон вместе с S8-266.
+Три отказа исправлены и проверены вместе за 0,28 с. Повторный
+[полный прогон с S8-266](../readiness-bindings/mapping.md)
+дал 3026 успешных тестов и 4 пропуска. Примеры дали 5 успешных
+и 1 пропуск. Результат CORE-336 остаётся нарушенным.
 
 ```powershell
 uv run --no-sync pytest -q tests/test_engine_close_deadline.py::test_an_engine_that_opens_an_attached_session_adopts_only_the_driver tests/test_isolation.py::test_failed_start_releases_the_driver_it_already_created tests/test_documentation.py::test_current_documentation_has_no_broken_local_links -p no:cacheprovider --basetemp="$z/pytest-driver265" --tb=short *> "$z/driver265.log"

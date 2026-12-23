@@ -190,6 +190,30 @@ This cannot establish that the chosen checks are sufficient or that the
 target is ready. Strict preparation blocks empty lists as well as missing
 mappings. Add actual prerequisites before continuing.
 
+To detect a removed check even when other checks remain, record the
+minimum required IDs for each scenario in the reviewed plan. For example,
+the following fragment belongs to a plan with two scenarios.
+
+```json
+{
+  "x-testence-readiness": {
+    "checkout": ["login", "cart"],
+    "browse": ["login", "catalog"]
+  }
+}
+```
+
+When present, the section must list every scenario in this plan exactly
+once with a nonempty array of distinct IDs. Both
+`plan validate PLAN --check-bindings .` and `plan prepare PLAN`
+require those IDs in the selected profile's explicit scenario mappings,
+including on relaxed projects. Missing IDs cause exit 2 before any probe
+or fix. Additional checks still run. The order of IDs is immaterial.
+Review the check definitions separately. Keeping an ID while changing
+the route or expected result is outside this check. Older readers may
+ignore this extension. Use a reader with S8-266 and protect the reviewed
+plan digest.
+
 Run `plan prepare` before opening a browser. `--profile <name>` selects a profile that
 `testence.json` declares under `profiles` ([configuration](configuration.md)). The
 `readiness` object
