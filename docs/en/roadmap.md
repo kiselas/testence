@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-263](../audits/2026-12-23/academy-launch/README.md) · Three filtering
+stages in CORE-336 caught all 171 action substitutions. The three table
+reads took 8.5–9.2 ms in total. Evaluate a built-in single-sample row
+comparison that preserves action bindings, old rows and duplicate counts.
+
 [S8-262](../audits/2026-12-23/readiness-bindings/README.md) · Strict
 preparation now blocks empty prerequisite lists. Offline validation found
 a missing CORE-336 mapping in 350 ms. Full preparation took 53.4 s with
