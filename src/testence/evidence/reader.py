@@ -71,7 +71,7 @@ def _parse_complete_prefix(
 
 
 def _read_shard(
-    path: Path, events: list[dict[str, Any]], issues: list[IntegrityIssue]
+    path: Path, events: list[dict[str, Any]], issues: list[IntegrityIssue], *, serial: bool
 ) -> _Snapshot:
     stamp = _stamp(path)
     data = path.read_bytes()
@@ -79,6 +79,8 @@ def _read_shard(
     # Reopening after parsing can accidentally authenticate another version.
     snapshot = _Snapshot(len(data), hashlib.sha256(data).hexdigest(), stamp)
     parsed, path_issues = _parse_complete_prefix(path, data)
+    if serial and len(parsed) != data.count(b"\n"):
+        raise LedgerIntegrityError("serial ledger requires one event per line")
     del data
     issues.extend(path_issues)
     for index, document in enumerate(parsed, start=1):
@@ -253,8 +255,42 @@ def _same_inventory(root: Path, paths: list[Path], snapshots: dict[str, _Snapsho
 def read_run_ledgers(run_dir: Path | str) -> list[dict[str, Any]]:
     """Read valid records and attach explicit damage events for recoverable faults."""
 
-    root = Path(run_dir)
+    events = _read_ledgers(Path(run_dir), serial=False)
+    # ``seq`` restarts per process and is only a stable within-shard order.
+    events.sort(key=lambda document: (str(document.get("ts") or ""), int(document.get("seq") or 0)))
+    return events
+
+
+def read_serial_ledger(run_dir: Path | str) -> list[dict[str, Any]]:
+    """Read one complete /2 controller ledger in physical order, before reconciliation.
+
+    Raise LedgerIntegrityError on damage, parallel evidence or gaps in sequence.
+    Consumers must still validate attempts and outcomes. Failed runs are valid inputs.
+    """
+    events = _read_ledgers(Path(run_dir), serial=True)
+    if not events or events[0].get("kind") != "run.start" or events[-1].get("kind") != "run.end":
+        raise LedgerIntegrityError("missing serial run boundaries")
+    for line, event in enumerate(events, 1):
+        if type(event.get("seq")) is not int or event["seq"] != line:
+            raise LedgerIntegrityError(f"invalid serial sequence at line {line}")
+        if event.get("worker") != "controller" or "source_schema" in event:
+            raise LedgerIntegrityError(f"expected a /2 controller event at line {line}")
+        kind = event.get("kind")
+        if (
+            not isinstance(kind, str)
+            or not kind
+            or kind == "ledger.damage"
+            or (kind == "run.start" and line != 1)
+            or (kind == "run.end" and line != len(events))
+        ):
+            raise LedgerIntegrityError(f"invalid serial event at line {line}")
+    return events
+
+
+def _read_ledgers(root: Path, *, serial: bool) -> list[dict[str, Any]]:
     paths = ledger_paths(root)
+    if serial and (len(paths) != 1 or paths[0].name != "run.jsonl"):
+        raise LedgerIntegrityError("expected only the serial controller ledger run.jsonl")
     if not paths:
         return _damage_events(
             [], root, [IntegrityIssue("missing_ledgers", "run has no contained ledger files")]
@@ -265,7 +301,7 @@ def read_run_ledgers(run_dir: Path | str) -> list[dict[str, Any]]:
     snapshots = {}
     for path in paths:
         try:
-            snapshots[path.name] = _read_shard(path, events, issues)
+            snapshots[path.name] = _read_shard(path, events, issues, serial=serial)
         except FileNotFoundError:
             # The inventory was already captured. Preserve the remaining
             # shards for diagnosis and mark the run incomplete below.
@@ -283,7 +319,7 @@ def read_run_ledgers(run_dir: Path | str) -> list[dict[str, Any]]:
         stable = False
     if not stable:
         issues.append(IntegrityIssue("ledger_changed", "ledger files changed while reading"))
+    if serial and issues:
+        raise LedgerIntegrityError("invalid serial ledger: " + ", ".join(i.code for i in issues))
     events.extend(_damage_events(events, root, issues))
-    # ``seq`` restarts per process and is only a stable within-shard order.
-    events.sort(key=lambda document: (str(document.get("ts") or ""), int(document.get("seq") or 0)))
     return events

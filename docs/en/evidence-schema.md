@@ -50,6 +50,15 @@ or their file metadata during reading adds `ledger.damage` with code
 `ledger_changed` and makes the run incomplete. This check can detect
 concurrent writes. It cannot provide an atomic snapshot of the directory.
 
+Use `testence.evidence.read_serial_ledger(run_dir)` when a review must
+inspect file order before any timestamp merge or reconciliation. It requires
+one complete `testence/2` controller ledger, a matching manifest, exactly
+one event per line and integer sequence numbers from 1 without gaps between
+`run.start` and `run.end`. A failed test is valid input. Damage or a
+parallel run raises `LedgerIntegrityError`. The caller must still check
+attempt boundaries and planned outcomes. For multiple workers, legacy
+evidence or recovery use `read_run_ledgers` as before.
+
 ## Envelope (every event)
 
 | field | type | meaning |

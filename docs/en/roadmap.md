@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-248–249](../audits/2026-12-23/serial-review/README.md) · On run 476,
+one command reviewed UI evidence and form submissions in 1.103 s versus
+2.374 s for separate processes across seven paired samples. All report
+fields matched. The manifest, line sequence and attempt checks rejected
+four mutations. Next, evaluate the two role-based waits in CORE-117.
+
 [S8-246–247](../audits/2026-12-23/reader/README.md) · The reader now
 checks the same bytes it parses. On the 25,117 events from NextDish run
 476, median read time fell 10.49%, time through model construction fell
