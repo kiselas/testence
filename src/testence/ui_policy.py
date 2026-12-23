@@ -7,7 +7,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .assurance import UI_CHECKS, ui_steps
+from .assurance import UI_CHECKS, attempt_evidence_error, ui_steps
 from .contracts._validation import known_fields, mapping, text
 from .contracts.plan import PlanSpec
 from .engine import BUILTIN_ENGINE_TYPES
@@ -410,10 +410,13 @@ def _review_plan(
             if len(starts) != 1 or starts[0].get("plan_digest") != plan.digest:
                 errors.append(f"{test.nodeid}: missing or changed approved UI plan")
                 continue
+            integrity = attempt_evidence_error(events, starts[0])
+            if integrity:
+                errors.append(f"{test.nodeid}: {integrity}")
             seen = {
                 e["assertion_id"]: e
                 for e in events
-                if e["kind"] == "assertion" and e.get("assertion_id")
+                if e["kind"] == "assertion" and isinstance(e.get("assertion_id"), str)
             }
             steps = ui_steps(events)
             if persistence:
@@ -491,6 +494,7 @@ def _review_plan(
                     if (
                         observation["expected"].get("enabled") is not enabled
                         or observation.get("actual") != observation["expected"]
+                        or observation["actual"].get("enabled") is not enabled
                     ):
                         errors.append(f"{label}: missing matching enabled state")
                 if index and (rule.get("actions") or "context_from" in rule):

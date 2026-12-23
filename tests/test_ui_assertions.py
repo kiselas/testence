@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from testence.assurance import assertion_errors
+from testence.assurance import assertion_errors, ui_steps
 from testence.dsl.steps import Actions, StepFailed
 from testence.engine import Target
 from testence.engine.playwright_cdp import PlaywrightCdpEngine
@@ -62,6 +62,11 @@ def test_visibility_emits_bound_observation_and_preserves_failure(
     assert observations[0]["outcome"] == expected
     assert observations[0]["oracle_kind"] == "ui"
     assert "test_ui_assertions.py:" in observations[0]["source"]
+    assert ui_steps(events)["a.ui"] is events[0]
+    if expected == "passed":
+        for invalid in (False, 1, None):
+            observations[0]["actual"]["visible"] = invalid
+            assert not ui_steps(events)
 
 
 def test_transport_failure_is_inconclusive_not_a_product_violation(visible_actions, monkeypatch):

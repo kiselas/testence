@@ -342,8 +342,15 @@ def test_action_owner_is_a_real_browser_context(observed, other):
         ex.engine = main
         ex.expect_together("offer", FIELDS)
         plan = PlanSpec.from_dict(plan_doc())
+        # Model both boundaries and the identity stamped by EvidenceWriter.
+        events.append({"kind": "test.end", "status": "passed"})
         for event in events:
-            event.update(proof_id="proof", plan_digest=plan.digest)
+            event.update(
+                test="case",
+                proof_id="proof",
+                plan_digest=plan.digest,
+                policy_digest=events[0].get("policy_digest"),
+            )
         test = SimpleNamespace(plan_id="rows", case_id="one", proof_id="proof", nodeid="case")
         run = SimpleNamespace(project_id="audit", events=events, tests=[test])
         errors = ui_plan_errors(run, plan)

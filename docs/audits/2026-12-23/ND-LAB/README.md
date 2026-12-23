@@ -115,3 +115,98 @@ uv run --no-sync pytest -q tests/test_readiness.py --basetemp=.tmp-pytest-nd-jso
 за 1,30 с на всём файле. Первая серия проверяет, что некорректная
 конфигурация не вызывает даже подставной транспорт. Ключи-дубликаты
 в теле ответа и точность дробных чисел этим экспериментом не проверены.
+
+### Повтор ND-LAB-01 после ND-LAB-02
+
+Повтор на `a32648d` с более консервативным пределом 500 мс.
+В таблице полная подготовка. Все десять отчётов совпали с базой.
+Зависания по-прежнему занимают полный срок чтения.
+
+| Режим | 1 поток, мс | 2 потока, мс |
+|---|---:|---:|
+| Нет слушателя | 13 373,0 | 7 183,5 |
+| Появление после h4 | 2 673,1 | 1 568,4 |
+| Зависание | 10 081,5 | 5 062,8 |
+| Медленный успех | 2 473,7 | 1 248,6 |
+| 503 и неверный флаг | 187,8 | 93,4 |
+
+В двух дополнительных сериях по пять быстрых смешанных ответов
+медиана `checks_ms` без предела и при 250 мс составила 120,3 и 93,6 мс
+для одного потока, 74,6 и 74,8 мс для двух. По 26 подключений и GET,
+все 20 отчётов совпали с базой. Блоки выполнялись последовательно,
+нагрузка менялась, устойчивого выигрыша на доступном стенде не видно.
+Оба предела достигли цели при отсутствии слушателя. В документации
+пример 500 мс оставляет больше времени на локальное соединение.
+
+```powershell
+Invoke-SerialLab {
+    uv run --no-sync python "$d/prepare.py" --cap 500 --compare "$z/base.jsonl" | Out-File -Encoding utf8 "$z/cap500.jsonl"
+    uv run --no-sync python "$d/prepare.py" --modes mixed mixed mixed mixed mixed --compare "$z/base.jsonl" | Out-File -Encoding utf8 "$z/mixed0.jsonl"
+    uv run --no-sync python "$d/prepare.py" --cap 250 --modes mixed mixed mixed mixed mixed --compare "$z/base.jsonl" | Out-File -Encoding utf8 "$z/mixed250.jsonl"
+}
+```
+
+## ND-LAB-03 · Подмена результата и границы попытки
+
+Гипотеза из [S8-248](../serial-review/README.md) и
+[контролей заголовков](../headings/README.md). Одних согласованных
+границ шага и статуса `passed` недостаточно. Должны совпасть цель
+и типизированный результат, все шаги и утверждения должны принадлежать
+текущей попытке. Два результата одного ID нельзя сворачивать до последнего.
+Требования к клику и независимому чтению сохраняются.
+
+В [test_ui_policy.py](../../../../tests/test_ui_policy.py) на базе
+`92b3208` исполнен настоящий локальный Save. План `shop.save`, случай
+`save`, требования `visible` и `stored`. Контрольные мутации происходят
+в памяти после загрузки журнала. Первая серия дала 10 отказов и один
+успех за 3,99 с, `$z/red.log`, `red/ui-policy0/runs/r-20261223-110608-856c9d`.
+Все пять замен `a.visible.actual` сохраняли ложный `verified`.
+Проверены тело `a.stored`, отрицательный результат, число 1 вместо
+логического подтверждения, другая цель и отсутствие поля. Ещё четыре
+ложных `verified` дали перенос API за конец, чужая попытка чтения,
+другой план у клика и клик до старта. Дублированный API уже отклоняла
+оценка попытки, но сверка с утверждённым планом возвращала пустой
+список ошибок. Контроль дубликата UI проходил и раньше.
+
+В `src/testence/assurance.py` теперь проверяется фактическая цель
+обычного `expect_text` и точное логическое подтверждение. Для
+`expect_visible` нужна та же цель и видимость. До признания доказательств
+UI проверяются обе границы попытки и идентичность событий шагов
+и утверждений. Эту проверку использует и `src/testence/ui_policy.py`,
+где также различаются 1 и true в подтверждении доступности.
+Это защита от несогласованности событий. Согласованную подделку
+всего журнала по одному содержимому обнаружить нельзя.
+
+На текущем коде исходный Save прошёл в
+`$z/focus/ui-policy0/runs/r-20261223-110621-43554a/run.jsonl`.
+Шаг s2 начат на seq 21, видимый результат s3 на seq 24, отдельный
+`a.stored` на seq 28, конец на seq 39. Обе проверки всех 11 подмен
+их отвергли. [proof.py](proof.py) отдельно сравнивает каждый механизм
+на одном исходном журнале, без запуска приложения.
+
+В первом общем запуске `focus.log` за 82,76 с прошли 333 теста,
+один отказ в `tests/test_ui_contexts.py:180`. Синтетическая замена
+только `test.start.plan_digest` смешивала данные двух планов. Теперь
+это отрицательный контроль, а для варианта без правил действий есть
+своя запись с настоящими нажатиями. План `pair`, случай `confirm`,
+требование `both`, ID left, right, sent и received. В `contexts.log`
+32 успешных за 6,50 с. Журналы под `$z/contexts` в
+`paired0/runs/r-20261223-110805-0b2e3b` и
+`test_result_only_context_witho0/runs/r-20261223-110809-8ffe85`.
+Также обновлены синтетические записи в `tests/test_comparison.py`
+и `tests/test_ui_together.py`, проверка флага в `tests/test_ui_assertions.py`.
+Утверждения и ожидаемые бизнес-значения не менялись.
+
+```powershell
+$z="$PWD/outputs/nd-lab"
+New-Item -ItemType Directory -Force "$z/tmp" | Out-Null
+$env:TEMP="$z/tmp"
+$env:TMP=$env:TEMP
+$env:TESTENCE_DEBUG_PORT='0'
+# Только для запуска на базе, отдельный процесс
+$env:PYTHONPATH="$z"
+Invoke-SerialLab { uv run --no-sync pytest -q tests/test_ui_policy.py -k 'real_match or splice' --basetemp="$z/red" --tb=short *> "$z/red.log" }
+# Снова новый процесс без PYTHONPATH, с рабочим кодом
+Invoke-SerialLab { uv run --no-sync pytest -q -p no:cacheprovider --basetemp="$z/focus" --tb=short tests/test_ui_assertions.py tests/test_ui_policy.py tests/test_ui_together.py tests/test_ui_transitions.py tests/test_ui_action_windows.py tests/test_ui_contexts.py tests/test_failure_diagnostics.py tests/test_comparison.py tests/test_readiness.py tests/test_outcome_snapshot.py *> "$z/focus.log" }
+Invoke-SerialLab { uv run --no-sync pytest -q -p no:cacheprovider --basetemp="$z/contexts" --tb=short tests/test_ui_contexts.py *> "$z/contexts.log" }
+```

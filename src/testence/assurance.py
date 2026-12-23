@@ -42,8 +42,7 @@ UI_CHECKS = frozenset(
 )
 
 
-_UI_IDENTITY = (
-    "step",
+_ATTEMPT_IDENTITY = (
     "worker",
     "test",
     "proof_id",
@@ -57,6 +56,7 @@ _UI_IDENTITY = (
     "test_digest",
     "policy_digest",
 )
+_UI_IDENTITY = ("step", *_ATTEMPT_IDENTITY)
 
 
 def clock_steps(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -208,14 +208,14 @@ def _row_proof(
         ):
             return False
         expected = expected_ui(group, method, target, spec.get("expected"))
-        if not _same_row_values(event.get("expected"), expected):
+        if not _same_ui_values(event.get("expected"), expected):
             return False
         outcome = event.get("outcome")
         if raised:
             if outcome != "inconclusive" or event.get("actual") != {"error": "unavailable"}:
                 return False
         elif outcome == "passed":
-            if not _same_row_values(event.get("actual"), observed_ui(expected, None)):
+            if not _same_ui_values(event.get("actual"), observed_ui(expected, None)):
                 return False
         elif outcome != "failed" or event.get("actual") not in (
             {"error": "mismatch"},
@@ -226,7 +226,7 @@ def _row_proof(
     return bool(end.get("status") == ("ok" if passed else "fail"))
 
 
-def _same_row_values(data: Any, reference: dict[str, Any]) -> bool:
+def _same_ui_values(data: Any, reference: dict[str, Any]) -> bool:
     # JSON 1 == True == 1.0 in Python. Require exact types for counts and flags.
     return (
         isinstance(data, dict)
@@ -311,18 +311,26 @@ def ui_steps(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                 or expected.get("target") != start["target"]
             ):
                 continue
-            if method == "expect_text" and isinstance(expected, dict) and "unique" in expected:
+            if method == "expect_text" and isinstance(expected, dict):
+                # A successful dispatch alone cannot turn an API payload into
+                # a browser observation. Check ordinary and unique text alike.
+                unique = "unique" in expected
+                if unique and expected["unique"] is not True:
+                    continue
                 actual = check.get("actual")
-                if expected["unique"] is not True or (
-                    outcome == "passed"
-                    and (
-                        not isinstance(actual, dict)
-                        or actual.get("target") != start["target"]
-                        or actual.get("matched") is not True
-                        or actual.get("unique") is not True
-                    )
+                if outcome == "passed" and (
+                    not isinstance(actual, dict)
+                    or actual.get("target") != start["target"]
+                    or actual.get("matched") is not True
+                    or (unique and actual.get("unique") is not True)
                 ):
                     continue
+            if method == "expect_visible" and (
+                not isinstance(expected, dict)
+                or expected.get("visible") is not True
+                or (outcome == "passed" and not _same_ui_values(check.get("actual"), expected))
+            ):
+                continue
             if method == "expect_value":
                 actual = check.get("actual")
                 if (
@@ -364,6 +372,33 @@ def assertion_errors(event: dict[str, Any]) -> list[str]:
         if field in event and (not isinstance(event[field], str) or not event[field]):
             errors.append(field)
     return sorted(set(errors))
+
+
+def attempt_evidence_error(events: list[dict[str, Any]], start: dict[str, Any]) -> str | None:
+    """Check attempt boundaries before indexing observations by assertion ID."""
+    active = ended = False
+    seen: set[str] = set()
+    for event in events:
+        kind = event.get("kind")
+        if kind == "test.start":
+            if active or ended or event is not start:
+                return "duplicate attempt start"
+            active = True
+            continue
+        if kind not in ("step.start", "step.end", "assertion", "test.end"):
+            continue
+        if not active:
+            return "evidence outside attempt boundaries"
+        if any(event.get(k) != start.get(k) for k in _ATTEMPT_IDENTITY):
+            return "evidence belongs to a different attempt"
+        if kind == "test.end":
+            active, ended = False, True
+        elif kind == "assertion":
+            aid = event.get("assertion_id")
+            if not isinstance(aid, str) or not aid or aid in seen:
+                return "duplicate or missing assertion ID"
+            seen.add(aid)
+    return None if ended else "missing attempt end"
 
 
 def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> dict[str, Any]:
@@ -458,10 +493,13 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
         for event in assertion_events
         if assertion_id in declared and assertion_id not in binding_errors
     ]
+    integrity = attempt_evidence_error(events, start) if ui else None
+    if integrity:
+        reasons.append(integrity)
     if execution_status in {"aborted", "not_run", "skipped"}:
         assurance = "inconclusive"
         reasons.append(f"execution ended as {execution_status}")
-    elif unsupported or read_errors:
+    elif integrity or unsupported or read_errors:
         assurance = "unverified"
     elif any(event.get("outcome") == "failed" for event in valid_events):
         if duplicates or unknown or binding_errors or digest_errors:

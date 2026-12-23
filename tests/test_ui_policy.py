@@ -318,3 +318,60 @@ def test_ui_step_must_contain_the_observation(real, fault):
     result = evaluate_attempt(events, terminal)
     assert result["assurance"] == "unverified"
     assert result["observed_required_assertions"] == 1
+
+
+@pytest.mark.parametrize("damage", ["api_body", "negative", "numeric", "foreign", "absent"])
+def test_text_requires_a_real_match_on_its_own_target(project, real, damage):
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    events = [e for e in run.events if e.get("test")]
+    terminal = next(e for e in events if e["kind"] == "test.end")
+    check = next(e for e in events if e.get("assertion_id") == "a.visible")
+    stored = next(e for e in events if e.get("assertion_id") == "a.stored")
+    if damage == "api_body":
+        check["actual"] = stored["actual"]
+    elif damage == "absent":
+        del check["actual"]
+    elif damage == "foreign":
+        check["actual"]["target"] = "testid='different'"
+    else:
+        check["actual"]["matched"] = 1 if damage == "numeric" else False
+    result = evaluate_attempt(events, terminal)
+    assert result["assurance"] == "unverified"
+    assert result["observed_required_assertions"] == 1
+    assert ui_plan_errors(run, approved)
+
+
+@pytest.mark.parametrize(
+    "damage", ["extra_ui", "extra_api", "late_api", "foreign_api", "foreign_click", "early_click"]
+)
+def test_review_does_not_splice_proof_across_an_attempt(project, real, damage):
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    events = run.events
+    click = [e for e in events if e.get("operation", {}).get("method") == "click"]
+    stored = next(e for e in events if e.get("assertion_id") == "a.stored")
+    start = next(e for e in events if e["kind"] == "test.start")
+    if damage.startswith("extra"):
+        seen = (
+            stored
+            if damage == "extra_api"
+            else next(e for e in events if e.get("assertion_id") == "a.visible")
+        )
+        events.insert(events.index(seen), dict(seen, outcome="failed"))
+    elif damage == "late_api":
+        events.remove(stored)
+        events.append(stored)
+    elif damage == "foreign_api":
+        stored["attempt_id"] = "other"
+    elif damage == "foreign_click":
+        for edge in click:
+            edge["plan_digest"] = "other"
+    else:
+        for edge in click:
+            events.remove(edge)
+            events.insert(events.index(start), edge)
+    attempt = [e for e in events if e.get("test")]
+    terminal = next(e for e in attempt if e["kind"] == "test.end")
+    assert evaluate_attempt(attempt, terminal)["assurance"] == "unverified"
+    assert ui_plan_errors(run, approved)
