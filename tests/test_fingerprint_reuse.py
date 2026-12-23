@@ -657,3 +657,118 @@ def test_semantic_snapshots_follow_live_native_matches(browser, target, monkeypa
         with monkeypatch.context() as patch:
             patch.setattr(Locator, "evaluate_all", lambda *a, **kw: pytest.fail("main world"))
             assert browser.element_fingerprint(target) == expected
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        Target("css", 'section:has(strong:text-is("Wanted")) h2'),
+        Target("css", 'section[data-key="chosen"] > h2'),
+        Target("role", "heading", name="Order", within=Target("testid", "chosen")),
+        Target("text", "Order", exact=True, within=Target("role", "region", name="Selected")),
+    ],
+)
+def test_scoped_snapshot_preserves_playwright_order_and_strict_actions(
+    browser, target, monkeypatch
+):
+    from playwright.sync_api import Error, Locator
+
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content("""<!doctype html>
+        <section><strong>Other</strong><h2>Order</h2></section>
+        <article></article>
+        <section aria-label=Selected data-testid=chosen data-key=chosen>
+          <strong>Wanted</strong><h2 id=first>Order</h2>
+        </section>
+        <script>
+        const copy=document.querySelector("[data-key]").cloneNode(true)
+        copy.querySelector("h2").id="second"
+        document.querySelector("article").attachShadow({mode:"open"}).append(copy)
+        </script>""")
+    locator = browser._locate(target)
+    assert locator.count() == 2
+    with pytest.raises(Error, match="strict mode violation"):
+        browser.expect_text(target, "Order", timeout_ms=1500)
+    for count in (2, 1, 0):
+        expected = locator.evaluate_all(browser._FIRST_FINGERPRINT) or {}
+        assert bool(expected) == bool(count)
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                Locator, "evaluate_all", lambda *a, **kw: pytest.fail("unexpected main-world read")
+            )
+            assert browser.element_fingerprint(target) == expected
+        if count:
+            locator.first.evaluate("el=>el.remove()")
+    page.reload()
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        Target("css", "css=section > h2"),
+        Target("css", "section >> h2"),
+        Target("css", "section > h2", nth=0),
+        Target("text", "Order", within=Target("css", "section")),
+        Target("text", "Order", within=Target("testid", "chosen", nth=0)),
+    ],
+)
+def test_raw_or_positional_diagnostics_stay_out_of_isolated_scan(browser, target, monkeypatch):
+    from testence.engine import outcome_snapshot
+
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content("<section data-testid=chosen><h2 id=current>Order</h2></section>")
+    monkeypatch.setattr(
+        outcome_snapshot, "fingerprint", lambda *args: pytest.fail("unexpected scan")
+    )
+    assert browser.element_fingerprint(target)["id"] == "current"
+
+
+def test_scoped_diagnostic_never_replays_after_context_loss(browser, monkeypatch):
+    from playwright.sync_api import Locator
+
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content("<section data-testid=chosen><h2 id=current>Order</h2></section>")
+    target = Target("role", "heading", name="Order", within=Target("testid", "chosen"))
+    calls = []
+
+    def broken(*args, **kwargs):
+        calls.append("scan")
+        raise RuntimeError("execution context destroyed")
+
+    monkeypatch.setattr(Locator, "get_attribute", broken)
+    monkeypatch.setattr(Locator, "evaluate_all", lambda *args: pytest.fail("replayed"))
+    assert browser.element_fingerprint(target) == {}
+    assert calls == ["scan"]
+
+
+def test_simple_css_diagnostic_reads_first_and_does_not_collect_a_list(browser, monkeypatch):
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content("""<!doctype html><main class=menu>
+        <span class=row id=one>First</span><span class=row id=two>Second</span>
+        </main>""")
+    target = Target("css", ".menu .row")
+    page.evaluate("""() => {
+        const original = document.querySelectorAll;
+        window.listCalls = 0;
+        document.querySelectorAll = function(selector) {
+            if (selector === ".menu .row") window.listCalls++;
+            return original.call(this, selector);
+        };
+    }""")
+    try:
+        assert browser.element_fingerprint(target)["id"] == "one"
+        page.locator("#one").evaluate("el=>el.remove()")
+        assert browser.element_fingerprint(target)["id"] == "two"
+        assert page.evaluate("window.listCalls") == 0
+    finally:
+        page.goto("about:blank")

@@ -115,7 +115,9 @@ def run(engine, root, *, descendants=False):
             folder = root / "reference" if mode == "warm" else root / f"{block}-{slot}"
             policy = "once" if mode in ("cold", "warm") else "every-green"
             override = (
-                patch.object(playwright_cdp, "is_simple_css", lambda *_: False)
+                patch.multiple(
+                    playwright_cdp, is_simple_css=lambda *_: False, is_scan_css=lambda *_: False
+                )
                 if mode == "locator"
                 else nullcontext()
             )

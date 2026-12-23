@@ -48,6 +48,7 @@ from testence.engine import outcome_snapshot
 from testence.engine.playwright_wait import (
     has_fixed_visibility_backoff,
     is_default_test_id,
+    is_scan_css,
     is_simple_css,
     visible_only,
     wait_text_candidate,
@@ -3121,7 +3122,7 @@ class PlaywrightCdpEngine(Engine):
                 // Native CSS stops at the shadow boundary. When a host or its
                 // ancestor matched, every node below it is already in scope.
                 const selector = inside ? css.slice(split + 1) : css;
-                const node = root.querySelectorAll(selector)[0];
+                const node = root.querySelector(selector);
                 if (node) return node.matches(selector) ? node : null;
             } else if (simple) {
                 const node = root.querySelector('[data-testid="' + id + '"]');
@@ -3230,30 +3231,30 @@ class PlaywrightCdpEngine(Engine):
 
         Returns ``{}`` when the element is absent — an expected outcome after a step
         that waited for something to disappear, not an error worth waiting for.
-        Top-level semantic queries emit a result even for an absent match, without
-        bootstrapping a main-world script. Scoped or traced queries retain
-        the non-waiting ``evaluate_all`` path.
+        Semantic queries and supported CSS locators can emit an isolated
+        result even for an absent match. Frames, tracing and explicit positions
+        keep the non-waiting ``evaluate_all`` path.
         """
         try:
             locator = self._locate(target)
-            direct = (
-                target.within is None
-                and target.nth is None
-                and self._scope is self._page
-                and not self._tracing
-            )
+            main = self._scope is self._page and not self._tracing
+            direct = main and target.within is None and target.nth is None
             if direct and target.kind == "testid" and is_default_test_id(locator, target.value):
                 fingerprint = self._require_page().evaluate(
                     self._DIRECT_FINGERPRINT, [target.value, None]
                 )
                 if not isinstance(fingerprint, dict) or fingerprint.get("testid") != target.value:
                     return {}
-            elif direct and target.kind in ("role", "label", "placeholder", "text"):
-                fingerprint = outcome_snapshot.fingerprint(self._require_page(), locator)
             elif direct and target.kind == "css" and is_simple_css(locator, target.value):
                 fingerprint = self._require_page().evaluate(
                     self._DIRECT_FINGERPRINT, [None, target.value]
                 )
+            elif (
+                main
+                and (target.within is not None or target.kind != "testid")
+                and outcome_snapshot.supports(target)
+            ) or (direct and target.kind == "css" and is_scan_css(locator, target.value)):
+                fingerprint = outcome_snapshot.fingerprint(self._require_page(), locator)
             else:
                 fingerprint = locator.evaluate_all(self._FIRST_FINGERPRINT)
             return fingerprint if self._valid_fingerprint(fingerprint) else {}

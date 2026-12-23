@@ -31,6 +31,20 @@ def is_simple_css(locator: Locator, value: str) -> bool:
     )
 
 
+def is_scan_css(locator: Locator, value: str) -> bool:
+    """Only nest an unchanged CSS locator in the isolated diagnostic selector."""
+    # Raw engine prefixes can change the selector world. A chain can also
+    # switch frames. Leave both on the normal evaluate_all path.
+    return (
+        _driver_version == "1.62.0"
+        and type(locator) is Locator
+        and getattr(getattr(locator, "_impl_obj", None), "_selector", None) == value
+        and ">>" not in value
+        and re.match(r"[.#A-Za-z_\[]", value) is not None
+        and re.match(r"[A-Za-z_][A-Za-z0-9_:-]*\s*=", value) is None
+    )
+
+
 def has_fixed_visibility_backoff(locator: Locator) -> bool:
     """This native driver switches to 500 ms polls even on a short wait."""
     return _driver_version == "1.49.0" and type(locator) is Locator
