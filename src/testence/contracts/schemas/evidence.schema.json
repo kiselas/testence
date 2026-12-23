@@ -117,7 +117,7 @@
       "properties": {
         "producer": {"type": "string", "minLength": 1},
         "engine_type": {"type": "string", "minLength": 1},
-        "method": {"enum": ["click", "fill", "expect_visible", "expect_text", "expect_enabled", "expect_disabled", "expect_screenshot", "expect_together", "clock_install", "clock_run_for", "clock_fast_forward", "clock_pause_at", "clock_resume", "clock_set_fixed_time"]},
+        "method": {"enum": ["click", "fill", "expect_visible", "expect_text", "expect_value", "expect_enabled", "expect_disabled", "expect_screenshot", "expect_together", "clock_install", "clock_run_for", "clock_fast_forward", "clock_pause_at", "clock_resume", "clock_set_fixed_time"]},
         "ticks": {"oneOf": [{"type": "integer"}, {"type": "string", "pattern": "^[0-9]{1,2}(:[0-9]{2}){0,2}$"}]},
         "preset": {"type": "boolean"},
         "together": {"$ref": "#/$defs/id"},

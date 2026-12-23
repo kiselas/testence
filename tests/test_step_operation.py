@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from testence.assurance import clock_steps
+from testence.assurance import UI_CHECKS, clock_steps
 from testence.contracts import DocumentError, validate_document
 from testence.dsl import Actions
 from testence.dsl.steps import StepFailed
@@ -54,6 +54,31 @@ def test_primitive_completion_is_distinct_from_a_generic_click_intent(tmp_path):
 
 def _events(writer):
     return [json.loads(line) for line in writer.path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_all_bound_ui_methods_have_a_public_evidence_contract(tmp_path):
+    class FieldEngine(RecordingEngine):
+        def expect_visible_value(self, target, value):
+            self.calls.append((target, value))
+
+    writer = EvidenceWriter(tmp_path, worker="")
+    engine = FieldEngine()
+    ex = Actions(engine, writer, "bound")
+    field = Target("css", "#name")
+    ex.expect_value(field, "synthetic-field-value", claim_id="name", assertion_id="name.visible")
+    assert engine.calls == [(field, "synthetic-field-value")]
+    assert "synthetic-field-value" not in writer.path.read_text(encoding="utf-8")
+    steps = [e for e in _events(writer) if e["kind"] in {"step.start", "step.end"}]
+    assert [step["operation"]["dispatch"] for step in steps] == ["not_called", "returned"]
+    for step in steps:
+        assert step["operation"]["method"] == "expect_value"
+        validate_document(step, "evidence.schema.json")
+        for method in sorted(UI_CHECKS):
+            step["operation"].update(method=method, producer=f"testence.dsl.steps.Actions.{method}")
+            validate_document(step, "evidence.schema.json")
+        step["operation"]["method"] = "unreviewed"
+        with pytest.raises(DocumentError):
+            validate_document(step, "evidence.schema.json")
 
 
 @pytest.mark.parametrize("action", ["click", "fill"])
