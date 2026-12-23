@@ -74,3 +74,123 @@ Ready, единственность строки и поля и прежняя �
 сверяются отказ и точная последовательность наблюдений. В `cycleA`
 и `cycleB` по 12 пар для каждого размера, положение в начале, середине
 и конце меняется по кругу. Результаты в `cycle{A,B}.jsonl`.
+
+## Воспроизведение
+
+Рабочая папка `C:/Users/kisel/.codex/worktrees/ae60/testence`. Для нового
+прогона нужен новый каталог результатов. Повторять захват общей блокировки
+через четыре секунды, если она занята. При ненулевом коде проверять лог
+перед продолжением. Код `25ddf2c` включает исправление порядка и
+`7dcaf5b`. Для первого прогона `trialA` и `focus` операнды обоих `and_`
+были переставлены относительно итогового кода.
+
+```powershell
+$z="$PWD/outputs/nd-lab10"
+New-Item -ItemType Directory -Force "$z/tmp" | Out-Null
+$env:TEMP="$z/tmp"
+$env:TMP=$env:TEMP
+$env:TESTENCE_DEBUG_PORT='0'
+$env:PYTHONUTF8='1'
+$d='docs/audits/2026-12-23/ND-LAB-10'
+$path='D:/Projects/testence-s873/outputs/s8155-20261221/serial-lab.lock'
+function Invoke-SerialLab([scriptblock]$Run) {
+    $lock=[IO.File]::Open($path,'OpenOrCreate','ReadWrite','None')
+    try { & $Run } finally { $lock.Dispose() }
+}
+Invoke-SerialLab { uv run --no-sync python "$d/repeated.py" "$z/trialA" --pairs 12 *> "$z/trialA.log" }
+Invoke-SerialLab { uv run --no-sync pytest -q -p no:cacheprovider --basetemp="$z/focus" --tb=short tests/test_fingerprint_reuse.py tests/test_fingerprint_roles.py tests/test_outcome_snapshot.py tests/test_role_detachment.py tests/test_playwright_wait.py tests/test_text_wait_budget.py tests/test_failure_diagnostics.py tests/test_ui_transitions.py tests/test_ui_action_windows.py tests/test_ui_policy.py tests/test_ui_together.py tests/test_assurance_inventory.py tests/test_assurance.py *> "$z/focus.log" }
+Invoke-SerialLab {
+    uv run --no-sync python "$d/repeated.py" "$z/trialB" --pairs 12 --reverse *> "$z/trialB.log"
+    uv run --no-sync python "$d/cycle.py" "$z/cycleA.jsonl" --pairs 12 *> "$z/cycleA.log"
+    uv run --no-sync python "$d/cycle.py" "$z/cycleB.jsonl" --pairs 12 --reverse *> "$z/cycleB.log"
+    uv run --no-sync python bench/fingerprint_latency.py --descendants *> "$z/latency.log"
+}
+Invoke-SerialLab {
+    uv run --no-sync pytest -q -p no:cacheprovider --basetemp="$z/rows" --tb=short tests/test_fingerprint_reuse.py *> "$z/rows.log"
+    uv run --no-sync python "$d/repeated.py" "$z/trialC" --pairs 12 *> "$z/trialC.log"
+}
+uv run --no-sync python "$d/summary.py" "$z" > "$z/summary.jsonl"
+Invoke-SerialLab {
+    uv run --no-sync pytest -q -p no:cacheprovider --basetemp="$z/full" --tb=short --durations=12 *> "$z/full.log"
+    uv run --no-sync pytest examples -q --testence-headless -p no:cacheprovider --basetemp="$z/examples" --tb=short *> "$z/examples.log"
+}
+uv run --no-sync ruff format --check src tests bench scripts examples docs/audits/2026-12-23/ND-LAB-10 docs/audits/2026-12-23/ND-LAB-11
+uv run --no-sync ruff check src tests bench scripts examples docs/audits/2026-12-23/ND-LAB-10 docs/audits/2026-12-23/ND-LAB-11
+uv run --no-sync mypy src scripts
+git diff --check 2562421..HEAD
+```
+
+## Итог замеров
+
+[summary.py](summary.py) объединяет только `trialB` и `trialC` для
+диагностики, `cycleA` и `cycleB` для рабочего сценария. В `$z/summary.jsonl`
+медианы, p95 с линейной интерполяцией, суммарное время и число выигранных
+пар. Время в мс. «Повтор» — среднее трёх новых запросов внутри каждой
+стороны пары. «Цикл чтения» включает навигацию, проверку, эти три запроса
+и обязательное контрольное чтение в основном контексте. Процент экономии
+вычислен по сумме времени. Отрицательный знак означает замедление.
+
+| Отвлекающих строк | Метрика | Медиана до → после | p95 до → после | Экономия | Быстрее |
+|---:|---|---:|---:|---:|---:|
+| 1 | Повтор | 3,03 → 3,34 | 4,30 → 4,86 | −11,15% | 17/72 |
+| 1 | Цикл чтения | 80,44 → 81,84 | 106,58 → 118,92 | −2,60% | 23/72 |
+| 100 | Повтор | 5,82 → 4,96 | 7,27 → 6,43 | 5,00% | 61/72 |
+| 100 | Цикл чтения | 117,57 → 112,15 | 142,50 → 136,80 | 2,76% | 49/72 |
+| 1 000 | Первый отпечаток | 46,10 → 14,17 | 56,43 → 21,35 | 67,43% | 72/72 |
+| 1 000 | Повтор | 45,71 → 13,00 | 53,00 → 18,08 | 71,17% | 72/72 |
+| 1 000 | От начала goto до подтверждения | 390,71 → 354,95 | 510,09 → 466,64 | 7,45% | 56/72 |
+| 1 000 | Цикл чтения | 645,59 → 503,60 | 780,38 → 630,46 | 20,16% | 70/72 |
+
+Медиана повторного чтения на 1 000 отвлекающих строк по форме локатора
+составила 44,91 → 12,24 для `section … h2`, 43,58 → 11,31 для
+`.record … .status` и 48,27 → 15,06 для истории XLSX. По 24 из 24
+выигранных пар у каждой формы. Для истории XLSX цикл чтения сократился
+с 16 672,26 до 13 930,60 мс по сумме 24 пар. На коротком списке
+пересечение дороже. Не добавляли предварительный подсчёт элементов,
+который сам потребовал бы отдельного запроса.
+
+| Строк в истории | Измерение сценария Refresh | Медиана до → после | p95 до → после | Экономия | Быстрее |
+|---:|---|---:|---:|---:|---:|
+| 50 | Восемь шагов | 496,53 → 490,49 | 547,46 → 536,36 | 1,08% | 11/24 |
+| 50 | Работа рендерера | 119,48 → 115,63 | 167,54 → 134,55 | 4,83% | 16/24 |
+| 1 000 | Восемь шагов | 1 403,61 → 1 173,64 | 1 471,45 → 1 274,30 | 15,81% | 24/24 |
+| 1 000 | Работа рендерера | 1 252,01 → 1 019,05 | 1 305,98 → 1 110,93 | 17,58% | 24/24 |
+
+В сценарии Refresh на большой странице 33 537,30 → 28 233,86 мс
+по сумме пар, на малой странице устойчивого выигрыша нет. Работа
+рендерера измерена по `TaskDuration` CDP, она входит в интервал
+восьми шагов. В обеих сериях на обеих сторонах пройдены все четыре
+контроля S8-146. Измерялся локальный сценарий со штатными действиями
+Testence. Время всей прикладной серии NextDish не измерялось.
+
+## Регрессия
+
+`$z/rows.log` после исправления порядка — 65 прошли за 6,78 с.
+В `$z/latency.log` по 16 проверок на воспроизведение. Медианы
+`locator/direct/cold/warm` 190,25 / 169,59 / 164,24 / 114,23 мс.
+Изменённый селектор вызвал новое чтение, дубли и неправильный текст
+отклонены. Это отдельный контроль существующих режимов.
+Ruff проверил форматирование и правила для 434 файлов, mypy для 139.
+
+Полная серия на `25ddf2c`, `runs/r-20261223-141818-6fac9b`.
+В `$z/full.log` 2 981 успешный тест, 4 пропуска, одно прежнее предупреждение
+`pytest_plugin.py:768` о параметре ID в
+`test_secret_outside_values.py::test_pytest_id_escapes_are_a_known_form`.
+1 244,42 с. В `$z/examples.log` запуск `runs/r-20261223-143903-80e475`,
+5 успешных, 1 пропуск, 6,38 с. Оба кода выхода 0.
+
+Сравнение мультимножеств `(test, status)` по `test.end` в `run.jsonl`
+с предыдущими `r-20261223-132048-072d64` и `r-20261223-134117-4d85a1`
+сохранило все 2 965 исходных результатов и 6 примеров. Добавились
+8 успешных тестов в `test_fingerprint_reuse.py`, 11 в `test_ui_together.py`
+и один в `test_ui_policy.py`. Не засчитаны пропуски проверки ссылок
+в `test_export.py` и `test_metrics.py`, два теста в `test_process_tree.py`
+и `examples/test_target_page.py::test_pack_assembly_demo`.
+Общее время набора с дополнительными тестами не является оценкой ускорения
+прикладного сценария.
+
+Следующий опыт — проверить цену построения изолированного запроса на
+коротком списке. Повторить обе команды `repeated.py` в новых каталогах
+с теми же размерами и парным порядком, затем оба `cycle.py`. Перед
+расширением условия версии драйвера проверить порядок пересечения,
+вложенность, shadow DOM и сравнение свежих отпечатков после замены.
