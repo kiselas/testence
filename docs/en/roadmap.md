@@ -1,5 +1,9 @@
 # Roadmap
 
+[S8-277](../audits/2026-12-23/variant-inventory/collect.md) · A collect-only prototype read and compared
+1,000 bindings in 5.84 ms median. All eight faulty sets were detected.
+Check shared claims, partial runs and worker collection before integration.
+
 [S8-276](../audits/2026-12-23/variant-inventory/README.md) · Twelve evaluations across six Chromium runs
 confirmed that a pinned inventory catches both deletion and replacement.
 Next compare 1,000 planned variants with collection before starting
