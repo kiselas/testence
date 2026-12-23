@@ -248,6 +248,33 @@ def _action_index(
     return spans, actions
 
 
+def _same_attempt(first: dict[str, Any], other: dict[str, Any]) -> bool:
+    return (
+        first.get("worker") == other.get("worker")
+        and first.get("test") == other.get("test")
+        and first.get("attempt_id") == other.get("attempt_id")
+        and _action_scope(first) == _action_scope(other)
+    )
+
+
+def _binding_error(
+    rule: dict[str, Any], step: dict[str, Any], observation: dict[str, Any]
+) -> str | None:
+    op = step["operation"]
+    if "together" in rule:
+        expected = observation["expected"]
+        if (
+            op["method"] != "expect_together"
+            or op.get("together") != rule["together"]
+            or expected.get("check") != rule["check"]
+            or expected.get("target") != rule["target"]
+        ):
+            return "missing approved simultaneous UI proof"
+    elif op["method"] != rule["check"] or step["target"] != rule["target"]:
+        return "UI check or target differs from the approved plan"
+    return None
+
+
 def _resolve_contexts(
     rule: dict[str, Any],
     step: dict[str, Any],
@@ -273,7 +300,7 @@ def _resolve_contexts(
             or not span
             or span[1] >= stop
             or seen.get(ref, {}).get("outcome") != "passed"
-            or any(source.get(k) != step.get(k) for k in ("worker", "test", "attempt_id"))
+            or not _same_attempt(source, step)
         ):
             return f"context_from requires an earlier successful UI check {ref}"
         engine = source["operation"].get("browser_context")
@@ -296,10 +323,12 @@ def _action_error(
     spans: dict[int, _Span],
     actions: dict[_ActionKey, list[_Span]],
     events: list[dict[str, Any]],
+    *,
+    failed_check: bool = False,
 ) -> str | None:
     stop = spans.get(id(step))
     if not stop:
-        return "missing UI check boundaries"
+        return None if failed_check else "missing UI check boundaries"
     cursor = 0
     transition = rule.get("transition_from")
     previous = transition or rule.get("actions_after")
@@ -308,7 +337,7 @@ def _action_error(
     if owner:
         resolved = _resolve_contexts(rule, step, steps, seen, spans, stop[0])
         if isinstance(resolved, str):
-            return resolved
+            return None if failed_check else resolved
         contexts = resolved
         if transition:
             context = contexts[owner][0]
@@ -324,8 +353,12 @@ def _action_error(
             or boundary[1] >= stop[0]
             or seen.get(previous, {}).get("outcome") != "passed"
             or (context and anchor["operation"].get("browser_context") != context)
-            or any(anchor.get(k) != step.get(k) for k in ("worker", "test", "attempt_id"))
+            or not _same_attempt(anchor, step)
         ):
+            # A failed prerequisite is already reported. It cannot establish
+            # where a missing action should have occurred on a failed result.
+            if failed_check:
+                return None
             prefix = "transition: " if transition else ""
             return f"{prefix}missing earlier successful UI check {previous}"
         cursor = boundary[1] + 1
@@ -465,37 +498,38 @@ def _review_plan(
             for spec in specs:
                 observation = seen.get(spec.id, {})
                 label = f"{test.nodeid} / {spec.id}"
-                if (
-                    observation.get("outcome") != "passed"
-                    or observation.get("claim_id") != spec.claim_id
-                    or observation.get("oracle_kind") != spec.oracle
-                ):
+                matches = (
+                    observation.get("claim_id") == spec.claim_id
+                    and observation.get("oracle_kind") == spec.oracle
+                )
+                failed = observation.get("outcome") == "failed"
+                if not matches or observation.get("outcome") != "passed":
                     errors.append(f"{label}: missing approved {spec.oracle} proof")
-                    continue
+                    # Only a bound mismatch can establish an independent action window.
+                    if not matches or not failed or not rules.get(spec.id, {}).get("actions"):
+                        continue
                 if spec.oracle != "ui":
                     continue
                 step = steps.get(spec.id)
                 if not step or step["operation"]["engine_type"] not in BUILTIN_ENGINE_TYPES:
-                    errors.append(f"{label}: no bound UI check from an approved browser engine")
+                    if not failed:
+                        errors.append(f"{label}: no bound UI check from an approved browser engine")
                     continue
                 rule = rules.get(spec.id)
                 if not rule:
                     continue
-                if "together" in rule:
-                    op = step["operation"]
-                    expected = observation["expected"]
+                binding = _binding_error(rule, step, observation)
+                if failed:
                     if (
-                        op["method"] != "expect_together"
-                        or op.get("together") != rule["together"]
-                        or expected.get("check") != rule["check"]
-                        or expected.get("target") != rule["target"]
+                        binding
+                        or step["step"] != observation.get("step")
+                        or not _same_attempt(step, starts[0])
                     ):
-                        errors.append(f"{label}: missing approved simultaneous UI proof")
                         continue
-                elif (
-                    step["operation"]["method"] != rule["check"] or step["target"] != rule["target"]
-                ):
-                    errors.append(f"{label}: UI check or target differs from the approved plan")
+                elif binding:
+                    errors.append(f"{label}: {binding}")
+                    if "together" in rule:
+                        continue
                 if rule["check"] == "expect_text":
                     expected = observation["expected"]
                     if expected.get("exact") is not True or (
@@ -514,7 +548,7 @@ def _review_plan(
                         spec.expected
                     ]:
                         errors.append(f"{label}: expected exact plan value")
-                if rule["check"] in ("expect_enabled", "expect_disabled"):
+                if not failed and rule["check"] in ("expect_enabled", "expect_disabled"):
                     enabled = rule["check"] == "expect_enabled"
                     if (
                         observation["expected"].get("enabled") is not enabled
@@ -522,7 +556,9 @@ def _review_plan(
                     ):
                         errors.append(f"{label}: missing matching enabled state")
                 if index and (rule.get("actions") or "context_from" in rule):
-                    error = _action_error(rule, step, steps, seen, *index, events)
+                    error = _action_error(
+                        rule, step, steps, seen, *index, events, failed_check=failed
+                    )
                     if error:
                         errors.append(f"{label}: {error}")
     return errors

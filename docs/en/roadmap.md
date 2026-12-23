@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-261](../audits/2026-12-23/failed-actions/README.md) · Review actions
+even when the bound UI result fails. The report caught 36 of 36 substitutions
+in CORE-342, up from 27. All 126 messages across 164 scenarios stayed intact.
+Next, measure repeated filtering and check whether we can prove exactly one
+row appeared without copying the entire table.
+
 [S8-260](../audits/2026-12-23/academy/README.md) · Checking two menu
 headings together cut one failing NextDish case from 21.76 s to 11.24 s.
 In the Academy, order analysis caught all 36 substitutions. The standard

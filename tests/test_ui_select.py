@@ -102,6 +102,129 @@ def test_time(ex):
     return plan, result
 
 
+@pytest.fixture(scope="module")
+def missing_transition(selection):
+    path, _ = selection
+    source = (path.parent / "test_booking.py").read_text()
+    # Leave the successful earlier selections intact. There is no action in
+    # the final transition and the value is still noon when evening is checked.
+    missing = source.replace('    ex.select(target,"evening")', "    ex.engine.timeout_ms=500")
+    assert missing != source
+    (path.parent / "test_no_transition.py").write_text(missing)
+    result = debug(path.parent, "test_no_transition.py::test_time")
+    assert result["exit_code"] == 1, result["output_tail"]
+    return path, result
+
+
+def test_failed_ui_still_reports_the_missing_action_in_quality(missing_transition):
+    path, result = missing_transition
+    run = LoadedRun.from_events(load_run(Path(result["run_dir"])))
+    assert not run.integrity_errors
+    plan = load_plan(path)
+    errors = ui_plan_errors(run, plan)
+    assert len(errors) == 2
+    assert errors[0].endswith("later: missing approved ui proof")
+    assert errors[1].endswith(
+        "later: transition: missing ordered UI action select after selected and before check"
+    )
+    assert ui_plan_errors_batch(run, [plan, plan]) == [errors, errors]
+    receipt = evaluate_ci(
+        run_dir=result["run_dir"], run_id=result["run_id"], test_exit=1, ui_plan=path
+    )
+    assert receipt["final_exit"] == 1
+    assert receipt["quality"]["exit_code"] == QUALITY_FAILURE_EXIT
+    assert all(message in receipt["quality"]["errors"] for message in errors)
+
+
+def result_edges(run, key):
+    (check,) = [e for e in run.events if e["kind"] == "assertion" and e["assertion_id"] == key]
+    first, last = [
+        e
+        for e in run.events
+        if e["kind"] in {"step.start", "step.end"} and e["step"] == check["step"]
+    ]
+    return first, check, last
+
+
+def test_real_dispatch_and_failed_result_do_not_imply_action_omission(selection):
+    path, result = selection
+    run = LoadedRun.from_events(load_run(Path(result["run_dir"])))
+    _, check, end = result_edges(run, "later")
+    check["outcome"] = "failed"
+    end["status"] = "fail"
+    end["operation"]["dispatch"] = "raised"
+    plan = load_plan(path)
+    errors = ui_plan_errors(run, plan)
+    assert len(errors) == 1 and errors[0].endswith("later: missing approved ui proof")
+    actions = [e for e in run.events if e.get("operation", {}).get("by") == "value"]
+    assert len(actions) == 4
+    for edge in actions[-2:]:
+        edge["variant_id"] = "different"
+    messages = ui_plan_errors(run, plan)
+    assert len(messages) == 2 and messages[0] == errors[0]
+    assert "missing ordered UI action select" in messages[1]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "unreached",
+        "inconclusive",
+        "wrong_claim",
+        "api",
+        "no_end",
+        "unapproved",
+        "target",
+        "variant",
+        "previous_failed",
+        "foreign_anchor",
+    ],
+)
+def test_no_guessed_action_when_result_or_boundary_is_unknown(missing_transition, change):
+    path, result = missing_transition
+    run = LoadedRun.from_events(load_run(Path(result["run_dir"])))
+    first, check, last = result_edges(run, "later")
+    if change == "unreached":
+        run.events.remove(check)
+    elif change == "inconclusive":
+        check["outcome"] = "inconclusive"
+    elif change == "wrong_claim":
+        check["claim_id"] = "other"
+    elif change == "api":
+        check["oracle_kind"] = "api"
+    elif change == "no_end":
+        run.events.remove(last)
+    elif change == "unapproved":
+        for edge in first, last:
+            edge["operation"]["engine_type"] = "other.engine"
+    elif change == "target":
+        first["target"] = check["expected"]["target"] = "css='.elsewhere'"
+    elif change == "variant":
+        for edge in first, check, last:
+            edge["variant_id"] = "unrelated"
+    elif change == "previous_failed":
+        _, anchor, end = result_edges(run, "selected")
+        anchor["outcome"] = "failed"
+        end["status"] = "fail"
+        end["operation"]["dispatch"] = "raised"
+    else:
+        for edge in result_edges(run, "selected"):
+            edge["variant_id"] = "unrelated"
+    errors = ui_plan_errors(run, load_plan(path))
+    later = [e for e in errors if " / later:" in e]
+    assert len(later) == 1 and later[0].endswith("later: missing approved ui proof")
+
+
+@pytest.mark.parametrize("anchor", ["ready", "selected"])
+def test_a_successful_result_cannot_use_another_variants_boundary(selection, anchor):
+    path, result = selection
+    run = LoadedRun.from_events(load_run(Path(result["run_dir"])))
+    for edge in result_edges(run, anchor):
+        edge["variant_id"] = "other"
+    errors = ui_plan_errors(run, load_plan(path))
+    assert any("earlier successful UI check " + anchor in message for message in errors)
+
+
 def test_pinned_select_passes_both_modes(selection):
     path, result = selection
     receipt = evaluate_ci(

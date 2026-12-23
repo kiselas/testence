@@ -299,6 +299,12 @@ assertion as a boundary is invalid. Without a boundary one action can
 support several results, such as a changed row and a changed total.
 Changing a reviewed plan requires approval and fresh evidence.
 
+A failed visible check keeps its original error. If the check belongs
+to the approved browser step and the action window is known, the report
+also identifies a missing ordered action. A missing observation, an
+unconfirmed context or a failed prerequisite cannot establish that window.
+A missing action in the evidence alone does not establish a product defect.
+
 This catches omissions and substitutions in a trusted runner. It cannot prove
 causality, seed provenance or absence of other requests. Code with write access
 to the interpreter or ledger can forge events. Review fixtures and protect CI.
