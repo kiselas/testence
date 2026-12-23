@@ -217,8 +217,12 @@ testence ci evaluate "runs/ci-${GITHUB_RUN_ID}" --run-id "ci-${GITHUB_RUN_ID}" \
 процесс сборки тестов не требуется.
 
 ```bash
-pytest -n 4 --testence-headless --testence-variant-inventory reviewed.json
+pytest -n 4 --testence-headless --testence-variant-inventory=reviewed.json
 ```
+
+Если ведомость лежит вне проекта, передавайте путь через `=`.
+Отдельный путь в аргументах может повлиять на выбор корня pytest,
+от которого разрешаются относительные пути к планам.
 
 После отбора тестов сверяется множество привязок проекта, плана, сценария,
 варианта и обязательного требования. Несколько тестов могут подтверждать

@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-281](../audits/2026-12-23/collection-guard/nextdish.md) · Collecting 166 NextDish cases from 97 plans took
+2.96% less time without the inventory and 3.20% less with it enabled.
+A hidden width substitution and three missing variants were caught.
+Profile the collection report next.
+
 [S8-280](../audits/2026-12-23/collection-guard/errors.md) · Keep the original error for malformed metadata
 and missing plans. Abort before setup when a worker fails to collect.
 The regression retained every previous outcome, with 3,315 passes

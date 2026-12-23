@@ -214,8 +214,12 @@ pytest starts fixtures. Pass the file to pytest itself. A separate collection
 process is unnecessary.
 
 ```bash
-pytest -n 4 --testence-headless --testence-variant-inventory reviewed.json
+pytest -n 4 --testence-headless --testence-variant-inventory=reviewed.json
 ```
+
+Use `=` when the inventory is outside the project. A separate path argument
+can affect pytest's root directory discovery and change the resolution of
+relative paths to plans.
 
 The check compares the set of project, plan, case, variant and required claim
 bindings after selection. Several tests can contribute to one binding. It
