@@ -482,6 +482,20 @@ def _observe_expected_state(
     )
 
 
+def _source_path(filename: str) -> str:
+    source = Path(filename)
+    try:
+        resolved = source.resolve()
+        cwd = Path.cwd()
+        # A direct child with unchanged spelling has the same basename even
+        # if resolving cwd would fail. Never reuse paths across observations.
+        if resolved.name and resolved.name == source.name and resolved.parent == cwd:
+            return resolved.name
+        return resolved.relative_to(cwd.resolve()).as_posix()
+    except (OSError, ValueError):
+        return Path(source.name).as_posix()
+
+
 def _source_location(depth: int = 2) -> str:
     frame = inspect.currentframe()
     try:
@@ -489,12 +503,7 @@ def _source_location(depth: int = 2) -> str:
             frame = frame.f_back if frame is not None else None
         if frame is None:
             return "unknown"
-        source = Path(frame.f_code.co_filename)
-        try:
-            source = source.resolve().relative_to(Path.cwd().resolve())
-        except (OSError, ValueError):
-            source = Path(source.name)
-        return f"{source.as_posix()}:{frame.f_lineno}"
+        return f"{_source_path(frame.f_code.co_filename)}:{frame.f_lineno}"
     finally:
         del frame
 

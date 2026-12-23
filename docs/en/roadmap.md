@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-255](../audits/2026-12-23/source-path/README.md) · Avoid resolving
+the working directory twice for direct children with unchanged names.
+Replaying 3,167 NextDish references saved 250 ms. Recording 1,000
+comparisons took 20–23% less time across two runs. Chromium results
+varied. Two faster alternatives produced incorrect source references.
+
 [S8-254](../audits/2026-12-23/source-cost/README.md) · Replaying 3,167
 source paths from run 476 saved 393 ms without caching and 804 ms with
 per-attempt reuse. Check directory changes, links and access failures
