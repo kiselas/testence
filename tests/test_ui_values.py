@@ -61,6 +61,9 @@ def test_one_exact_visible_observation(observed, markup, value):
     assert proof["outcome"] == "passed" and proof["oracle_kind"] == "ui"
     assert proof["actual"] == {"target": FIELD.describe(), "matched": True, "visible": True}
     assert "synthetic-sensitive" not in json.dumps([events, ex.engine.wait_ledger()])
+    proof["actual"]["status"] = 200
+    assert not ui_steps(events)
+    del proof["actual"]["status"]
     proof["actual"]["visible"] = False
     assert not ui_steps(events)
 

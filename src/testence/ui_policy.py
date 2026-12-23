@@ -286,6 +286,15 @@ def _resolve_contexts(
     return contexts
 
 
+def _client_writes(events: list[dict[str, Any]]) -> list[int]:
+    """Only requests made by the test client, never browser traffic."""
+    return [
+        i
+        for i, event in enumerate(events)
+        if event["kind"] == "api.request" and event.get("method") not in ("GET", "HEAD", "OPTIONS")
+    ]
+
+
 def _action_error(
     rule: dict[str, Any],
     step: dict[str, Any],
@@ -294,6 +303,7 @@ def _action_error(
     spans: dict[int, _Span],
     actions: dict[_ActionKey, list[_Span]],
     events: list[dict[str, Any]],
+    writes: Sequence[int] | None = None,
 ) -> str | None:
     stop = spans.get(id(step))
     if not stop:
@@ -330,7 +340,7 @@ def _action_error(
             return f"{prefix}missing earlier successful UI check {previous}"
         cursor = boundary[1] + 1
         first = cursor
-    for action in rule.get("actions", ()):
+    for number, action in enumerate(rule.get("actions", ())):
         if owner:
             ref = action.get("context_from", owner)
             context, earliest = contexts[ref]
@@ -357,23 +367,18 @@ def _action_error(
             prefix = "transition: " if transition else ""
             actor = f" in the browser context of {ref}" if owner else ""
             return f"{prefix}missing ordered UI action {action['method']} {window}{actor}"
+        if not previous and number == 0:
+            # Leave fixture setup before the first reviewed gesture outside.
+            first = entries[pos][0]
         if transition:
             required_edges.extend(entries[pos])
         cursor = entries[pos][1] + 1
     if transition or uploads:
-        # Keep browser network traffic separate from requests by the test client.
-        # Also inspect the result check itself for a concurrent API write.
         edges = iter(required_edges)
         selected: set[str] = set()
-        for pos in range(first, stop[1]):
+        for pos in range(first, stop[0]):
             event = events[pos]
-            if event["kind"] == "api.request" and event.get("method") not in (
-                "GET",
-                "HEAD",
-                "OPTIONS",
-            ):
-                return f"unexpected test API request after {previous} (only GET, HEAD and OPTIONS allowed)"
-            if pos >= stop[0] or event["kind"] not in ("step.start", "step.end", "native.used"):
+            if event["kind"] not in ("step.start", "step.end", "native.used"):
                 continue
             if not transition:
                 # A clear or failed second selection invalidates the first.
@@ -405,6 +410,20 @@ def _action_error(
                 return f"transition from {transition} contains an unexpected UI step{label}"
         if next(edges, None) is not None:
             return f"transition from {transition} has an incomplete UI step"
+    if rule.get("actions"):
+        if writes is None:
+            writes = _client_writes(events)
+        if writes:
+            # Include the result check itself. Each interval costs one binary
+            # search even when several results share the same first action.
+            index = bisect_left(writes, first)
+            if index < len(writes) and writes[index] < stop[1]:
+                interval = (
+                    f"after {previous}" if previous else "during the reviewed actions or result"
+                )
+                return (
+                    f"unexpected test API request {interval} (only GET, HEAD and OPTIONS allowed)"
+                )
     return None
 
 
@@ -466,27 +485,35 @@ def _review_plan(
                 if e["kind"] == "assertion" and isinstance(e.get("assertion_id"), str)
             }
             steps = ui_steps(events)
+            declared = {
+                item["id"]: item
+                for item in starts[0].get("assertions") or ()
+                if isinstance(item, dict) and isinstance(item.get("id"), str)
+            }
             if persistence:
                 complete = {
                     a.id: persistence[a.id].declaration() for a in specs if a.id in persistence
                 }
                 if complete:
-                    declarations = {
-                        a["id"]: a.get("persistence")
-                        for a in starts[0].get("assertions", [])
-                        if isinstance(a, dict) and a.get("id")
-                    }
                     for aid, declaration in complete.items():
-                        if declarations.get(aid) != declaration:
+                        if declared.get(aid, {}).get("persistence") != declaration:
                             errors.append(
                                 f"{test.nodeid} / {aid}: missing or changed persistence rule"
                             )
                     for aid, reason in persistence_errors(events, complete, steps).items():
                         errors.append(f"{test.nodeid} / {aid}: unverified persistence: {reason}")
             index = _action_index(events) if needs_actions else None
+            writes = _client_writes(events) if needs_actions else ()
             for spec in specs:
                 observation = seen.get(spec.id, {})
                 label = f"{test.nodeid} / {spec.id}"
+                item = declared.get(spec.id, {})
+                if (
+                    item.get("required", True) is not True
+                    or item.get("claim_id") != spec.claim_id
+                    or item.get("oracle") != spec.oracle
+                ):
+                    errors.append(f"{label}: missing or changed required assertion declaration")
                 if (
                     observation.get("outcome") != "passed"
                     or observation.get("claim_id") != spec.claim_id
@@ -497,10 +524,18 @@ def _review_plan(
                 if spec.oracle != "ui":
                     continue
                 step = steps.get(spec.id)
+                rule = rules.get(spec.id)
+                if (
+                    not step
+                    and rule
+                    and "together" not in rule
+                    and rule["check"] in ("expect_enabled", "expect_disabled")
+                ):
+                    errors.append(f"{label}: missing matching enabled state")
+                    continue
                 if not step or step["operation"]["engine_type"] not in BUILTIN_ENGINE_TYPES:
                     errors.append(f"{label}: no bound UI check from an approved browser engine")
                     continue
-                rule = rules.get(spec.id)
                 if not rule:
                     continue
                 if "together" in rule:
@@ -527,25 +562,13 @@ def _review_plan(
                     if rule.get("unique") and expected.get("unique") is not True:
                         errors.append(f"{label}: missing unique text proof")
                 if rule["check"] == "expect_value":
-                    declared = [
-                        a.get("expected")
-                        for a in starts[0].get("assertions", [])
-                        if isinstance(a, dict) and a.get("id") == spec.id
-                    ]
-                    if observation["expected"].get("value_from_plan") is not True or declared != [
-                        spec.expected
-                    ]:
-                        errors.append(f"{label}: expected exact plan value")
-                if rule["check"] in ("expect_enabled", "expect_disabled"):
-                    enabled = rule["check"] == "expect_enabled"
                     if (
-                        observation["expected"].get("enabled") is not enabled
-                        or observation.get("actual") != observation["expected"]
-                        or observation["actual"].get("enabled") is not enabled
+                        observation["expected"].get("value_from_plan") is not True
+                        or item.get("expected") != spec.expected
                     ):
-                        errors.append(f"{label}: missing matching enabled state")
+                        errors.append(f"{label}: expected exact plan value")
                 if index and (rule.get("actions") or "context_from" in rule):
-                    error = _action_error(rule, step, steps, seen, *index, events)
+                    error = _action_error(rule, step, steps, seen, *index, events, writes)
                     if error:
                         errors.append(f"{label}: {error}")
     return errors

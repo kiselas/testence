@@ -229,3 +229,38 @@ def test_anchor_must_be_an_earlier_required_ui_result(tmp_path, fault):
     p.write_text(json.dumps(doc))
     with pytest.raises(ValueError, match="actions_after"):
         ui_rules(load_plan(p))
+
+
+@pytest.mark.parametrize(
+    "method", ["GET", "OPTIONS", "HEAD", "POST", "DELETE", "PUT", "PATCH", None]
+)
+def test_review_checks_client_writes_from_each_window_start(project, both, method):
+    run = LoadedRun.from_events(load_run(Path(both["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    events = run.events
+    starts = [
+        i
+        for i, e in enumerate(events)
+        if e["kind"] == "step.start" and e.get("operation", {}).get("method") == "fill"
+    ]
+    checks = [
+        i
+        for i, e in enumerate(events)
+        if e["kind"] == "step.end" and e.get("operation", {}).get("method") == "expect_text"
+    ]
+    assert len(starts) == len(checks) == 2
+    for pos in range(starts[0], checks[1] + 2):
+        event = {
+            **events[starts[0]],
+            "kind": "api.request",
+            "method": method,
+            "event_id": "controller:9999",
+        }
+        events.insert(pos, event)
+        errors = ui_plan_errors(run, approved)
+        events.pop(pos)
+        if pos == starts[0] or pos > checks[1] or method in ("GET", "HEAD", "OPTIONS"):
+            assert errors == []
+        else:
+            aid = "a.one" if pos <= checks[0] else "a.two"
+            assert len(errors) == 1 and f"{aid}: unexpected test API request" in errors[0]

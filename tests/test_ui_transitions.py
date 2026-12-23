@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from testence.assurance import evaluate_attempt
 from testence.contracts import PlanSpec, load_plan
 from testence.contracts._validation import ContractError
 from testence.debug import debug
@@ -236,6 +237,24 @@ def test_lock(ex):
     assert result["exit_code"] == 0, result["output_tail"]
     plan = load_plan(tmp_path / "plan.json")
     run = LoadedRun.from_events(load_run(Path(result["run_dir"])))
+    assert not ui_plan_errors(run, plan)
+    for aid, flag in (("a.before", True), ("a.after", False)):
+        observation = next(e for e in run.events if e.get("assertion_id") == aid)
+        original = deepcopy(observation)
+        for actual in (
+            {"status": 200},
+            {"target": "testid='save'"},
+            {**original["actual"], "enabled": int(flag)},
+            {**original["actual"], "enabled": not flag},
+        ):
+            observation["actual"] = actual
+            assert any(
+                aid in error and "enabled state" in error for error in ui_plan_errors(run, plan)
+            )
+            attempt = [e for e in run.events if e.get("test")]
+            terminal = next(e for e in attempt if e["kind"] == "test.end")
+            assert evaluate_attempt(attempt, terminal)["assurance"] == "unverified"
+        observation.update(original)
     assert not ui_plan_errors(run, plan)
     next(e for e in run.events if e.get("assertion_id") == "a.after")["actual"]["enabled"] = True
     assert any("enabled state" in error for error in ui_plan_errors(run, plan))

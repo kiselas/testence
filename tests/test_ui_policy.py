@@ -54,7 +54,15 @@ def project(tmp_path_factory):
             pass
 
         def do_GET(self):
-            if self.path == "/":
+            if self.path in ("/decoy", "/result"):
+                title = "Saved" if "/api/decoy" in records else "Waiting"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(
+                    f'<button>Save</button><output data-testid="message">{title}</output>'.encode()
+                )
+            elif self.path == "/":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
                 self.end_headers()
@@ -86,6 +94,16 @@ def test_real(ex,testence_api):
     ex.click(Target("role","button",name="Save"))
     ex.expect_text(Target("testid","message"),"Saved",assertion_id="a.visible",claim_id="visible")
     ex.verify("record",{"id":7},testence_api.get_fresh("/api/save").json,assertion_id="a.stored",claim_id="stored")
+
+@pytest.mark.testence(plan="approved.json",case_id="save",claims=["visible","stored"])
+def test_decoy(ex,testence_api):
+    assert testence_api.get_fresh("/api/decoy").status == 404
+    ex.goto("/decoy")
+    ex.click(Target("role","button",name="Save"))
+    assert testence_api.post("/api/decoy",{"id":7}).status == 201
+    ex.goto("/result")
+    ex.expect_text(Target("testid","message"),"Saved",assertion_id="a.visible",claim_id="visible")
+    ex.verify("record",{"id":7},testence_api.get_fresh("/api/decoy").json,assertion_id="a.stored",claim_id="stored")
 
 @pytest.mark.testence(plan="approved.json",case_id="save",claims=["visible","stored"])
 def test_relabelled(testence_writer,request):
@@ -320,7 +338,9 @@ def test_ui_step_must_contain_the_observation(real, fault):
     assert result["observed_required_assertions"] == 1
 
 
-@pytest.mark.parametrize("damage", ["api_body", "negative", "numeric", "foreign", "absent"])
+@pytest.mark.parametrize(
+    "damage", ["api_body", "merged_api", "negative", "numeric", "foreign", "absent"]
+)
 def test_text_requires_a_real_match_on_its_own_target(project, real, damage):
     run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
     approved = load_plan(project / "approved.json")
@@ -330,6 +350,8 @@ def test_text_requires_a_real_match_on_its_own_target(project, real, damage):
     stored = next(e for e in events if e.get("assertion_id") == "a.stored")
     if damage == "api_body":
         check["actual"] = stored["actual"]
+    elif damage == "merged_api":
+        check["actual"].update(stored["actual"])
     elif damage == "absent":
         del check["actual"]
     elif damage == "foreign":
@@ -375,3 +397,46 @@ def test_review_does_not_splice_proof_across_an_attempt(project, real, damage):
     terminal = next(e for e in attempt if e["kind"] == "test.end")
     assert evaluate_attempt(attempt, terminal)["assurance"] == "unverified"
     assert ui_plan_errors(run, approved)
+
+
+def test_decoy_click_followed_by_test_client_save_fails_review(project):
+    result = debug(project, "test_save.py::test_decoy")
+    assert result["exit_code"] == 0, result["output_tail"]
+    run = LoadedRun.from_events(load_run(Path(result["run_dir"])))
+    assert run.tests[0].assurance == "verified"
+    receipt = evaluate_ci(
+        run_dir=result["run_dir"],
+        run_id=result["run_id"],
+        test_exit=0,
+        ui_plan=project / "approved.json",
+    )
+    assert receipt["final_exit"] == QUALITY_FAILURE_EXIT
+    assert any("a.visible: unexpected test API request" in e for e in receipt["quality"]["errors"])
+
+
+@pytest.mark.parametrize(
+    "damage", ["duplicate", "not_bool", "optional", "missing", "other_claim", "other_oracle"]
+)
+def test_required_inventory_cannot_be_shadowed(project, real, damage):
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    plan = load_plan(project / "approved.json")
+    start = next(e for e in run.events if e["kind"] == "test.start")
+    declaration = next(item for item in start["assertions"] if item["id"] == "a.stored")
+    if damage == "duplicate":
+        start["assertions"].append({**declaration, "required": False})
+        run.events = [e for e in run.events if e.get("assertion_id") != "a.stored"]
+    elif damage == "not_bool":
+        declaration["required"] = 1
+    elif damage == "optional":
+        declaration["required"] = False
+    elif damage == "missing":
+        start["assertions"].remove(declaration)
+    elif damage == "other_claim":
+        declaration["claim_id"] = "visible"
+    else:
+        declaration["oracle"] = "ui"
+    assert ui_plan_errors(run, plan)
+    if damage != "optional":
+        attempt = [e for e in run.events if e.get("test")]
+        end = next(e for e in attempt if e["kind"] == "test.end")
+        assert evaluate_attempt(attempt, end)["assurance"] == "unverified"

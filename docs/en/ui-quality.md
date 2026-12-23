@@ -292,8 +292,17 @@ assertion as a boundary is invalid. Without a boundary one action can
 support several results, such as a changed row and a changed total.
 Changing a reviewed plan requires approval and fresh evidence.
 
+For every reviewed list of actions, only GET, HEAD and OPTIONS are
+accepted from the recorded test API client during the action interval.
+With `actions_after` or `transition_from` the interval starts when the
+earlier UI check finishes. Otherwise it starts with the first matched action.
+It includes the result check through completion. Keep setup outside this
+interval, including read-only POSTs. Use an explicit boundary to cover
+the time before the first gesture. Browser traffic is separate.
+
 This catches omissions and substitutions in a trusted runner. It cannot prove
-causality, seed provenance or absence of other requests. Code with write access
+causality, seed provenance or absence of other requests. The check cannot
+see unrecorded clients or detect side effects of GET. Code with write access
 to the interpreter or ledger can forge events. Review fixtures and protect CI.
 
 ## Prove a save
@@ -391,12 +400,7 @@ ex.expect_text(message, "Saved", assertion_id="a.visible", claim_id="visible")
 With a protected `--ui-plan`, CI requires the listed steps in order with
 no additional UI step in the interval. A second click, navigation, a
 nested custom step or native interaction breaks the transition. API reads
-and notes can occur between steps. In a strict transition or a rule requiring
-an upload, only GET, HEAD and OPTIONS are accepted for recorded test-client
-requests after the earlier check ends through completion of the result check.
-Move API setup outside this interval. This also applies to read-only POSTs.
-Browser traffic is separate. Unrecorded clients and side effects of GET
-remain outside this check. Errors name the variant, final assertion
+and notes can occur between steps. Errors name the variant, final assertion
 and unexpected step ID when available. Check the CI quality exit code even
 when the attempt is verified.
 

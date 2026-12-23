@@ -64,6 +64,9 @@ def test_visibility_emits_bound_observation_and_preserves_failure(
     assert "test_ui_assertions.py:" in observations[0]["source"]
     assert ui_steps(events)["a.ui"] is events[0]
     if expected == "passed":
+        observations[0]["actual"]["status"] = 200
+        assert not ui_steps(events)
+        del observations[0]["actual"]["status"]
         for invalid in (False, 1, None):
             observations[0]["actual"]["visible"] = invalid
             assert not ui_steps(events)

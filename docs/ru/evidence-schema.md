@@ -181,6 +181,15 @@ digests плана, теста и policy актуальны. Обычный `pas
 `inconclusive`, failed assertion — `violated`. Эта проекция не меняет неизменяемый
 pytest status. Optional assertions не увеличивают required denominator.
 
+В `test.start.assertions` каждый ID должен быть уникален. Повторная
+пометка проверки как необязательной не уменьшает число обязательных
+проверок. Если указан признак `required`, допустимы только логические
+значения. Сверка с утверждённым UI-планом также проверяет обязательность,
+требование и источник каждой обязательной проверки. Для успешного
+`expect_enabled` или `expect_disabled` ожидаемые и фактические данные
+должны содержать только цель и соответствующее логическое поле `enabled`.
+Число, статус ответа и пропуск значения не подтверждают состояние элемента.
+
 Expected-state observation записывает classification, причину, число reads и elapsed
 time. Связанная operation содержит method/path, correlation или GraphQL identity,
 response status и число совпавших requests. Reconciliation использует outcome

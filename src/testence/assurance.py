@@ -317,22 +317,23 @@ def ui_steps(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                 unique = "unique" in expected
                 if unique and expected["unique"] is not True:
                     continue
-                actual = check.get("actual")
-                if outcome == "passed" and (
-                    not isinstance(actual, dict)
-                    or actual.get("target") != start["target"]
-                    or actual.get("matched") is not True
-                    or (unique and actual.get("unique") is not True)
+                match = {"target": start["target"], "matched": True}
+                if unique:
+                    match["unique"] = True
+                if outcome == "passed" and not _same_ui_values(check.get("actual"), match):
+                    continue
+            if method in ("expect_visible", "expect_enabled", "expect_disabled"):
+                state = {"target": start["target"]}
+                if method == "expect_visible":
+                    state["visible"] = True
+                else:
+                    state["enabled"] = method == "expect_enabled"
+                if not _same_ui_values(expected, state) or (
+                    outcome == "passed" and not _same_ui_values(check.get("actual"), state)
                 ):
                     continue
-            if method == "expect_visible" and (
-                not isinstance(expected, dict)
-                or expected.get("visible") is not True
-                or (outcome == "passed" and not _same_ui_values(check.get("actual"), expected))
-            ):
-                continue
             if method == "expect_value":
-                actual = check.get("actual")
+                value_match = {"target": start["target"], "matched": True, "visible": True}
                 if (
                     not isinstance(expected, dict)
                     or expected.get("exact") is not True
@@ -340,12 +341,7 @@ def ui_steps(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                     or not isinstance(expected.get("value_from_plan"), bool)
                     or (
                         outcome == "passed"
-                        and (
-                            not isinstance(actual, dict)
-                            or actual.get("target") != start["target"]
-                            or actual.get("matched") is not True
-                            or actual.get("visible") is not True
-                        )
+                        and not _same_ui_values(check.get("actual"), value_match)
                     )
                 ):
                     continue
@@ -374,8 +370,23 @@ def assertion_errors(event: dict[str, Any]) -> list[str]:
     return sorted(set(errors))
 
 
+def _inventory_error(start: dict[str, Any]) -> str | None:
+    """Reject ambiguous declarations before an optional alias can hide a required ID."""
+    keys: set[str] = set()
+    for item in start.get("assertions") or ():
+        key = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(key, str) or not key or key in keys:
+            return "duplicate or missing assertion declaration ID"
+        if not isinstance(item.get("required", True), bool):
+            return "invalid required flag in assertion declaration"
+        keys.add(key)
+    return None
+
+
 def attempt_evidence_error(events: list[dict[str, Any]], start: dict[str, Any]) -> str | None:
     """Check attempt boundaries before indexing observations by assertion ID."""
+    if error := _inventory_error(start):
+        return error
     active = ended = False
     seen: set[str] = set()
     for event in events:
@@ -406,12 +417,16 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
 
     execution_status = str(terminal.get("status") or "unknown")
     start = next((event for event in events if event.get("kind") == "test.start"), {})
-    declared = {
-        str(item.get("id")): item
-        for item in start.get("assertions") or ()
-        if isinstance(item, dict) and item.get("id")
-    }
-    inventory = {key: item for key, item in declared.items() if item.get("required", True)}
+    declared: dict[str, dict[str, Any]] = {}
+    for item in start.get("assertions") or ():
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+            continue
+        key = item["id"]
+        # Duplicates invalidate assurance. Keep the required denominator
+        # even when an optional declaration occurs last.
+        if key not in declared or item.get("required") is not False:
+            declared[key] = item
+    inventory = {key: item for key, item in declared.items() if item.get("required") is not False}
     observed: dict[str, list[dict[str, Any]]] = {}
     unknown: list[str] = []
     for event in events:
@@ -493,7 +508,7 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
         for event in assertion_events
         if assertion_id in declared and assertion_id not in binding_errors
     ]
-    integrity = attempt_evidence_error(events, start) if ui else None
+    integrity = attempt_evidence_error(events, start) if ui else _inventory_error(start)
     if integrity:
         reasons.append(integrity)
     if execution_status in {"aborted", "not_run", "skipped"}:

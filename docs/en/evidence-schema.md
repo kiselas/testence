@@ -216,6 +216,14 @@ claim/oracle bindings match, and plan/test/policy SHA-256 digests are current. A
 `violated`. This projection never rewrites immutable pytest status. Optional assertions
 do not increase the required denominator.
 
+Each ID in `test.start.assertions` must be unique. A repeated optional ID
+cannot suppress a required entry. The `required` flag, when present, must
+be boolean. A protected UI plan also checks that every required declaration
+retains its claim and oracle. For a passing `expect_enabled` or
+`expect_disabled` the expected and actual objects must both contain exactly
+the target and the corresponding boolean `enabled`. A number, a response
+status or a missing value cannot confirm the control state.
+
 Expected-state observations record their classification, reason, read count and elapsed
 time. A bound operation records method/path, correlation or GraphQL identity, response
 status and matching request count. Reconciliation consumes the emitted assertion
