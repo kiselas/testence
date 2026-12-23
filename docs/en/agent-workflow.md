@@ -520,6 +520,13 @@ See the [paired Chromium experiment](../audits/2026-12-23/loyalty/signals.md).
 
 ## 6. Judge from evidence
 
+With the pytest `ex` fixture, `test.waits` and `testence timing` include
+Playwright calls in steps entered on a secondary engine of the same
+`Actions` instance. Primary and secondary engines keep independent local
+ledgers. Secondary setup and calls outside those steps stay out of this
+total. Their absence from older summaries cannot tell you whether an
+interaction happened. Use the bound action and result events for that.
+
 On failure, the agent receives the smallest redacted pack that can support a decision and
 fills in its `verdict.template.json`. The verdict contract is:
 

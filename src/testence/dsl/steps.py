@@ -27,6 +27,7 @@ from testence.engine import (
     UnsupportedCapability,
     engine_capabilities,
     require_capabilities,
+    secondary_waits,
 )
 from testence.evidence import EvidenceWriter
 from testence.fingerprints import FingerprintStore
@@ -209,6 +210,7 @@ class Actions:
         if fingerprints not in FINGERPRINT_POLICIES:
             raise ValueError(f"fingerprints must be one of {', '.join(FINGERPRINT_POLICIES)}")
         self.engine = engine
+        self._secondary_waits: tuple[Engine, list[dict[str, Any]]] | None = None
         self.writer = writer
         self.test_id = test_id
         self.store = store
@@ -284,30 +286,39 @@ class Actions:
             self._children[-1] += 1
         self._children.append(0)
         self._annotations.append({})
-        # A check that passes when the element is absent (expect_hidden, a count of
-        # zero) proves nothing about a page that has not rendered yet: it gets the
-        # render probe like a step without a target.
-        self._render_probe(None if _absence else target)
-        self.writer.emit(
-            "step.start",
-            test=self.test_id,
-            step=step_id,
-            intent=intent,
-            target=target.describe() if target else None,
-            weakenings=list(weakenings),
-            depth=depth,
-            **_step_source(self.test_id),
-            **({"operation": _operation.to_json()} if _operation else {}),
-        )
-        private_field = _operation is not None and _operation.method in (
-            "expect_value",
-            "expect_table",
-        )
-        selection = _operation is not None and _operation.method == "select"
-        started = time.perf_counter()
+        # A nested step can switch back to the primary browser temporarily.
+        capture = self._secondary_waits
+        token = None
+        if capture is not None and self.engine is not capture[0]:
+            token = secondary_waits.active.set((self.engine, capture[1]))
+        elif secondary_waits.active.get() is not None:
+            token = secondary_waits.active.set(None)
+        started = None
         try:
+            # Absence on an unrendered page proves nothing. Probe as for
+            # a step without a target before starting the step timer.
+            self._render_probe(None if _absence else target)
+            self.writer.emit(
+                "step.start",
+                test=self.test_id,
+                step=step_id,
+                intent=intent,
+                target=target.describe() if target else None,
+                weakenings=list(weakenings),
+                depth=depth,
+                **_step_source(self.test_id),
+                **({"operation": _operation.to_json()} if _operation else {}),
+            )
+            private_field = _operation is not None and _operation.method in (
+                "expect_value",
+                "expect_table",
+            )
+            selection = _operation is not None and _operation.method == "select"
+            started = time.perf_counter()
             yield
         except Exception as exc:
+            if started is None:  # Render or writer failure before the step began.
+                raise
             matches = (
                 self._describe_matches(target)
                 if not private_field
@@ -370,6 +381,9 @@ class Actions:
             ):
                 failure.earlier_step = self._first_failed_step
             raise failure from exc
+        finally:
+            if token is not None:
+                secondary_waits.active.reset(token)
         fingerprint, kept = self._fingerprint(
             intent,
             target,

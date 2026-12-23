@@ -2760,6 +2760,8 @@ def ex(
     )
     request.node.stash[_ENGINE_KEY] = testence_engine
     request.node.stash[_FINGERPRINTS_KEY] = testence_fingerprints
+    secondary: list[dict[str, Any]] = []
+    actions._secondary_waits = (testence_engine, secondary)
     _first_navigation(testence_writer, test_id, testence_engine)
     testence_engine.reset_taps()
     started = time.perf_counter()
@@ -2770,6 +2772,7 @@ def ex(
         # Wait budget remains evidence supplied by the browser fixture; the terminal
         # execution outcome is owned by pytest_runtest_protocol.
         ledger = _ledger(testence_engine)
+        ledger.extend(secondary)
         session = request.node.stash.get(_BROWSERLESS_KEY, None)
         if session is not None:
             # A browser asked for after a browserless login: the API calls made before

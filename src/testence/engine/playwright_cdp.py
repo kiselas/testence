@@ -44,7 +44,7 @@ from playwright.sync_api import expect as pw_expect
 
 from testence._process import ProcessTree
 from testence.config import default_browser_channel
-from testence.engine import outcome_snapshot, table
+from testence.engine import outcome_snapshot, secondary_waits, table
 from testence.engine.playwright_wait import (
     has_fixed_visibility_backoff,
     is_default_test_id,
@@ -928,7 +928,7 @@ class PlaywrightCdpEngine(Engine):
                     state["finished"] = True
                 timer.cancel()
         if state["fired"]:
-            self._waits.append(
+            self._record_wait(
                 {
                     "op": "close.deadline_exceeded",
                     "detail": op,
@@ -1139,7 +1139,13 @@ class PlaywrightCdpEngine(Engine):
         finally:
             record["ms"] = round((time.monotonic() - started) * 1000, 1)
             record["ok"] = ok
-            self._waits.append(record)
+            self._record_wait(record)
+
+    def _record_wait(self, entry: dict[str, Any]) -> None:
+        self._waits.append(entry)
+        scope = secondary_waits.active.get()
+        if scope is not None and scope[0] is self and not entry.get("nested_in"):
+            scope[1].append(secondary_waits.summary(entry))
 
     # -- targets -----------------------------------------------------------
 
@@ -1279,7 +1285,7 @@ class PlaywrightCdpEngine(Engine):
         """Drop a deferred render probe: the next step waits for its own element."""
         if self._render_due:
             self._render_due = False
-            self._waits.append(
+            self._record_wait(
                 {"op": "wait_until_rendered(skipped)", "detail": "", "ms": 0.0, "ok": True}
             )
 
@@ -2700,7 +2706,7 @@ class PlaywrightCdpEngine(Engine):
                     break
                 page.wait_for_timeout(min(_POLL_MS, remaining))
         if aborted:
-            self._waits.append(
+            self._record_wait(
                 {
                     "op": "wait_for_response",
                     "ok": False,

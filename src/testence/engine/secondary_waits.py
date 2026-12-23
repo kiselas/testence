@@ -1,0 +1,33 @@
+"""Forward timings from the current secondary Actions engine, without its raw details."""
+
+from __future__ import annotations
+
+from contextvars import ContextVar
+from typing import Any
+
+# A test may enter the same sibling repeatedly or switch to another inside a
+# composite step. A token restores the enclosing step even after a failure.
+active: ContextVar[tuple[object, list[dict[str, Any]]] | None] = ContextVar(
+    "testence_secondary_waits", default=None
+)
+
+
+def summary(entry: dict[str, Any]) -> dict[str, Any]:
+    from testence.timing_waits import OPERATIONS
+
+    op = entry["op"]
+    row = {
+        "op": op if op in OPERATIONS else "other",
+        "detail": "secondary browser",
+        "ms": entry["ms"],
+        "ok": entry["ok"],
+    }
+    if op in ("observe_together", "expect_table") and entry.get("condition") in (
+        "matched",
+        "mismatch",
+        "ambiguous",
+    ):
+        row["condition"] = entry["condition"]
+    if op == "open(navigate)" and entry.get("router_probe") in ("fallback", "mutation"):
+        row["router_probe"] = entry["router_probe"]
+    return row

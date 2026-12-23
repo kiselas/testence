@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-271](../audits/2026-12-23/secondary-waits/README.md) · Two NextDish
+runs each showed a gap of 101 out of 2,170 clicks and fills. On a
+seven-case Chromium reproduction, timing now counts all 108 actions
+instead of seven. Recheck a fresh local NextDish run.
+
 [S8-270](../audits/2026-12-23/readiness-redirects/README.md) · Readiness
 rejects undeclared redirects even on a round trip. With `"redirects": []`
 four probes stopped before a delayed login page in 18.8 instead of 291.5 ms
