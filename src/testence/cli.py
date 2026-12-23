@@ -347,6 +347,11 @@ def main(argv: list[str] | None = None) -> int:
         help="require nonempty scenario mappings offline, without checking readiness",
     )
     p_plan_validate.add_argument("--profile", help="settings profile for --check-bindings")
+    p_plan_validate.add_argument(
+        "--draft-readiness",
+        action="store_true",
+        help="include scenario IDs and check digests for review with --check-bindings and --json",
+    )
     p_plan_validate.add_argument("--json", dest="json_output", action="store_true")
     p_plan_skeleton = plan_sub.add_parser(
         "skeleton", help="build a PlanSpec and pytest stubs from a Markdown case file"
@@ -1438,6 +1443,13 @@ def main(argv: list[str] | None = None) -> int:
             except ContractError as exc:
                 print(f"plan invalid: {exc}", file=sys.stderr)
                 return 2
+            if args.draft_readiness and (args.check_bindings is None or not args.json_output):
+                print(
+                    "--draft-readiness requires --check-bindings PROJECT and --json",
+                    file=sys.stderr,
+                )
+                return 2
+            draft = None
             if args.profile is not None and args.check_bindings is None:
                 print("--profile requires --check-bindings PROJECT", file=sys.stderr)
                 return 2
@@ -1445,13 +1457,17 @@ def main(argv: list[str] | None = None) -> int:
                 from .readiness import check_plan_bindings
 
                 try:
-                    check_plan_bindings(plan, args.check_bindings, profile=args.profile)
+                    draft = check_plan_bindings(
+                        plan, args.check_bindings, profile=args.profile, draft=args.draft_readiness
+                    )
                 except (OSError, ValueError) as exc:
                     print(f"plan bindings invalid: {exc}", file=sys.stderr)
                     return 2
             summary = plan.summary()
             if args.check_bindings is not None:
                 summary["bindings_valid"] = True
+            if draft is not None:
+                summary["readiness_draft"] = draft
             if args.json_output:
                 _print_json(summary)
             else:

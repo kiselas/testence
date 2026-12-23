@@ -209,10 +209,31 @@ once with a nonempty array of distinct IDs. Both
 require those IDs in the selected profile's explicit scenario mappings,
 including on relaxed projects. Missing IDs cause exit 2 before any probe
 or fix. Additional checks still run. The order of IDs is immaterial.
-Review the check definitions separately. Keeping an ID while changing
-the route or expected result is outside this check. Older readers may
-ignore this extension. Use a reader with S8-266 and protect the reviewed
-plan digest.
+To detect changes under an existing ID, generate a draft offline.
+
+```bash
+testence plan validate PLAN --check-bindings . --draft-readiness --json
+```
+
+Check the definitions against the intended prerequisites before copying
+both fields of `readiness_draft` into the plan. If the plan already
+specifies the minimum IDs, only those checks are included. Otherwise
+the draft uses the current mappings for this plan. Keep IDs public.
+The draft contains IDs and digests, with no request URLs, expected
+values or environment contents. Use synthetic values. Hashing is not
+a way to protect low-entropy secrets.
+
+`x-testence-readiness-digests` must cover every required ID exactly.
+Relative targets can move to a new profile host with the same base path.
+The effective HTTP route, query, accepted statuses, request timeouts,
+JSON pointer, expected value and any fix recipe are covered. An absolute
+URL binds its host too. Variable names and file paths are covered.
+The data behind them still requires fresh checks. Extra project checks
+continue to run, outside the minimum. Review profile origins, TLS
+settings and any redirects separately. A conflicting definition blocks
+even a new draft. Review proposed changes separately and protect the
+approved plan digest. Older readers may ignore extensions. Use S8-266
+for ID lists and S8-268 for definitions.
 
 Run `plan prepare` before opening a browser. `--profile <name>` selects a profile that
 `testence.json` declares under `profiles` ([configuration](configuration.md)). The
@@ -243,6 +264,8 @@ To compare a JSON fixture with `equals`, supply a `json_pointer`. Use
 `""` for the whole document or `"/rows/0/ready"` for the first row's flag.
 An array index must be a nonnegative decimal integer without leading zeros.
 JSON booleans are distinct from numbers even inside arrays and objects.
+Use UTF-8 JSON with unique keys. Specify exactly one HTTP target
+(`path` or `url`). An environment check must name at least one variable.
 
 For an already started local service, an HTTP check can set a separate
 TCP connection limit in milliseconds, for example

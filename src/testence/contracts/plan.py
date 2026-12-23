@@ -130,6 +130,22 @@ class PlanSpec:
             result[scenario] = checks
         return result
 
+    def readiness_digests(self, requirements: dict[str, tuple[str, ...]]) -> dict[str, str]:
+        """A fingerprint must cover each and only each reviewed check."""
+        key = "x-testence-readiness-digests"
+        extensions = self.extensions or {}
+        if key not in extensions:
+            return {}
+        raw = mapping(extensions[key], key)
+        if not requirements or raw.keys() != {c for group in requirements.values() for c in group}:
+            raise ContractError(f"{key} must cover exactly the checks in x-testence-readiness")
+        if any(
+            not isinstance(d, str) or not re.fullmatch("sha256:[0-9a-f]{64}", d)
+            for d in raw.values()
+        ):
+            raise ContractError(f"{key} must contain SHA-256 digests")
+        return dict(raw)
+
     def summary(self) -> dict[str, Any]:
         return {
             "valid": True,
@@ -241,8 +257,8 @@ class PlanSpec:
             requirements=requirements,
             issues=issues,
         )
-        if "x-testence-readiness" in doc:
-            plan.readiness_requirements()
+        if "x-testence-readiness" in doc or "x-testence-readiness-digests" in doc:
+            plan.readiness_digests(plan.readiness_requirements())
         ui = doc.get("x-testence-ui")
         if isinstance(ui, dict) and any(
             isinstance(entry, dict)

@@ -378,6 +378,7 @@ testence timing runs/r-1 --aggregate > timing.json
 | `testence inventory RUN` | справочники экранов по прогону |
 | `testence oracle suggest RUN` | проверки API, которые подразумевает прогон |
 | `testence plan validate\|prepare\|skeleton` | проверка PlanSpec и заготовки тестов из файла кейсов |
+| `testence plan validate PLAN --check-bindings . --draft-readiness --json` | подготовить список ID и хеши условий для рассмотрения без обращения к стенду |
 | `testence plan batch PLAN --group FILE [--previous REPORT] --json` | [подготовка кейсов одного экрана](ui-quality.md) |
 | `testence ci evaluate RUN --ui-plan PLAN` | [контроль покрытия UI по согласованному плану](ui-quality.md) |
 | `testence seed scaffold --openapi DOC` | фикстуры уборки по OpenAPI |

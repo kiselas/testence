@@ -7,6 +7,7 @@ and oracle adapters needed to author the requested scenarios honestly?
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import ipaddress
 import json
@@ -196,7 +197,8 @@ def _load_config(settings: Settings, plan: PlanSpec) -> ReadinessConfig:
         scenarios[scenario_id] = parsed
     # Check before scope resolution can add common checks. Neither a relaxed
     # project nor an unrelated check with a passing result can waive the plan.
-    for scenario_id, required in plan.readiness_requirements().items():
+    requirements = plan.readiness_requirements()
+    for scenario_id, required in requirements.items():
         missing = sorted(set(required).difference(scenarios.get(scenario_id, ())))
         if missing:
             raise ReadinessError(
@@ -210,16 +212,60 @@ def _load_config(settings: Settings, plan: PlanSpec) -> ReadinessConfig:
     strict = raw.get("require_scenario_checks", True)
     if not isinstance(strict, bool):
         raise ReadinessError("readiness.require_scenario_checks must be a boolean")
-    return ReadinessConfig(tuple(checks), scenarios, adapters, strict, http)
+    config = ReadinessConfig(tuple(checks), scenarios, adapters, strict, http)
+    reviewed = plan.readiness_digests(requirements)
+    if reviewed:
+        actual = _definition_digests(config, set(reviewed))
+        changed = sorted(key for key in reviewed if actual.get(key) != reviewed[key])
+        if changed:
+            raise ReadinessError("readiness definition changed: " + ", ".join(changed))
+    return config
 
 
-def check_plan_bindings(plan: PlanSpec, project: str | Path, *, profile: str | None = None) -> None:
+def _definition_digests(config: ReadinessConfig, required: set[str]) -> dict[str, str]:
+    result = {}
+    for check in config.checks:
+        key = check["id"]
+        if key not in required:
+            continue
+        definition = dict(check)
+        if check["type"] == "http":
+            url, statuses, timeout = config.http[key]
+            # Keep the configured target too. In particular switching from a
+            # relative path to an absolute URL must not silently pin a host.
+            parts = urlsplit(url)
+            definition["resolved_route"] = [parts.path, parts.query]
+            definition["status"] = sorted(statuses)
+            definition["timeout_ms"] = timeout
+        elif check["type"] == "env":
+            definition["variables"] = sorted(check["variables"])
+        data = json.dumps(
+            ["testence/readiness-definition/1", definition],
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode()
+        result[key] = "sha256:" + hashlib.sha256(data).hexdigest()
+    return result
+
+
+def check_plan_bindings(
+    plan: PlanSpec, project: str | Path, *, profile: str | None = None, draft: bool = False
+) -> dict[str, Any] | None:
     """Validate the scenario inventory offline. Never issue a readiness receipt."""
     settings = Settings.load(Path(project).resolve(), profile=profile)
     config = _load_config(settings, plan)
     missing = [s.id for s in plan.scenarios if not config.scenarios.get(s.id)]
     if missing:
         raise ReadinessError("missing or empty readiness mapping for " + ", ".join(missing))
+    if not draft:
+        return None
+    needed = plan.readiness_requirements() or {s.id: config.scenarios[s.id] for s in plan.scenarios}
+    ids = {c for group in needed.values() for c in group}
+    return {
+        "x-testence-readiness": {key: list(group) for key, group in needed.items()},
+        "x-testence-readiness-digests": _definition_digests(config, ids),
+    }
 
 
 def _validate_fix(value: Any, label: str) -> None:

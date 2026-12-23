@@ -1,5 +1,22 @@
 # Roadmap
 
+[S8-269](../audits/2026-12-23/readiness-guards/opener.md) · With a healthy
+local service the separate connection limit added 5.60–19.75 ms per
+26 probes in paired runs. Reusing the opener in a prototype reduced
+setup time but the two-worker result reversed sign. Keep the default.
+
+[S8-268](../audits/2026-12-23/readiness-guards/definitions.md) · Reviewed
+definitions rejected 416 substitutions under unchanged check IDs.
+The extra median cost across 97 plans was 5.125 ms. Use
+`plan validate PLAN --check-bindings . --draft-readiness --json`
+to generate a draft offline. Review it before changing a plan.
+
+[S8-267](../audits/2026-12-23/readiness-guards/README.md) · Integrated
+the lab's opt-in local TCP limit and JSON comparisons. Without a local
+listener, 26 sequential attempts took 6.93 s versus 53.27 s. Connected
+requests kept the regular response timeout. Every HTTP definition is now
+checked before the first probe.
+
 [S8-266](../audits/2026-12-23/readiness-bindings/mapping.md) · A reviewed
 minimum set of readiness check IDs blocked all 714 missing or substituted
 dependencies in copies of the NextDish mappings. All 429 valid inputs

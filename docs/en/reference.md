@@ -369,6 +369,7 @@ to three. [Access from MCP](mcp.md).
 | `testence inventory RUN` | screen references from a run |
 | `testence oracle suggest RUN` | the API checks a run implies |
 | `testence plan validate\|prepare\|skeleton` | PlanSpec checks and test stubs from a case file |
+| `testence plan validate PLAN --check-bindings . --draft-readiness --json` | Draft required check IDs and definition digests offline for review |
 | `testence plan batch PLAN --group FILE [--previous REPORT] --json` | [Prepare cases on one screen](ui-quality.md) |
 | `testence ci evaluate RUN --ui-plan PLAN` | [Require reviewed UI coverage](ui-quality.md) |
 | `testence seed scaffold --openapi DOC` | cleanup fixtures from OpenAPI |
