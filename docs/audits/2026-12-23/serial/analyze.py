@@ -244,7 +244,7 @@ def analyze(suite, number, *, proofs=None):
             for _, e in sorted(bounds, key=lambda pair: -pair[1]["duration_ms"])[:6]
         ],
     }
-    if number in {461, 463, 470}:
+    if number in {461, 463, 470, 476}:
         log = (suite / ".local" / f"{name}.log").read_text(encoding="utf-8-sig")
         result["windows"] = windows(bounds, log)
         # Diagnostic categories for these synthetic stand receipts only. The
@@ -261,7 +261,7 @@ def analyze(suite, number, *, proofs=None):
                     category = "login"
                 interrupted[category] += missing[case]
         result["missing_by_symptom"] = dict(interrupted)
-        if number in {463, 470}:
+        if number in {463, 470, 476}:
             entries = re.findall(r"Login window ([\w.-]+), wait (\d+) ms, elapsed (\d+) ms", log)
             require(
                 [e[0] for e in entries]

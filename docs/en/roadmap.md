@@ -1,5 +1,12 @@
 # Roadmap
 
+[S8-243–245](../audits/2026-12-23/login/README.md) · Run 476 accounted
+for all 63 typed form submissions and retained 3,167 outcomes. The
+correlator rejected 319 mutations. Checking the sources of 43 of 59
+expectation differences took 72.91% less time across six paired samples
+by median. Next, bind the remaining 16 values to earlier evidence
+and account for the second owner's native sign-in in CORE-266.
+
 [S8-240–242](../audits/2026-12-23/list/README.md) · Checking a list in
 one sample reduced CORE-463 from 108.94 to 28.94 seconds. The two
 164-case local runs differed by 7.06% in pytest time. All 3,165 previous
