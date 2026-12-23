@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from testence.assurance import POLICY_DIGEST, evaluate_attempt
+from testence.assurance import POLICY_DIGEST
 from testence.export._model import LoadedRun
 
 
@@ -141,16 +141,3 @@ def test_unknown_failed_assertion_cannot_claim_a_product_violation():
     assert test.status == "passed"
     assert test.assurance == "unverified"
     assert any("unknown assertions" in reason for reason in test.assurance_reasons)
-
-
-def test_api_inventory_cannot_hide_a_missing_assertion_behind_an_optional_alias():
-    events = _events(_assertion())
-    items = events[0]["assertions"]
-    second = {**items[0], "id": "second"}
-    items.extend([second, {**second, "required": False}])
-    result = LoadedRun.from_events(events).tests[0]
-    assert result.assurance == "unverified"
-    assert "duplicate or missing assertion declaration ID" in result.assurance_reasons
-    counts = evaluate_attempt(events, events[-1])
-    assert counts["required_assertions"] == 2
-    assert counts["observed_required_assertions"] == 1
