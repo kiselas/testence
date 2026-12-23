@@ -1,5 +1,15 @@
 # Roadmap
 
+[S8-240–242](../audits/2026-12-23/list/README.md) · Checking a list in
+one sample reduced CORE-463 from 108.94 to 28.94 seconds. The two
+164-case local runs differed by 7.06% in pytest time. All 3,165 previous
+outcomes matched, with two additional row counts. Timing now separates
+condition results within successful reads. [S8-106](../audits/2026-12-23/serial/README.md)
+puts a 12.262 s ceiling on moving 240 s of work from the next login
+window into CORE-266 for run 470. In 472–474 the two APIs took 15.49–16.24 s
+to start and stop per isolated run. Next, check login attribution for
+CORE-289 and 301 and measure resource lifetimes inside fixtures.
+
 [S8-237–239](../audits/2026-12-23/serial/README.md) · The local serial
 run reached 3,165 of 3,165 checks after scheduling around real rate
 limits and checking a QR decoder before replay. Of 1,179 newly reached

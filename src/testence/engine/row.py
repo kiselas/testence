@@ -26,7 +26,7 @@ def build_scan(
     for i, element in enumerate((row, *children.values())):
         scan = scan.or_(element.nth(1).locator(f"testence_scan=d{i}"))
     scan = scan.or_(visible_only(row).first.locator("testence_scan=row"))
-    buttons = {c.target for c in checks if c.method != "expect_text"}
+    buttons = {c.target for c in checks if c.method in ("expect_enabled", "expect_disabled")}
     for i, check in enumerate(checks):
         candidate = children[check.target]
         if check.method == "expect_text":
@@ -42,7 +42,7 @@ def build_scan(
             candidate = candidate.and_(
                 scope.get_by_role("button", disabled=check.method == "expect_disabled")
             )
-        else:
+        elif check.method != "expect_count" or check.expected != "1":
             raise ValueError("unsupported row check")
         scan = scan.or_(visible_only(candidate).first.locator(f"testence_scan=v{i}"))
     return scan.or_(scope.locator("testence_scan=end"))
@@ -76,7 +76,9 @@ def _poll_gap(misses: int) -> int:
     return 12 if misses <= 6 else 40
 
 
-def sample(page: Page, scan: Locator, positions: list[int], deadline: float) -> list[str | None]:
+def sample(
+    page: Page, scan: Locator, positions: list[int], deadline: float, *, counted: bool = False
+) -> list[str | None]:
     last = None
     misses = 0
     while (left := deadline - time.monotonic()) > 0:
@@ -88,7 +90,9 @@ def sample(page: Page, scan: Locator, positions: list[int], deadline: float) -> 
             break
         # Always replace the whole sample. Never merge properties from two frames.
         last = decode(flags, positions)
-        if not any(last) or "ambiguous" in last:
+        # A count is an eventual condition. An outgoing screen can contain
+        # multiple rows before navigation completes. Never accept that sample.
+        if not any(last) or (not counted and "ambiguous" in last):
             return last
         remaining = (deadline - time.monotonic()) * 1000
         if remaining > 0:

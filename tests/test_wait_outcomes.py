@@ -10,6 +10,69 @@ from testence import pytest_plugin, timing
 from testence.evidence import EvidenceWriter
 from testence.metrics import load_run
 from testence.timing_aggregate import load_aggregate
+from testence.timing_waits import summarize_operations
+
+
+def test_read_succeeds_when_a_group_does_not_match(tmp_path):
+    ledger = [
+        {"op": "observe_together", "ms": 10, "ok": True, "condition": "matched"},
+        {"op": "observe_together", "ms": 900, "ok": True, "condition": "mismatch"},
+        {"op": "observe_together", "ms": 30, "ok": True, "condition": "ambiguous"},
+        {"op": "observe_together", "ms": 60, "ok": True, "condition": "private-value"},
+        {"op": "observe_together", "ms": 100, "ok": False, "condition": "matched"},
+        {"op": "observe_together", "ms": 20, "condition": "matched"},
+    ]
+    groups = summarize_operations(ledger)
+    assert "private-value" not in json.dumps(groups)
+    path = write_run(tmp_path, raw={"by_op": groups, "waited_ms": 1120, "ops": 6})
+    doc = timing.load(path)
+    row = doc["wait_outcomes"]
+    assert row["ok"] == {"ms": 1000, "n": 4}
+    assert row["failed"] == {"ms": 100, "n": 1}
+    assert row["unknown"] == {"ms": 20, "n": 1}
+    assert row["together_conditions"] == {
+        "matched": {"ms": 10, "n": 1},
+        "mismatch": {"ms": 900, "n": 1},
+        "ambiguous": {"ms": 30, "n": 1},
+        "unknown": {"ms": 60, "n": 1},
+    }
+    assert row == doc["by_test"][0]["wait_outcomes"] == load_aggregate(path)["wait_outcomes"]
+    assert "mismatch 900.0 ms x1" in timing.render(doc)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"matched": {"ms": 10, "n": 2}},
+        {"mismatch": {"ms": 11, "n": 1}},
+        {"private": {"ms": 10, "n": 1}},
+        {"ambiguous": {"ms": 10, "n": True}},
+        None,
+        {},
+        [],
+    ],
+)
+def test_condition_split_must_reconcile_with_successful_calls(tmp_path, bad):
+    group = {
+        "ms": 11,
+        "n": 2,
+        "outcomes": {"ok": {"n": 1, "ms": 10}, "failed": {"n": 1, "ms": 1}},
+        "conditions": bad,
+    }
+    path = write_run(
+        tmp_path, raw={"by_op": {"observe_together": group}, "waited_ms": 11, "ops": 2}
+    )
+    assert timing.load(path)["wait_outcomes"] is None
+    assert load_aggregate(path)["wait_outcomes"] is None
+
+
+def test_old_grouped_wait_has_no_guessed_result(tmp_path):
+    groups = {"observe_together": {"n": 2, "ms": 20000, "outcomes": {"ok": {"n": 2, "ms": 20000}}}}
+    path = write_run(tmp_path, raw={"by_op": groups, "waited_ms": 20000, "ops": 2})
+    row = timing.load(path)["wait_outcomes"]
+    assert row["together_conditions"]["unknown"] == {"n": 2, "ms": 20000}
+    assert row["together_conditions"]["mismatch"]["n"] == 0
+    assert row == load_aggregate(path)["wait_outcomes"]
 
 
 def write_run(root, *, raw=None, complete=True):

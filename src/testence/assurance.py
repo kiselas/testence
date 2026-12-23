@@ -151,7 +151,7 @@ def _row_proof(
     checks: list[dict[str, Any]],
     declarations: dict[str, dict[str, Any]],
 ) -> bool:
-    from .together import expected_ui, observed_ui
+    from .together import counted_list, expected_ui, observed_ui
 
     op = end["operation"]
     group = op.get("together")
@@ -179,6 +179,12 @@ def _row_proof(
     ]
     if len(fields) != len(checks) or not 2 <= len(fields) <= 8:
         return False
+    try:
+        counted = counted_list([spec["simultaneous"] for spec in fields])
+    except ValueError:
+        return False
+    if counted and row != "css='html'":
+        return False
     raised = op.get("dispatch") == "raised"
     if not raised and op.get("dispatch") != "returned":
         return False
@@ -186,9 +192,10 @@ def _row_proof(
         rule = spec["simultaneous"]
         method, target = rule.get("check"), rule.get("target")
         if (
-            method not in ("expect_text", "expect_enabled", "expect_disabled")
+            method not in ("expect_text", "expect_enabled", "expect_disabled", "expect_count")
+            or (method == "expect_count" and spec.get("expected") != "1")
             or not isinstance(target, str)
-            or not target.endswith(f" within=({row})")
+            or (not counted and not target.endswith(f" within=({row})"))
             or event.get("assertion_id") != spec.get("id")
             or event.get("claim_id") != spec.get("claim_id")
             or event.get("oracle_kind") != "ui"
@@ -216,11 +223,11 @@ def _row_proof(
 
 
 def _same_row_values(data: Any, reference: dict[str, Any]) -> bool:
-    # JSON 1 == True in Python. Require the exact type for boolean UI facts.
+    # JSON 1 == True == 1.0 in Python. Require exact types for counts and flags.
     return (
         isinstance(data, dict)
         and data == reference
-        and all(data[k] is v for k, v in reference.items() if isinstance(v, bool))
+        and all(type(data[k]) is type(v) for k, v in reference.items())
     )
 
 

@@ -323,6 +323,37 @@ sample means inconclusive evidence. The action check distinguishes engine
 instances within one Actions object. Use distinct engines for distinct users.
 Keep any independent read required by the plan.
 
+### Check a heading and a single list entry together
+
+For a page that must show exactly one entry after a transition, bind
+the count as well as the text. In [the example plan](../../tests/test_ui_list.py)
+each field in the same claim requires the Back action and has
+`"together": "listing"`. Use one `expect_count` with the literal
+`"expected": "1"` and exact `expect_text` rules for the other fields.
+
+```python
+from testence.engine import Target
+
+row = "section.list article.entry"
+fields = {
+    "heading": Target("css", "main h1"),
+    "count": Target("css", row),
+    "name": Target("css", row + " a"),
+    "state": Target("css", row + " p"),
+    "amount": Target("css", row + " strong"),
+}
+ex.click(Target("testid", "back"))
+ex.expect_together("listing", fields, timeout_ms=10000)
+```
+
+Use CSS paths relative to the current document or frame. Separate simple
+selectors with a single space. At least one text selector must extend
+the counted selector. The outgoing page may have several entries.
+The final sample must have exactly one match, including hidden copies,
+and the entry must be visible. Never merge fields from different samples.
+Leave other counts, button state checks and independent reads separate.
+Standalone `ex.expect_count` keeps its existing behavior.
+
 ### Network diagnostics for multiple roles
 
 Use one collector per test. Here `operator` and `guest` are Actions objects

@@ -231,7 +231,7 @@ class PlanSpec:
                 "transition_from" in entry
                 or "together" in entry
                 or "unique" in entry
-                or entry.get("check") == "expect_value"
+                or entry.get("check") in ("expect_value", "expect_count")
                 or "context_from" in entry
                 or (
                     isinstance(entry.get("actions"), list)
@@ -246,7 +246,16 @@ class PlanSpec:
             from testence.ui_policy import ui_rules
 
             try:
-                ui_rules(plan)
+                rules = ui_rules(plan)
+                # The generic text parser trims whitespace. A grouped count
+                # requires a literal, canonical integer in the source plan.
+                if any(rule["check"] == "expect_count" for rule in rules.values()):
+                    for spec, raw in zip(assertions, raw_assertions, strict=True):
+                        if (
+                            rules.get(spec.id, {}).get("check") == "expect_count"
+                            and raw.get("expected") != "1"
+                        ):
+                            raise ValueError(f"{spec.id}: expected literal count '1'")
             except ValueError as exc:
                 raise ContractError(str(exc)) from exc
         if "x-testence-persistence" in doc:

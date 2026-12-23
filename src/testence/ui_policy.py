@@ -122,7 +122,8 @@ def ui_rules(plan: PlanSpec) -> dict[str, Any]:
     for aid, raw in rules.items():
         spec = mapping(raw, aid)
         known_fields(spec, _RULE_FIELDS, aid)
-        if text(spec, "check", aid) not in _DOM_CHECKS:
+        check = text(spec, "check", aid)
+        if check not in _DOM_CHECKS and not (check == "expect_count" and "together" in spec):
             raise ValueError(f"{aid}: expected a DOM check")
         if "unique" in spec and (spec["check"] != "expect_text" or spec["unique"] is not True):
             raise ValueError(f"{aid}.unique requires expect_text and literal true")

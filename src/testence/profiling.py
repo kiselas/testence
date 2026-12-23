@@ -31,6 +31,7 @@ OP_HINTS = {
     "expect_visible": "Check the target, active frame and loading state.",
     "expect_settled": "Check layout shifts and transitions before measuring geometry.",
     "expect_count": "Check placeholders and duplicate elements in the active list.",
+    "observe_together": "Check duplicate rows and whether all fields agree in one sample.",
     "expect_enabled": "Check readiness and validation before the action.",
     "expect_disabled": "Check validation and the expected disabled state.",
     "expect_checked": "Check that the intended control accepted the change.",

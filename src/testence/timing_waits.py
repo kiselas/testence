@@ -29,6 +29,7 @@ OPERATIONS = frozenset(OP_HINTS) | {
     "wait_until_rendered(skipped)",
 }
 _OUTCOMES = ("ok", "failed", "unknown")
+_CONDITIONS = ("matched", "mismatch", "ambiguous", "unknown")
 
 
 def summarize_operations(ledger: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -39,7 +40,15 @@ def summarize_operations(ledger: list[dict[str, Any]]) -> dict[str, dict[str, An
         ok = entry.get("ok")
         outcome = "ok" if ok is True else "failed" if ok is False else "unknown"
         part = group["outcomes"].setdefault(outcome, {"n": 0, "ms": 0.0})
-        for row in (group, part):
+        rows = [group, part]
+        if entry["op"] == "observe_together" and ok is True:
+            condition = entry.get("condition")
+            if condition not in _CONDITIONS:
+                condition = "unknown"
+            rows.append(
+                group.setdefault("conditions", {}).setdefault(condition, {"n": 0, "ms": 0.0})
+            )
+        for row in rows:
             row["ms"] = round(row["ms"] + entry["ms"], 1)
             row["n"] += 1
     return by_op
@@ -62,7 +71,29 @@ class WaitOutcomes:
     def __init__(self) -> None:
         self.counts: Counter[tuple[str, str]] = Counter()
         self.tenths: Counter[tuple[str, str]] = Counter()
+        self.conditions: Counter[str] = Counter()
+        self.condition_tenths: Counter[str] = Counter()
         self.invalid = False
+
+    def _read_conditions(self, group: dict[str, Any], ok: Any) -> bool:
+        # A failed read has no trustworthy observation. Only partition the
+        # returned calls, with explicit unknowns for pre-partition journals.
+        if ok is None:
+            return "conditions" not in group
+        conditions = group.get("conditions", {"unknown": ok})
+        if not isinstance(conditions, dict) or not conditions:
+            return False
+        n = duration = 0
+        for reason, row in conditions.items():
+            sample = _sample(row)
+            if reason not in _CONDITIONS or sample is None:
+                return False
+            count, elapsed = sample
+            self.conditions[reason] += count
+            self.condition_tenths[reason] += elapsed
+            n += count
+            duration += elapsed
+        return _sample(ok) == (n, duration)
 
     def observe(self, event: dict[str, Any]) -> None:
         groups = event.get("by_op")
@@ -80,6 +111,9 @@ class WaitOutcomes:
                 self.invalid = True
                 return
             name = op if op in OPERATIONS else "other"
+            if op == "observe_together" and not self._read_conditions(group, parts.get("ok")):
+                self.invalid = True
+                return
             n = duration = 0
             for key, part in parts.items():
                 sample = _sample(part)
@@ -105,11 +139,15 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
         return None
     counts: Counter[tuple[str, str]] = Counter()
     tenths: Counter[tuple[str, str]] = Counter()
+    conditions: Counter[str] = Counter()
+    condition_tenths: Counter[str] = Counter()
     for sample in samples:
         if sample.invalid:
             return None
         counts.update(sample.counts)
         tenths.update(sample.tenths)
+        conditions.update(sample.conditions)
+        condition_tenths.update(sample.condition_tenths)
     if not counts:
         return None
     by_op = {}
@@ -124,7 +162,12 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
         }
         for key in _OUTCOMES
     }
-    return {**totals, "by_op": by_op}
+    result: dict[str, Any] = {**totals, "by_op": by_op}
+    if conditions:
+        result["together_conditions"] = {
+            key: {"n": conditions[key], "ms": condition_tenths[key] / 10} for key in _CONDITIONS
+        }
+    return result
 
 
 def render_waits(row: dict[str, Any] | None, *, label: str = "engine operations") -> list[str]:
@@ -142,4 +185,10 @@ def render_waits(row: dict[str, Any] | None, *, label: str = "engine operations"
             parts.append(
                 f"{key} {bucket['ms']:.1f} ms x{bucket['n']} (largest: {largest} {cost:.1f} ms)"
             )
-    return [f"  {label}: " + ", ".join(parts)]
+    lines = [f"  {label}: " + ", ".join(parts)]
+    if split := row.get("together_conditions"):
+        parts = [
+            f"{k} {split[k]['ms']:.1f} ms x{split[k]['n']}" for k in _CONDITIONS if split[k]["n"]
+        ]
+        lines.append("    grouped checks within successful reads: " + ", ".join(parts))
+    return lines

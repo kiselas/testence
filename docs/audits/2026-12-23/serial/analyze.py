@@ -1,4 +1,4 @@
-"""Offline diagnosis for the two local serial runs. No evidence or plan writes."""
+"""Offline diagnosis for local serial runs. No evidence or plan writes."""
 
 from __future__ import annotations
 
@@ -54,6 +54,67 @@ def windows(bounds, log):
         "between_s": round(duration.total_seconds(), 3),
         "other_cases": len(middle),
         "other_test_s": round(sum(e["duration_ms"] for _, e in middle) / 1000, 3),
+    }
+
+
+def login_slack(ledger, bounds, *, move_ms=240_000):
+    """Optimistic ceiling for moving work from the second window into CORE-266."""
+    ids = [start["case_id"] for start, _ in bounds]
+    expiry, last, gate = (
+        "training-admin.ru.core-266",
+        "banquets.ru.core-454",
+        "table-service.ru.core-339",
+    )
+    require(all(ids.count(key) == 1 for key in (expiry, last, gate)), "unexpected login anchors")
+    i, j = ids.index(last), ids.index(gate)
+    require(ids.index(expiry) < i and j - i == 96, "unexpected login interval")
+    start, boundary = bounds[i][0], bounds[j][0]
+    segment = [e for e in ledger if start["seq"] <= e["seq"] < boundary["seq"]]
+    clicks = [
+        e
+        for e in segment
+        if e["kind"] == "step.start" and e.get("target") == "role='button' name='Войти'"
+    ]
+    logins = [
+        (e, m["status"])
+        for e in segment
+        if e["kind"] == "net"
+        for m in e["mutations"]
+        if m["method"] == "POST" and m["path"] == "/api/auth/login"
+    ]
+    require(len(clicks) == len(logins) == 1, "unexpected login activity")
+    click, (response, status) = clicks[0], logins[0]
+    require(
+        status == 204
+        and click["operation"]["method"] == "click"
+        and click["seq"] < response["seq"] < bounds[i][1]["seq"]
+        and all(
+            start[k] == click[k] == response[k]
+            for k in ("case_id", "variant_id", "attempt_id", "worker", "test")
+        ),
+        "unconfirmed final banquet login",
+    )
+    # The server sees the login after the click starts. The gate runs inside
+    # pytest_runtest_setup, so use setup completion as its latest possible time.
+    completed = [
+        e
+        for e in ledger
+        if e["kind"] == "test.phase"
+        and e["phase"] == "setup"
+        and boundary["seq"] < e["seq"] < bounds[j][1]["seq"]
+    ]
+    require(len(completed) == 1 and completed[0]["case_id"] == gate, "missing setup boundary")
+    gap = round((stamp(completed[0]) - stamp(click)).total_seconds() * 1000)
+    available = round(sum(b["duration_ms"] for _, b in bounds[i + 1 : j]))
+    require(gap >= available >= move_ms > 0, "impossible move")
+    slack = max(0, gap - 300_000)
+    return {
+        "between_tests": j - i - 1,
+        "work_ms": available,
+        "click_to_setup_end_ms": gap,
+        "move_ms": move_ms,
+        "net_saving_ceiling_ms": min(slack, move_ms),
+        "replacement_wait_floor_ms": max(0, move_ms - slack),
     }
 
 
@@ -183,7 +244,7 @@ def analyze(suite, number, *, proofs=None):
             for _, e in sorted(bounds, key=lambda pair: -pair[1]["duration_ms"])[:6]
         ],
     }
-    if number in {461, 463}:
+    if number in {461, 463, 470}:
         log = (suite / ".local" / f"{name}.log").read_text(encoding="utf-8-sig")
         result["windows"] = windows(bounds, log)
         # Diagnostic categories for these synthetic stand receipts only. The
@@ -200,7 +261,7 @@ def analyze(suite, number, *, proofs=None):
                     category = "login"
                 interrupted[category] += missing[case]
         result["missing_by_symptom"] = dict(interrupted)
-        if number == 463:
+        if number in {463, 470}:
             entries = re.findall(r"Login window ([\w.-]+), wait (\d+) ms, elapsed (\d+) ms", log)
             require(
                 [e[0] for e in entries]
@@ -209,6 +270,8 @@ def analyze(suite, number, *, proofs=None):
                 "unconfirmed login boundaries",
             )
             result["login_gates_ms"] = [[int(w), int(t)] for _, w, t in entries]
+            require(not any(int(w) for _, w, _ in entries), "existing login wait")
+            result["move_from_second_window"] = login_slack(ledger, bounds)
     return result
 
 

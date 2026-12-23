@@ -56,7 +56,7 @@ on the intended device.
 
 ## Checking properties of a single card
 
-For `expect_together`, use one unique outer row. A CSS row can be a
+For the `within` form of `expect_together`, use one unique outer row. A CSS row can be a
 simple tag, ID or class combination such as `article.action`, optionally
 with one icon selector such as `.action:has(svg.cloud)`. Child CSS
 selectors must be simple. Position, lists and text filters can conceal
@@ -66,6 +66,13 @@ and hint together in the unique card with a cloud icon, then verify the
 icon in the first position and the names of the remaining cards.
 Duplicate matching cards, including hidden copies, invalidate the group.
 The plan validator rejects unsupported CSS before replay.
+
+For a [single-entry list](agent-workflow.md#check-a-heading-and-a-single-list-entry-together),
+require an unfiltered count of one and at least one exact text within that
+entry. A heading outside the entry can share its deadline. Record the count
+under its own required ID. Test an empty second entry, a hidden copy,
+a field outside the list and fields that never agree in the same frame.
+Keep the action that opens the list and any independent record read.
 
 ## Following a change through the UI
 

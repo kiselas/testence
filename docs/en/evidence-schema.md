@@ -131,6 +131,16 @@ of an operation. The field has no effect on execution or assurance.
 
 ## Execution and assurance
 
+For `test.waits.by_op.observe_together`, optional `conditions` partitions
+only the calls that returned successfully. The engine can read a document
+without finding all expected fields. Each call contributes its count and
+duration once, to `matched`, `mismatch`, `ambiguous` (a duplicate takes
+precedence) or `unknown`. `wait_outcomes.together_conditions` in timing
+reports includes these figures within the existing successful time.
+Do not add them to total wait time. Earlier successful calls without this
+field are unknown. Failed calls cannot supply a condition result.
+An inconsistent count or duration suppresses the outcome breakdown.
+
 For a failed test, `test.end.error_kind` classifies the live exception.
 A Python exception group contributes its members, including nested groups
 and causes wrapped by `StepFailed`. A group of comparison mismatches is

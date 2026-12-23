@@ -790,8 +790,10 @@ class Actions:
         """Check all declared properties of one row in the same browser sample.
 
         Keys are the assertion IDs in the plan's together group. Each target
-        must have the same direct within parent. Text and button state come
-        from the plan. A duplicate match fails immediately.
+        must have the same direct within parent, or use document CSS paths
+        for a counted list. The plan supplies exact text, button state or
+        a visible row count of one. A counted list waits through an outgoing
+        screen. A duplicate in the within form fails immediately.
         """
         from testence.engine.conditions import validate_wait
         from testence.oracle import _emit_assertion, _source_location

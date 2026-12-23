@@ -1898,14 +1898,33 @@ class PlaywrightCdpEngine(Engine):
         """One coherent sample with one result per field, in declaration order."""
         from .row import build_scan, sample
 
-        with self._timed("observe_together", f"{len(checks)} checks"):
+        with self._timed("observe_together", f"{len(checks)} checks") as record:
             deadline = time.monotonic() + timeout_ms / 1000
             page = self._require_page()
             keys = dict.fromkeys(check.target for check in checks)
             children = {target: self._locate(target) for target in keys}
             positions = {target: i for i, target in enumerate(keys, 1)}
             scan = build_scan(self._scope or page, self._locate(row), children, checks)
-            return sample(page, scan, [positions[c.target] for c in checks], deadline)
+            results = sample(
+                page,
+                scan,
+                [positions[c.target] for c in checks],
+                deadline,
+                counted=any(c.method == "expect_count" for c in checks),
+            )
+            # A second row can be empty, leaving exactly one matching child.
+            # A field cannot prove which row it belongs to in that case.
+            if not any(results):
+                record["condition"] = "matched"
+                return results
+            record["condition"] = "ambiguous" if "ambiguous" in results else "mismatch"
+            for check, reason in zip(checks, results, strict=True):
+                if check.method == "expect_count" and reason:
+                    prefix = check.target.value + " "
+                    for i, field in enumerate(checks):
+                        if field.target.value.startswith(prefix):
+                            results[i] = reason
+            return results
 
     def expect_unique_text(
         self, target: Target, text: str, timeout_ms: int | None = None, *, exact: bool = True
