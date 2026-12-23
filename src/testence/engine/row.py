@@ -22,10 +22,20 @@ def build_scan(
 ) -> Locator:
     # Each arm runs in the isolated Playwright selector world. Only the end arm
     # returns a detached result. Count second matches before applying filters.
+    # A document can have a zero-height html box with visible fixed headings.
+    # Only the headings need a visible box. Keep the row check for scoped fields.
+    headings = bool(checks) and all(
+        c.target.within is None
+        and c.target.kind == "role"
+        and c.target.value == "heading"
+        and c.method == "expect_text"
+        for c in checks
+    )
     scan = scope.locator("testence_scan=start")
     for i, element in enumerate((row, *children.values())):
         scan = scan.or_(element.nth(1).locator(f"testence_scan=d{i}"))
-    scan = scan.or_(visible_only(row).first.locator("testence_scan=row"))
+    parent = row if headings else visible_only(row)
+    scan = scan.or_(parent.first.locator("testence_scan=row"))
     buttons = {c.target for c in checks if c.method in ("expect_enabled", "expect_disabled")}
     for i, check in enumerate(checks):
         candidate = children[check.target]

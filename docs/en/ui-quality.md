@@ -74,6 +74,13 @@ under its own required ID. Test an empty second entry, a hidden copy,
 a field outside the list and fields that never agree in the same frame.
 Keep the action that opens the list and any independent record read.
 
+For [simultaneous headings](agent-workflow.md#check-headings-on-the-same-screen),
+check the accessible name and visible text independently. Try a visible
+duplicate, a label that conceals different text, and alternating screens
+where the headings never coexist. Preserve the required IDs and the
+initiating action for every check. Never group a subtotal and a total
+separated by a quantity change.
+
 ## Following a change through the UI
 
 Write down the actor, initial state, gesture, visible change and any durable

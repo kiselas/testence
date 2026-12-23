@@ -151,7 +151,7 @@ def _row_proof(
     checks: list[dict[str, Any]],
     declarations: dict[str, dict[str, Any]],
 ) -> bool:
-    from .together import counted_list, expected_ui, observed_ui
+    from .together import document_root, expected_ui, observed_ui
 
     op = end["operation"]
     group = op.get("together")
@@ -179,11 +179,14 @@ def _row_proof(
     ]
     if len(fields) != len(checks) or not 2 <= len(fields) <= 8:
         return False
+    owner = fields[0].get("claim_id")
+    if not isinstance(owner, str) or not owner.strip():
+        return False
     try:
-        counted = counted_list([spec["simultaneous"] for spec in fields])
+        root = document_root([(spec["simultaneous"], spec.get("expected")) for spec in fields])
     except ValueError:
         return False
-    if counted and row != "css='html'":
+    if root and row != f"css={root!r}":
         return False
     raised = op.get("dispatch") == "raised"
     if not raised and op.get("dispatch") != "returned":
@@ -195,8 +198,9 @@ def _row_proof(
             method not in ("expect_text", "expect_enabled", "expect_disabled", "expect_count")
             or (method == "expect_count" and spec.get("expected") != "1")
             or not isinstance(target, str)
-            or (not counted and not target.endswith(f" within=({row})"))
+            or (root is None and not target.endswith(f" within=({row})"))
             or event.get("assertion_id") != spec.get("id")
+            or spec.get("claim_id") != owner
             or event.get("claim_id") != spec.get("claim_id")
             or event.get("oracle_kind") != "ui"
             or spec.get("oracle") != "ui"
@@ -241,11 +245,20 @@ def ui_steps(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         if kind == "test.end":
             break
         if kind == "test.start":
+            inventory = event.get("assertions") or ()
             grouped = {
                 a["id"]: a
-                for a in event.get("assertions") or ()
+                for a in inventory
                 if isinstance(a, dict) and isinstance(a.get("id"), str) and "simultaneous" in a
             }
+            # A second declaration can hide a conflicting owner or scope when
+            # indexing by ID. Include ungrouped aliases of a grouped ID too.
+            if grouped and sum(
+                1
+                for a in inventory
+                if isinstance(a, dict) and isinstance(a.get("id"), str) and a["id"] in grouped
+            ) != len(grouped):
+                return {}
         elif kind == "step.start":
             stack.append((event, []))
         elif kind == "assertion" and stack:

@@ -787,13 +787,14 @@ class Actions:
         *,
         timeout_ms: int = 3000,
     ) -> None:
-        """Check all declared properties of one row in the same browser sample.
+        """Check all declared properties of a group in the same browser sample.
 
         Keys are the assertion IDs in the plan's together group. Each target
-        must have the same direct within parent, or use document CSS paths
-        for a counted list. The plan supplies exact text, button state or
+        must have the same direct within parent, use document CSS paths
+        for a counted list, or address distinct headings by exact accessible
+        name and matching text. The plan supplies exact text, button state or
         a visible row count of one. A counted list waits through an outgoing
-        screen. A duplicate in the within form fails immediately.
+        screen. A duplicate row or accessible heading fails immediately.
         """
         from testence.engine.conditions import validate_wait
         from testence.oracle import _emit_assertion, _source_location

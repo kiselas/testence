@@ -1,4 +1,4 @@
-"""Plan and observation contract for several properties of one UI row."""
+"""Plan and observation contract for a row, a counted list or named headings."""
 
 from __future__ import annotations
 
@@ -51,11 +51,11 @@ def validate_groups(
     for name, ids in groups.items():
         if not 2 <= len(ids) <= 8 or len({claims[i] for i in ids}) != 1:
             raise ValueError(f"{name}: together needs 2 to 8 assertions in one claim")
-        counted = counted_list([rules[aid] for aid in ids])
+        root = document_root([(rules[aid], expected[aid]) for aid in ids])
         keys = set()
         for aid in ids:
             rule = rules[aid]
-            if not counted:
+            if root is None:
                 _validate_css_description(aid, rule["target"])
             if rule.get("transition_from", rule.get("actions_after")) in ids:
                 raise ValueError(f"{name}: simultaneous checks cannot depend on each other")
@@ -90,6 +90,36 @@ def counted_list(rules: list[dict[str, Any]]) -> bool:
     return True
 
 
+def document_root(fields: list[tuple[dict[str, Any], str | None]]) -> str | None:
+    """Return the document CSS scope, or None for a group within one row."""
+    if counted_list([rule for rule, _ in fields]):
+        return "html"
+    # A scoped Target description always ends with the enclosing parenthesis.
+    if not any(
+        isinstance(target := rule.get("target"), str)
+        and target.startswith("role='heading'")
+        and not target.endswith(")")
+        for rule, _ in fields
+    ):
+        return None
+    names = set()
+    for rule, text in fields:
+        if (
+            rule.get("check") != "expect_text"
+            or not isinstance(text, str)
+            or rule.get("target") != f"role='heading' name={text!r}"
+        ):
+            raise ValueError("document headings require exact role names and matching text")
+        # Playwright normalizes whitespace even when matching an exact accessible name.
+        name = " ".join(
+            text.replace("\u200b", "").replace("\u00ad", "").replace("\ufeff", " ").split()
+        )
+        if not name or name in names:
+            raise ValueError("document headings require distinct accessible names")
+        names.add(name)
+    return ":root"
+
+
 def _validate_css_description(aid: str, description: str) -> None:
     """Reject unsupported CSS in canonical Target descriptions during preparation."""
     child, _, parent = description.rpartition(" within=(")
@@ -121,15 +151,15 @@ def bind(
     if not members or members.keys() != targets.keys():
         raise ValueError(f"{group}: supply exactly the planned assertion IDs")
     checks = []
-    counted = counted_list(list(members.values()))
-    row = Target("css", "html") if counted else None
+    root = document_root([(members[a.id], a.expected) for a in plan.assertions if a.id in members])
+    row = Target("css", root) if root else None
     for spec in plan.assertions:
         if spec.id not in members:
             continue
         rule = members[spec.id]
         target = targets[spec.id]
         parent = target.within
-        if not counted:
+        if root is None:
             if not parent or parent.within or (row is not None and row != parent):
                 raise ValueError("together needs the same single enclosing row for every target")
             row = parent

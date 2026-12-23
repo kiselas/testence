@@ -1,5 +1,12 @@
 # Roadmap
 
+[S8-250–251](../audits/2026-12-23/headings/README.md) · Opt-in checks
+for simultaneous document headings saved about 10 s in each of two
+diagnostic pairs with both headings missing. Delayed rendering sometimes
+took longer. CORE-117 still checks headings sequentially and now records
+all three outcomes even on HTTP 404. Review 20 comparisons across 11
+soft blocks for lost observations after the first mismatch.
+
 [S8-248–249](../audits/2026-12-23/serial-review/README.md) · On run 476,
 one command reviewed UI evidence and form submissions in 1.103 s versus
 2.374 s for separate processes across seven paired samples. All report

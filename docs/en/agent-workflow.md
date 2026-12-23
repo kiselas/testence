@@ -354,6 +354,33 @@ and the entry must be visible. Never merge fields from different samples.
 Leave other counts, button state checks and independent reads separate.
 Standalone `ex.expect_count` keeps its existing behavior.
 
+### Check headings on the same screen
+
+When the plan requires two to eight headings to be visible together,
+give each a required UI assertion in the same claim. In `x-testence-ui`
+give them the same `together` ID, `check` set to `expect_text`, and the
+exact target description returned by `Target.describe()`. Each plan
+value must be both the accessible name and the rendered text. For example,
+use `role='heading' name='Forest Cafe'` with expected value `Forest Cafe`.
+Keep the approved action on each rule as in [the example](../../tests/test_ui_headings.py).
+
+```python
+from testence.engine import Target
+
+ex.click(Target("testid", "open"))
+ex.expect_together("page", {
+    "venue": Target("role", "heading", name="Forest Cafe"),
+    "dish": Target("role", "heading", name="Mushroom soup"),
+}, timeout_ms=10000)
+```
+
+All headings must have distinct names in the current document or frame.
+Playwright resolves each role before Testence checks visible text. Two
+matching roles are ambiguous even if one displays the wrong text. Elements
+excluded from the accessibility tree by the role locator cannot establish
+a match. Changes between two different screens still need separate checks.
+Keep any independent navigation or server check.
+
 ### Network diagnostics for multiple roles
 
 Use one collector per test. Here `operator` and `guest` are Actions objects
