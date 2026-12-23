@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import time
 
@@ -17,20 +18,23 @@ from testence.engine.protocol import Target
 # one detached element so get_attribute reads the completed result without
 # re-reading the page. No page nodes or results survive a completed query.
 SELECTOR = """(() => {
-    let events;
+    let events, count;
     function queryAll(root, token) {
-        if (token === 'start') {
+        if (token === 'start' || token === 'preview') {
             events = [];
+            count = token === 'preview' ? 0 : undefined;
             return [];
         }
         if (!events) throw new Error('incomplete outcome scan');
-        if (token === 'end') {
+        if (token === 'end' || token === 'summary') {
             const result = root.createElement("span");
-            result.setAttribute("data-scan", events.join(","));
+            const data = count === undefined ? events.join(",") : JSON.stringify([count, events]);
+            result.setAttribute("data-scan", data);
             events = undefined;
             return [result];
         }
-        events.push(token);
+        if (count === undefined) events.push(token);
+        else if (++count <= 3) events.push(root.innerText ?? null);
         return [];
     }
     return {queryAll, query(root, token) { return queryAll(root, token)[0] || null; }};
@@ -85,3 +89,25 @@ def snapshot(
     if entries != expected:
         raise AssertionError("invalid outcome snapshot")
     return visible, duplicate
+
+
+def describe(scope: Page | FrameLocator, locator: Locator) -> tuple[int, list[str | None]]:
+    """Read the count and up to three inner texts in the same isolated query."""
+    scan = (
+        scope.locator("testence_scan=preview")
+        .or_(locator.locator("testence_scan=match"))
+        .or_(scope.locator("testence_scan=summary"))
+    )
+    raw = scan.get_attribute("data-scan", timeout=500)
+    if raw is None:
+        raise ValueError("missing match summary")
+    count, texts = json.loads(raw)
+    if (
+        type(count) is not int
+        or count < 0
+        or not isinstance(texts, list)
+        or len(texts) != min(count, 3)
+        or any(t is not None and not isinstance(t, str) for t in texts)
+    ):
+        raise ValueError("invalid match summary")
+    return count, texts

@@ -3151,23 +3151,23 @@ class PlaywrightCdpEngine(Engine):
         address — a combobox whose label is "Show" is ``role=combobox name="Show"``
         even where ``label="Show"`` finds nothing.
         """
-        # A matched element that is not visible has no inner text, and inner_text
-        # waits for one; the short timeout keeps a failure from waiting twice.
-        locator = self._locate(target)
-        count = locator.count()
+        # Resolve once. Repeating nth lookups can report text from a replacement
+        # and wait for an index that disappeared after the initial count.
+        try:
+            count, samples = outcome_snapshot.describe(
+                self._scope or self._require_page(), self._locate(target)
+            )
+        except (PlaywrightError, ValueError, TypeError):
+            # A missing frame or an interrupted preview cannot override a
+            # strictness violation already observed by visible_outcomes.
+            return "match details unavailable"
         if count == 1:
-            try:
-                text = locator.inner_text(timeout=500)
-            except Exception:  # noqa: BLE001 - diagnostic only
+            text = samples[0]
+            if text is None:
                 return "1 element matches"
             return f"1 element matches, showing {_text_preview(text)}"
         if count > 1:
-            texts = []
-            for index in range(min(count, 3)):
-                try:
-                    texts.append(" ".join(locator.nth(index).inner_text(timeout=500).split()))
-                except Exception:  # noqa: BLE001 - diagnostic only
-                    texts.append("?")
+            texts = [" ".join(t.split()) if t is not None else "?" for t in samples]
             shown = ", ".join(f"nth={index}: {_clip(text)!r}" for index, text in enumerate(texts))
             more = ", ..." if count > 3 else ""
             return (

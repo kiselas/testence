@@ -210,3 +210,53 @@ Invoke-SerialLab { uv run --no-sync pytest -q tests/test_ui_policy.py -k 'real_m
 Invoke-SerialLab { uv run --no-sync pytest -q -p no:cacheprovider --basetemp="$z/focus" --tb=short tests/test_ui_assertions.py tests/test_ui_policy.py tests/test_ui_together.py tests/test_ui_transitions.py tests/test_ui_action_windows.py tests/test_ui_contexts.py tests/test_failure_diagnostics.py tests/test_comparison.py tests/test_readiness.py tests/test_outcome_snapshot.py *> "$z/focus.log" }
 Invoke-SerialLab { uv run --no-sync pytest -q -p no:cacheprovider --basetemp="$z/contexts" --tb=short tests/test_ui_contexts.py *> "$z/contexts.log" }
 ```
+
+## ND-LAB-04 · Подписи неоднозначной цели Playwright
+
+Гипотеза для отказов с дубликатами из [S8-250](../headings/README.md).
+При сборе диагностической подсказки после ошибки можно считать число
+совпадений и тексты первых трёх элементов в одном запросе. Ранее вызов
+`count` и до трёх независимых `inner_text` могли относиться к разным
+элементам при замене списка. Изменены `src/testence/engine/outcome_snapshot.py`
+и `src/testence/engine/playwright_cdp.py`. Селектор работает в изолированном
+контексте Playwright, одна операция `get_attribute` на отсоединённом
+результате с лимитом 500 мс. Сохраняются область поиска, порядок и
+ограничение на три подписи. При сбое подсказки исходная неоднозначность
+остаётся ошибкой. Эта диагностика не подтверждает результат действия.
+
+[diagnostics.py](diagnostics.py) чередует порядок, проверяет равенство
+строк на каждой паре, использует по 4 пары прогрева и 50 измерений
+на вариант в каждом из трёх отдельных процессов. Статичная локальная
+страница с 200 дополнительными статьями. Chromium 151.0.7922.34,
+без окна. В первом логе версия из манифеста была пустой, во втором
+и третьем получена из браузера.
+
+| Цель | Медиана до → после, мс, серия 1 | Серия 2 | Серия 3 | Ускорились из 150 |
+|---|---:|---:|---:|---:|
+| Нет CSS-цели | 1,24 → 1,99 | 1,31 → 1,86 | 1,56 → 2,17 | 16 |
+| Одна строка с неразрывным пробелом | 2,92 → 2,21 | 2,75 → 1,76 | 2,96 → 1,89 | 142 |
+| Одна кнопка по роли внутри секции | 3,00 → 1,81 | 2,75 → 1,77 | 3,34 → 2,06 | 149 |
+| Два абзаца, один скрыт | 4,14 → 1,77 | 4,01 → 1,62 | 4,21 → 1,69 | 150 |
+| Четыре кнопки с одним именем | 6,11 → 2,11 | 6,42 → 2,13 | 6,18 → 1,82 | 150 |
+
+На четырёх кнопках p95 7,70 → 3,00, 10,50 → 2,97 и 7,81 → 2,39 мс.
+Цена при нуле совпадений 0,55–0,75 мс по медианам. До изменения там
+хватало одного подсчёта. Предварительный подсчёт вернул бы риск гонки
+и дополнительный вызов для всех остальных случаев. Экономия относится
+к диагностике. Ожидания страницы и пользовательские действия прежние.
+
+[Проверки](../../../../tests/test_failure_diagnostics.py) охватили
+фрейм с подменой геттера страницы, замену кнопки, возврат на основной
+документ и обрыв подсказки после наблюдения дубликата.
+В `assertion.log` на 32 образцах медианы Actions 6,85 мс для видимости,
+5,69 мс для готового текста, 39,92 мс для появления после 35 мс.
+Оба пути отвергли скрытый текст и дубликат. Команды для `diag1.log`,
+`diag2.log`, `diag3.log` и второго контроля выполнялись последовательно.
+
+```powershell
+Invoke-SerialLab { uv run --no-sync python docs/audits/2026-12-23/ND-LAB/diagnostics.py *> "$z/diag1.log" }
+Invoke-SerialLab {
+    foreach ($i in 2,3) { uv run --no-sync python docs/audits/2026-12-23/ND-LAB/diagnostics.py *> "$z/diag$i.log" }
+    uv run --no-sync python bench/assertion_latency.py *> "$z/assertion.log"
+}
+```

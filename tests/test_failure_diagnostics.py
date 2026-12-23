@@ -170,3 +170,48 @@ def test_a_hint_names_the_element_as_its_target_would(line, role, name):
     matched = _ARIA_ENTRY.match(line)
     assert matched is not None
     assert (matched.group(1), _ARIA_ESCAPE.sub(r"\1", matched.group(2))) == (role, name)
+
+
+def test_match_summary_uses_one_isolated_read_in_the_active_frame(ex, monkeypatch):
+    from playwright.sync_api import Locator
+
+    engine = ex.engine
+    page = engine.native_page()
+    page.set_content(
+        '<button>Outer</button><iframe srcdoc="<button>One</button><button>Two</button>"></iframe>'
+    )
+    frame = page.frames[1]
+    frame.locator("button").first.wait_for()
+    frame.evaluate("""() => Object.defineProperty(HTMLElement.prototype, "innerText",
+        {get: () => "page override"}) && true""")
+    reads = []
+    original = Locator.get_attribute
+
+    def read(self, *args, **kwargs):
+        reads.append(args)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Locator, "get_attribute", read)
+    target = Target("role", "button")
+    with engine.frame(Target("css", "iframe")):
+        reads.clear()
+        assert "2 elements match (nth=0: 'One', nth=1: 'Two')" in engine.describe_matches(target)
+        assert reads == [("data-scan",)]
+        frame.set_content("<button>New</button>")
+        assert engine.describe_matches(target) == "1 element matches, showing 'New'"
+    assert engine.describe_matches(target) == "1 element matches, showing 'Outer'"
+
+
+def test_interrupted_hint_cannot_hide_a_duplicate(monkeypatch, ex):
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+    from testence.engine import outcome_snapshot
+
+    def interrupted(*args):
+        raise PlaywrightTimeoutError("private diagnostic")
+
+    monkeypatch.setattr(outcome_snapshot, "describe", interrupted)
+    with pytest.raises(
+        AssertionError, match="outcome 'items' is ambiguous: match details unavailable"
+    ):
+        ex.engine.visible_outcomes({"items": ITEMS})
