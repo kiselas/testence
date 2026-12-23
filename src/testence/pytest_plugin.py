@@ -14,7 +14,7 @@ import re
 import sys
 import time
 import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +35,7 @@ from testence.auth.strategies import api_headers_from_storage, is_custom_scheme
 from testence.config import Settings
 from testence.contracts import PlanSpec, load_plan
 from testence.contracts._validation import ContractError
+from testence.contracts.plan import collection_plan_loader
 from testence.controls import Control, ControlError, resolve_control
 from testence.dsl import Actions
 from testence.engine import Engine, create_engine, engine_capabilities
@@ -614,9 +615,12 @@ _TESTPLAN_NOOP_KEY = pytest.StashKey[bool]()
 
 def _resolve_contract(
     item: pytest.Item,
-    rootpath: Path,
+    root: Path,
     available_capabilities: frozenset[str] | None = None,
+    *,
+    plan_loader: Callable[[Path], PlanSpec] = load_plan,
 ) -> _TestContract | None:
+    """Resolve each plan anew inside the canonical root of this collection."""
     marker = item.get_closest_marker("testence")
     if marker is None:
         return None
@@ -641,11 +645,10 @@ def _resolve_contract(
     else:
         raise ContractError("@pytest.mark.testence requires claims=['claim.id', ...]")
 
-    root = rootpath.resolve()
     candidate = (root / plan_value).resolve()
     if candidate != root and root not in candidate.parents:
         raise ContractError("testence plan path must stay inside the repository")
-    plan = load_plan(candidate)
+    plan = plan_loader(candidate)
     plan.require_claims(claims)
     case_value = marker.kwargs.get("case_id")
     if case_value is not None and not isinstance(case_value, str):
@@ -712,13 +715,18 @@ class _LongestFirst:
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     state = config.stash.get(_LIFECYCLE_KEY, None)
+    plan_loader = collection_plan_loader()
+    root = config.rootpath.resolve()
     available_capabilities = (
         engine_capabilities(create_engine(state.settings)) if state is not None else None
     )
     for item in items:
         try:
             contract = _resolve_contract(
-                item, Path(config.rootpath), available_capabilities=available_capabilities
+                item,
+                root,
+                available_capabilities=available_capabilities,
+                plan_loader=plan_loader,
             )
             item.stash[_CONTRACT_KEY] = contract
             item.stash[_METADATA_KEY] = _resolve_metadata(item)
@@ -728,12 +736,11 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
                 else (state.settings.project_id if state is not None else "unconfigured")
             )
             raw_parameters = dict(getattr(getattr(item, "callspec", None), "params", {}) or {})
-            item_variant_id, parameters = variant_id(raw_parameters, nodeid=_test_id(item))
+            nodeid = _test_id(item)
+            item_variant_id, parameters = variant_id(raw_parameters, nodeid=nodeid)
             item.stash[_IDENTITY_KEY] = {
                 "project_id": project_id,
-                "case_id": contract.case_id
-                if contract is not None
-                else source_case_id(_test_id(item)),
+                "case_id": contract.case_id if contract is not None else source_case_id(nodeid),
                 "variant_id": item_variant_id,
                 "parameters": parameters,
             }
@@ -1235,6 +1242,18 @@ def pytest_debug_worker_collection_finish(session: pytest.Session) -> None:
         record_worker_selection(session, path)
 
 
+def _static_identity(item: pytest.Item, project_id: str, nodeid: str) -> dict[str, Any]:
+    identity = item.stash.get(_IDENTITY_KEY, None)
+    if identity is not None:
+        return identity
+    return {
+        "project_id": project_id,
+        "case_id": source_case_id(nodeid),
+        "variant_id": variant_id({}, nodeid=nodeid)[0],
+        "parameters": {},
+    }
+
+
 def pytest_collection_finish(session: pytest.Session) -> None:
     global _ACTIVE_STATE
     uses_testence = any(_uses_testence(item) for item in session.items)
@@ -1274,18 +1293,9 @@ def pytest_collection_finish(session: pytest.Session) -> None:
         state.writer.observe_timings(state.profiler.feed)
     cases: list[dict[str, Any]] = []
     for item in session.items:
-        identity = dict(
-            item.stash.get(
-                _IDENTITY_KEY,
-                {
-                    "project_id": state.settings.project_id,
-                    "case_id": source_case_id(_test_id(item)),
-                    "variant_id": variant_id({}, nodeid=_test_id(item))[0],
-                    "parameters": {},
-                },
-            )
-        )
-        identity.update(nodeid=_test_id(item), display_name=item.name)
+        nodeid = _test_id(item)
+        identity = dict(_static_identity(item, state.settings.project_id, nodeid))
+        identity.update(nodeid=nodeid, display_name=item.name)
         contract = item.stash.get(_CONTRACT_KEY, None)
         if contract is not None:
             identity.update(contract.ledger_context())
@@ -1298,7 +1308,7 @@ def pytest_collection_finish(session: pytest.Session) -> None:
         selected=len(session.items),
         deselected=state.deselected,
         errors=state.collection_errors,
-        nodeids=[_test_id(item) for item in session.items],
+        nodeids=[case["nodeid"] for case in cases],
         cases=cases,
     )
     if not state.writer.worker:
@@ -1493,15 +1503,7 @@ def _start_test(item: pytest.Item, state: _LifecycleState) -> None:
         dynamic.begin()
     test_id = _test_id(item)
     contract = item.stash.get(_CONTRACT_KEY, None)
-    static_identity = item.stash.get(
-        _IDENTITY_KEY,
-        {
-            "project_id": state.settings.project_id,
-            "case_id": source_case_id(_test_id(item)),
-            "variant_id": variant_id({}, nodeid=_test_id(item))[0],
-            "parameters": {},
-        },
-    )
+    static_identity = _static_identity(item, state.settings.project_id, test_id)
     attempt_key = (
         str(static_identity["project_id"]),
         str(static_identity["case_id"]),

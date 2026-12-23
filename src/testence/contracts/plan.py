@@ -5,7 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from collections.abc import Callable
+from copy import deepcopy
+from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -379,11 +382,29 @@ def _assertion(value: Any, index: int, plan_claims: frozenset[str]) -> Assertion
 
 def load_plan(path: Path | str) -> PlanSpec:
     source = Path(path)
+    return _parse_plan(source, _read_plan(source))
+
+
+def collection_plan_loader() -> Callable[[Path], PlanSpec]:
+    """Reuse only parsing within this collection. Always read and compare the entire source."""
+    parse = lru_cache(maxsize=8)(_parse_plan)
+
+    def load(source: Path) -> PlanSpec:
+        template = parse(source, _read_plan(source))
+        # All other plan fields are frozen records, tuples or immutable values.
+        return replace(template, path=source, extensions=deepcopy(template.extensions))
+
+    return load
+
+
+def _read_plan(source: Path) -> str:
     try:
-        raw = source.read_text(encoding="utf-8")
+        return source.read_text(encoding="utf-8")
     except OSError as exc:
         raise ContractError(f"cannot read PlanSpec {source}: {exc}") from exc
 
+
+def _parse_plan(source: Path, raw: str) -> PlanSpec:
     if source.suffix.lower() == ".json":
         body = raw
     else:

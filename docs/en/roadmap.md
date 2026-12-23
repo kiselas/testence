@@ -1,5 +1,9 @@
 # Roadmap
 
+[S8-279](../audits/2026-12-23/collection-guard/speed.md) · Collection of 1,000 variants of one plan took
+5.53% less time without the inventory and 13.78% less with it enabled
+across 16 pairs each. Measure workloads with fewer repeats next.
+
 [S8-278](../audits/2026-12-23/collection-guard/README.md) · Pytest can compare selected variants with a reviewed
 inventory before setup. Four workers rejected three defective 1,000-case
 collections, including a different mapping under identical pytest IDs on one
