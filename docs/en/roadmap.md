@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-276](../audits/2026-12-23/variant-inventory/README.md) · Twelve evaluations across six Chromium runs
+confirmed that a pinned inventory catches both deletion and replacement.
+Next compare 1,000 planned variants with collection before starting
+the browser. Keep the final evidence check.
+
 [S8-275](../audits/2026-12-23/attempt-integrity/README.md) · The reviewed plan rejected all 27 Save mutations.
 Two recorded variants exposed 49 further mismatches, including nine
 report edits. A variant absent from both the summary and the ledger
