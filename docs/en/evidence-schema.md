@@ -43,6 +43,13 @@ Corruption inside a newline-terminated record and unknown schema majors are reje
 because no safe prefix interpretation exists. Legacy `/1` runs without a manifest
 remain readable with unverified assurance.
 
+For each ledger the reader checks the length and SHA-256 of the bytes it
+parsed against the manifest. The digest includes an unterminated tail, even
+though that tail produces no records. A detected change in the set of ledgers
+or their file metadata during reading adds `ledger.damage` with code
+`ledger_changed` and makes the run incomplete. This check can detect
+concurrent writes. It cannot provide an atomic snapshot of the directory.
+
 ## Envelope (every event)
 
 | field | type | meaning |

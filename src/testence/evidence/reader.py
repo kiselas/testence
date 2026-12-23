@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,8 +29,21 @@ class IntegrityIssue:
     path: str | None = None
 
 
-def _parse_complete_prefix(path: Path) -> tuple[list[dict[str, Any]], list[IntegrityIssue]]:
-    data = path.read_bytes()
+@dataclass(frozen=True)
+class _Snapshot:
+    size: int
+    digest: str
+    stamp: tuple[int, ...]
+
+
+def _stamp(path: Path) -> tuple[int, ...]:
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _parse_complete_prefix(
+    path: Path, data: bytes
+) -> tuple[list[dict[str, Any]], list[IntegrityIssue]]:
     issues: list[IntegrityIssue] = []
     if not data:
         return [], [IntegrityIssue("empty_ledger", "ledger is empty", path.name)]
@@ -38,7 +52,7 @@ def _parse_complete_prefix(path: Path) -> tuple[list[dict[str, Any]], list[Integ
     if not data.endswith(b"\n"):
         boundary = data.rfind(b"\n")
         complete = data[: boundary + 1] if boundary >= 0 else b""
-        dropped = data[boundary + 1 :]
+        dropped = memoryview(data)[boundary + 1 :]
         issues.append(
             IntegrityIssue(
                 "torn_tail",
@@ -47,24 +61,37 @@ def _parse_complete_prefix(path: Path) -> tuple[list[dict[str, Any]], list[Integ
                 path.name,
             )
         )
-    if not complete.strip():
+    if not complete or complete.isspace():
         return [], issues
     try:
         parsed = kernels.parse_ledger(complete)
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         raise LedgerIntegrityError(f"{path.name}: corrupt complete JSONL record: {exc}") from exc
-    events: list[dict[str, Any]] = []
+    return parsed, issues
+
+
+def _read_shard(
+    path: Path, events: list[dict[str, Any]], issues: list[IntegrityIssue]
+) -> _Snapshot:
+    stamp = _stamp(path)
+    data = path.read_bytes()
+    # Bind the full byte sequence (including an ignored tail) to this parse.
+    # Reopening after parsing can accidentally authenticate another version.
+    snapshot = _Snapshot(len(data), hashlib.sha256(data).hexdigest(), stamp)
+    parsed, path_issues = _parse_complete_prefix(path, data)
+    del data
+    issues.extend(path_issues)
     for index, document in enumerate(parsed, start=1):
         try:
             events.append(adapt_event(document))
         except (TypeError, ValueError) as exc:
             raise LedgerIntegrityError(f"{path.name}: event {index}: {exc}") from exc
-    return events, issues
+    return snapshot
 
 
 def _manifest_issues(
     run_dir: Path,
-    paths: list[Path],
+    snapshots: dict[str, _Snapshot],
     events: list[dict[str, Any]],
 ) -> list[IntegrityIssue]:
     manifest_path = run_dir / "manifest.json"
@@ -116,21 +143,19 @@ def _manifest_issues(
         if name in expected:
             issues.append(IntegrityIssue("manifest_duplicate", f"duplicate manifest entry: {name}"))
         expected[name] = entry
-    actual = {path.name: path for path in paths}
-    if set(expected) != set(actual):
-        missing = sorted(set(expected) - set(actual))
-        extra = sorted(set(actual) - set(expected))
+    if expected.keys() != snapshots.keys():
+        missing = sorted(expected.keys() - snapshots.keys())
+        extra = sorted(snapshots.keys() - expected.keys())
         issues.append(
             IntegrityIssue(
                 "manifest_shards",
                 f"ledger set mismatch; missing={missing}, unlisted={extra}",
             )
         )
-    for name in sorted(set(expected) & set(actual)):
-        content = actual[name].read_bytes()
+    for name in sorted(expected.keys() & snapshots.keys()):
+        snapshot = snapshots[name]
         entry = expected[name]
-        digest = hashlib.sha256(content).hexdigest()
-        if entry.get("bytes") != len(content) or entry.get("sha256") != digest:
+        if entry.get("bytes") != snapshot.size or entry.get("sha256") != snapshot.digest:
             issues.append(IntegrityIssue("manifest_digest", "ledger size or digest mismatch", name))
     return issues
 
@@ -209,6 +234,22 @@ def _damage_events(
     ]
 
 
+def _same_inventory(root: Path, paths: list[Path], snapshots: dict[str, _Snapshot]) -> bool:
+    # A worker may have appeared while we parsed the controller. Check names
+    # even on filesystems where directory timestamps have coarse resolution.
+    # Resolve links and nonstandard layouts using the original containment rule.
+    with os.scandir(root) as entries:
+        names = set()
+        for entry in entries:
+            name = entry.name
+            lower = name.lower()
+            if lower == "run.jsonl" or (lower.startswith("run-") and lower.endswith(".jsonl")):
+                if entry.is_symlink():
+                    return paths == ledger_paths(root)
+                names.add(name)
+    return names == snapshots.keys() or paths == ledger_paths(root)
+
+
 def read_run_ledgers(run_dir: Path | str) -> list[dict[str, Any]]:
     """Read valid records and attach explicit damage events for recoverable faults."""
 
@@ -221,12 +262,27 @@ def read_run_ledgers(run_dir: Path | str) -> list[dict[str, Any]]:
 
     events: list[dict[str, Any]] = []
     issues: list[IntegrityIssue] = []
+    snapshots = {}
     for path in paths:
-        parsed, path_issues = _parse_complete_prefix(path)
-        events.extend(parsed)
-        issues.extend(path_issues)
+        try:
+            snapshots[path.name] = _read_shard(path, events, issues)
+        except FileNotFoundError:
+            # The inventory was already captured. Preserve the remaining
+            # shards for diagnosis and mark the run incomplete below.
+            continue
     issues.extend(_event_issues(events))
-    issues.extend(_manifest_issues(root, paths, events))
+    issues.extend(_manifest_issues(root, snapshots, events))
+    # Metadata is a concurrent-change guard only. It never replaces a digest.
+    try:
+        stable = (
+            len(snapshots) == len(paths)
+            and _same_inventory(root, paths, snapshots)
+            and all(_stamp(path) == snapshots[path.name].stamp for path in paths)
+        )
+    except OSError:
+        stable = False
+    if not stable:
+        issues.append(IntegrityIssue("ledger_changed", "ledger files changed while reading"))
     events.extend(_damage_events(events, root, issues))
     # ``seq`` restarts per process and is only a stable within-shard order.
     events.sort(key=lambda document: (str(document.get("ts") or ""), int(document.get("seq") or 0)))

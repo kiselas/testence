@@ -85,7 +85,7 @@ def parse_ledger(data: bytes) -> list[dict[str, Any]]:
     pool: dict[str, str] = {}
     share = pool.setdefault
     last_claims: list[str] = []
-    decode = json.JSONDecoder().decode
+    raw_decode = json.JSONDecoder().raw_decode
     binding = None
     # Keep one line alongside the decoded events, avoiding a second full
     # ledger of byte strings. Split on LF only, as the writer does.
@@ -99,38 +99,46 @@ def parse_ledger(data: bytes) -> list[dict[str, Any]]:
         record = b'{"' + raw[len(reuse[0]) :] if reuse else raw
         # Writer records start with an object key. Preserve json.loads'
         # encoding detection for BOMs and noncanonical input.
-        try:
-            event = (
-                decode(record.decode("utf-8", "surrogatepass"))
-                if record.startswith(b'{"')
-                else json.loads(record)
-            )
-        except ValueError:
-            if not reuse:
-                raise
-            # Preserve the original record and column in parser diagnostics.
-            event = json.loads(raw)
-            reuse = None
-        if isinstance(event, dict) and len(event) <= 128:
-            if len(pool) >= 4096:
-                pool.clear()
-            event = {
-                (share(k, k) if len(k) <= 128 else k): (
-                    share(v, v) if isinstance(v, str) and len(v) <= 256 else v
-                )
-                for k, v in event.items()
-            }
-            claims = event.get("claims")
-            if isinstance(claims, list):
-                if claims == last_claims:
-                    event["claims"] = last_claims.copy()
-                elif all(isinstance(c, str) for c in claims):
-                    last_claims = claims
+        if record.startswith(b'{"'):
+            try:
+                text = record.decode("utf-8", "surrogatepass")
+                event, end = raw_decode(text)
+            except ValueError:
+                if not reuse:
+                    raise
+                # Preserve the original record and column in parser diagnostics.
+                event = json.loads(raw)
+                reuse = None
+            else:
+                # Writer records have no outer whitespace. Never accept a
+                # second value or trailing junk after a complete object.
+                if end != len(text) and text[end:].strip(" \t\r\n"):
+                    event = json.loads(raw)
+                    reuse = None
+        else:
+            event = json.loads(record)
         if reuse:
             _, shared, mutable = reuse
             complete = shared.copy()
             for key in mutable:
                 complete[key] = shared[key].copy()
+        else:
+            complete = {}
+        if isinstance(event, dict) and len(event) <= 128:
+            if len(pool) >= 4096:
+                pool.clear()
+            for k, v in event.items():
+                complete[share(k, k) if len(k) <= 128 else k] = (
+                    share(v, v) if isinstance(v, str) and len(v) <= 256 else v
+                )
+            claims = event.get("claims")
+            if isinstance(claims, list):
+                if claims == last_claims:
+                    complete["claims"] = last_claims.copy()
+                elif all(isinstance(c, str) for c in claims):
+                    last_claims = claims
+            event = complete
+        elif reuse:
             complete.update(event)
             event = complete
         if isinstance(event, dict):

@@ -1,5 +1,12 @@
 # Roadmap
 
+[S8-246–247](../audits/2026-12-23/reader/README.md) · The reader now
+checks the same bytes it parses. On the 25,117 events from NextDish run
+476, median read time fell 10.49%, time through model construction fell
+7.06% and peak traced Python allocations fell 17.73%. All 164 outcomes
+matched. Next, preserve file order and manifest checks in serial reviews
+while removing redundant work. Browser duration remains unmeasured here.
+
 [S8-243–245](../audits/2026-12-23/login/README.md) · Run 476 accounted
 for all 63 typed form submissions and retained 3,167 outcomes. The
 correlator rejected 319 mutations. Checking the sources of 43 of 59

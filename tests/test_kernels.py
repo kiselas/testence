@@ -195,6 +195,24 @@ def test_reference_does_not_carry_binding_to_another_ledger():
     assert left[1]["plan"]["path"] is not right[0]["plan"]["path"]
 
 
+@pytest.mark.parametrize("bound", [True, False])
+@pytest.mark.parametrize(
+    "tail", ["", " ", "\r", "\t \r", "\u00a0", "\v", "\x00", "  true", "{}", " 食"]
+)
+def test_complete_object_must_consume_all_non_json_whitespace(backend, bound, tail):
+    base = _binding()
+    start = _record(dict(base, kind="test.start")) + b"\n" if bound else b""
+    row = _record(dict(base, kind="note", text="Тест")) + tail.encode()
+    try:
+        expected = json.loads(row)
+    except json.JSONDecodeError as direct:
+        with pytest.raises(json.JSONDecodeError) as parsed:
+            kernels.parse_ledger(start + row + b"\n")
+        assert str(parsed.value) == str(direct)
+    else:
+        assert _record(kernels.parse_ledger(start + row + b"\n")[-1]) == _record(expected)
+
+
 def test_reference_pool_does_not_change_records_on_turnover():
     rows = [
         {"v": "testence/2", "id": str(i), "text": "test-" + str(i % 11), "claims": ["c.1", "c.2"]}
