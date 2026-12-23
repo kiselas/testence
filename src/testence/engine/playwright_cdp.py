@@ -48,6 +48,7 @@ from testence.engine import outcome_snapshot, secondary_waits, table
 from testence.engine.playwright_wait import (
     has_fixed_visibility_backoff,
     is_default_test_id,
+    is_scan_css,
     is_simple_css,
     visible_only,
     wait_text_candidate,
@@ -597,7 +598,9 @@ class PlaywrightCdpEngine(Engine):
         # the first locator initializes Playwright's script on the open page.
         playwright.selectors.register("testence_rendered", SELECTOR, content_script=True)
         playwright.selectors.register(
-            "testence_scan", outcome_snapshot.SELECTOR, content_script=True
+            "testence_scan",
+            outcome_snapshot.SELECTOR.replace("__CURRENT_FINGERPRINT__", self._CURRENT_FINGERPRINT),
+            content_script=True,
         )
         playwright.selectors.register(
             "testence_table",
@@ -3156,7 +3159,7 @@ class PlaywrightCdpEngine(Engine):
                 // Native CSS stops at the shadow boundary. When a host or its
                 // ancestor matched, every node below it is already in scope.
                 const selector = inside ? css.slice(split + 1) : css;
-                const node = root.querySelectorAll(selector)[0];
+                const node = root.querySelector(selector);
                 if (node) return node.matches(selector) ? node : null;
             } else if (simple) {
                 const node = root.querySelector('[data-testid="' + id + '"]');
@@ -3188,23 +3191,23 @@ class PlaywrightCdpEngine(Engine):
         address — a combobox whose label is "Show" is ``role=combobox name="Show"``
         even where ``label="Show"`` finds nothing.
         """
-        # A matched element that is not visible has no inner text, and inner_text
-        # waits for one; the short timeout keeps a failure from waiting twice.
-        locator = self._locate(target)
-        count = locator.count()
+        # Resolve once. Repeating nth lookups can report text from a replacement
+        # and wait for an index that disappeared after the initial count.
+        try:
+            count, samples = outcome_snapshot.describe(
+                self._scope or self._require_page(), self._locate(target)
+            )
+        except (PlaywrightError, ValueError, TypeError):
+            # A missing frame or an interrupted preview cannot override a
+            # strictness violation already observed by visible_outcomes.
+            return "match details unavailable"
         if count == 1:
-            try:
-                text = locator.inner_text(timeout=500)
-            except Exception:  # noqa: BLE001 - diagnostic only
+            text = samples[0]
+            if text is None:
                 return "1 element matches"
             return f"1 element matches, showing {_text_preview(text)}"
         if count > 1:
-            texts = []
-            for index in range(min(count, 3)):
-                try:
-                    texts.append(" ".join(locator.nth(index).inner_text(timeout=500).split()))
-                except Exception:  # noqa: BLE001 - diagnostic only
-                    texts.append("?")
+            texts = [" ".join(t.split()) if t is not None else "?" for t in samples]
             shown = ", ".join(f"nth={index}: {_clip(text)!r}" for index, text in enumerate(texts))
             more = ", ..." if count > 3 else ""
             return (
@@ -3265,17 +3268,14 @@ class PlaywrightCdpEngine(Engine):
 
         Returns ``{}`` when the element is absent — an expected outcome after a step
         that waited for something to disappear, not an error worth waiting for.
-        ``evaluate_all`` snapshots the current match set without auto-waiting and
-        avoids the old count-then-evaluate pair of browser round-trips.
+        Semantic queries and supported CSS locators can emit an isolated
+        result even for an absent match. Frames, tracing and explicit positions
+        keep the non-waiting ``evaluate_all`` path.
         """
         try:
             locator = self._locate(target)
-            direct = (
-                target.within is None
-                and target.nth is None
-                and self._scope is self._page
-                and not self._tracing
-            )
+            main = self._scope is self._page and not self._tracing
+            direct = main and target.within is None and target.nth is None
             if direct and target.kind == "testid" and is_default_test_id(locator, target.value):
                 fingerprint = self._require_page().evaluate(
                     self._DIRECT_FINGERPRINT, [target.value, None]
@@ -3285,6 +3285,24 @@ class PlaywrightCdpEngine(Engine):
             elif direct and target.kind == "css" and is_simple_css(locator, target.value):
                 fingerprint = self._require_page().evaluate(
                     self._DIRECT_FINGERPRINT, [None, target.value]
+                )
+            elif direct and target.kind == "css" and is_scan_css(locator, target.value):
+                fingerprint = outcome_snapshot.fingerprint(
+                    self._require_page(), locator, target.value
+                )
+            elif (
+                main
+                and (target.within is not None or target.kind != "testid")
+                and outcome_snapshot.supports(target)
+            ):
+                fingerprint = outcome_snapshot.fingerprint(self._require_page(), locator)
+            elif main and target.within is not None:
+                page = self._require_page()
+                scoped = outcome_snapshot.scoped_row(page, locator, target, self._locate)
+                fingerprint = (
+                    outcome_snapshot.fingerprint(page, scoped)
+                    if scoped is not None
+                    else locator.evaluate_all(self._FIRST_FINGERPRINT)
                 )
             else:
                 fingerprint = locator.evaluate_all(self._FIRST_FINGERPRINT)

@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-274](../audits/2026-12-23/playwright-diagnostics/README.md) · Refreshing one of 1,000 rows was 11.59% faster
+across 24 Chromium pairs. The separate scoped field experiment saved
+7.75%. Recheck the smaller table where scoped p95 rose from 473.59 ms
+to 477.87 ms. These measurements overlap.
+
 [S8-273](../audits/2026-12-23/ui-client/actions.md) · An isolated
 prototype caught 470 affected bindings across 255 injected writes
 before result checks. All 109 focused tests passed. Review 29 findings

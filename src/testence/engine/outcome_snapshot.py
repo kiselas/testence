@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import math
+import re
 import time
+from collections.abc import Callable
+from dataclasses import replace
 
 from playwright.sync_api import FrameLocator, Locator, Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from testence.engine.playwright_wait import visible_only
+from testence.engine.playwright_wait import is_scan_css, visible_only
 from testence.engine.protocol import Target
 
 # Every or_ arm runs synchronously in the same isolated selector world.
@@ -17,20 +21,32 @@ from testence.engine.protocol import Target
 # one detached element so get_attribute reads the completed result without
 # re-reading the page. No page nodes or results survive a completed query.
 SELECTOR = """(() => {
-    let events;
+    let events, count;
     function queryAll(root, token) {
-        if (token === 'start') {
+        if (token === 'start' || token === 'preview') {
             events = [];
+            count = token === 'preview' ? 0 : undefined;
             return [];
         }
         if (!events) throw new Error('incomplete outcome scan');
-        if (token === 'end') {
+        if (token === 'end' || token === 'summary') {
             const result = root.createElement("span");
-            result.setAttribute("data-scan", events.join(","));
+            const data = count === undefined ? events.join(",") : JSON.stringify([count, events]);
+            result.setAttribute("data-scan", data);
             events = undefined;
             return [result];
         }
-        events.push(token);
+        if (token === 'ancestors') {
+            const result = [];
+            for (let p = root; (p = p.parentElement || p.getRootNode().host);) result.push(p);
+            return result;
+        }
+        if (token === 'fingerprint') {
+            events.push(JSON.stringify((__CURRENT_FINGERPRINT__)(root)));
+            return [];
+        }
+        if (count === undefined) events.push(token);
+        else if (++count <= 3) events.push(root.innerText ?? null);
         return [];
     }
     return {queryAll, query(root, token) { return queryAll(root, token)[0] || null; }};
@@ -85,3 +101,89 @@ def snapshot(
     if entries != expected:
         raise AssertionError("invalid outcome snapshot")
     return visible, duplicate
+
+
+def describe(scope: Page | FrameLocator, locator: Locator) -> tuple[int, list[str | None]]:
+    """Read the count and up to three inner texts in the same isolated query."""
+    scan = (
+        scope.locator("testence_scan=preview")
+        .or_(locator.locator("testence_scan=match"))
+        .or_(scope.locator("testence_scan=summary"))
+    )
+    raw = scan.get_attribute("data-scan", timeout=500)
+    if raw is None:
+        raise ValueError("missing match summary")
+    count, texts = json.loads(raw)
+    if (
+        type(count) is not int
+        or count < 0
+        or not isinstance(texts, list)
+        or len(texts) != min(count, 3)
+        or any(t is not None and not isinstance(t, str) for t in texts)
+    ):
+        raise ValueError("invalid match summary")
+    return count, texts
+
+
+# Match only a complete, unescaped marker and an optional simple descendant field.
+# Playwright still evaluates all three selectors, including the text predicate.
+_ITEM = r"[.#]?[A-Za-z_][A-Za-z0-9_-]*"
+_LIST = re.compile(
+    rf"((?:{_ITEM} > {_ITEM}:last-child )?{_ITEM})"
+    rf':has\(({_ITEM}:text-is\("[^"\\\r\n]+"\))\)(?: ({_ITEM}))?'
+)
+
+
+def _rows(scope: Page, row: str, marker: str) -> Locator:
+    # Intersect every marker ancestor with the native row matches. In
+    # Playwright 1.62 and_ filters the RIGHT operand. Put the native query
+    # last to keep its order for nested rows and open shadow trees.
+    parents = scope.locator(marker).locator("testence_scan=ancestors")
+    return parents.and_(scope.locator(row))
+
+
+def scoped_row(
+    scope: Page, locator: Locator, target: Target, locate: Callable[[Target], Locator]
+) -> Locator | None:
+    """Build a diagnostic locator only for an unchanged, single-level row scope."""
+    owner = target.within
+    if (
+        owner is None
+        or owner.kind != "css"
+        or owner.within is not None
+        or owner.nth is not None
+        or target.nth is not None
+        or target.kind not in ("role", "label", "css")
+        or ":has(" not in owner.value
+        or type(locator) is not Locator
+    ):
+        return None
+    parts = _LIST.fullmatch(owner.value)
+    if not parts or parts[3] or not is_scan_css(scope.locator(owner.value), owner.value):
+        return None
+    # Use Playwright's own escaping and matching modes for the child.
+    # Constructing locators does not resolve or read any elements.
+    child = locate(replace(target, within=None))
+    if target.kind == "css" and not is_scan_css(child, target.value):
+        return None
+    field = getattr(getattr(child, "_impl_obj", None), "_selector", None)
+    original = getattr(getattr(locator, "_impl_obj", None), "_selector", None)
+    if not field or original != f"{owner.value} >> {field}":
+        return None
+    return _rows(scope, parts[1], parts[2]).locator(child)
+
+
+def fingerprint(scope: Page, locator: Locator, css: str | None = None) -> object:
+    """Capture a fresh diagnostic while the native locator is still resolved."""
+    parts = _LIST.fullmatch(css) if css and ":has(" in css else None
+    if parts:
+        row, marker, field = parts.groups()
+        rows = _rows(scope, row, marker)
+        locator = rows.locator(field).and_(scope.locator(field)) if field else rows
+    scan = (
+        scope.locator("testence_scan=start")
+        .or_(locator.first.locator("testence_scan=fingerprint"))
+        .or_(scope.locator("testence_scan=end"))
+    )
+    raw = scan.get_attribute("data-scan", timeout=500)
+    return json.loads(raw) if raw else None
