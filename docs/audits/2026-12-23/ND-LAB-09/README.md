@@ -55,7 +55,7 @@
   UI-проверку и явно указать её как границу.
 
 Изменены также `docs/{en,ru}/{ui-quality,evidence-schema}.md` и тесты
-`tests/test_{assurance,ui_action_windows,ui_policy,ui_transitions,ui_assertions,ui_values}.py`.
+`tests/test_{assurance_inventory,ui_action_windows,ui_policy,ui_transitions,ui_assertions,ui_values}.py`.
 
 
 ## Проверка с настоящим кликом
@@ -108,3 +108,37 @@ Invoke-SerialLab { uv run --no-sync pytest -q -p no:cacheprovider --basetemp="$z
 после объединения с поддержкой select. Эта ветка не включает
 `7ea4abe`. Для новой формы с повторными сохранениями по-прежнему
 важно задать `actions_after` у каждого результата.
+
+### Сохранность эталонного набора
+
+В `527d169` новый тест был добавлен в `tests/test_assurance.py`.
+Первая полная регрессия в `$z/full.log` выявила изменение файла,
+закреплённого в `corpus/r1-correctness-v2.json` для `defect.dropped-oracle`.
+Из-за расхождения контрольной суммы упали три теста из
+`tests/test_release_corpus.py` — проверка состава реестра, CLI и
+отсутствующей квитанции воспроизведения. Других отказов не было.
+Результаты `runs/r-20261223-125917-b32ec9` — 2 958 успешных,
+3 отказа, 4 пропуска, одно предупреждение, 1 225,22 с. Примеры
+`runs/r-20261223-131943-08606b` — 5 успешных и 1 пропуск за 6,86 с.
+
+В `d034ac0` тест перенесён в `tests/test_assurance_inventory.py`
+с прежними проверками и теми же данными. Файл эталона восстановлен
+байт в байт из `eaf9203`. SHA-256
+`b2505c6aebf215904fdafcf7f94574062f49f5abd11739174895e431dd0c2f5a`.
+Реестр и контрольная сумма в нём остались прежними. Прошли все 12
+проверок за 0,69 с.
+
+```powershell
+git diff --exit-code eaf9203 -- tests/test_assurance.py
+uv run --no-sync pytest -q -p no:cacheprovider --basetemp="$z/inventory" --tb=short tests/test_assurance_inventory.py tests/test_assurance.py tests/test_release_corpus.py
+```
+
+Команды полной регрессии приведены в [ND-LAB-08](../ND-LAB-08/README.md).
+
+На журналах повторной регрессии подтверждены все 17 отклонений и оба
+положительных контроля. Run ID `r-20261223-134012-5c0688` и
+`r-20261223-133851-532464`. Медианы проверки 66,8 и 81,5 мкс соответственно.
+
+```powershell
+uv run --no-sync python docs/audits/2026-12-23/ND-LAB-09/probe.py "$PWD/outputs/nd-lab08/full2" --require *> "$z/probe-full2.log"
+```
