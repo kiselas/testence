@@ -11,6 +11,7 @@ import hashlib
 import os
 import platform
 import re
+import sys
 import time
 import warnings
 from collections.abc import Iterator
@@ -21,6 +22,9 @@ from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
 import pytest
+
+if sys.version_info < (3, 11):
+    from exceptiongroup import BaseExceptionGroup
 
 from testence import __version__, allure_compat, host, kernels
 from testence.actors import ActorError, Actors
@@ -1338,6 +1342,9 @@ def _tail(text: str, size: int, writer: EvidenceWriter | None) -> str:
     return (writer.mask_text(text) if writer is not None else text)[-size:]
 
 
+_FAILURE_PRIORITY = {"oracle": 0, "assertion": 1, "infrastructure": 2, "test_code": 3}
+
+
 def _error_kind(exc: BaseException | None) -> str:
     """Why a phase failed, as Allure separates ``failed`` from ``broken``.
 
@@ -1346,11 +1353,50 @@ def _error_kind(exc: BaseException | None) -> str:
     failure is classified by what it wraps.
     """
     from testence.dsl.steps import StepFailed
+
+    # Keep a flat exception or a simple step on the common path.
+    if isinstance(exc, StepFailed) and not isinstance(exc.cause, (StepFailed, BaseExceptionGroup)):
+        exc = exc.cause
+    if not isinstance(exc, (StepFailed, BaseExceptionGroup)):
+        return _leaf_error_kind(exc)
+
+    # A broken read or test bug must remain visible even if other checks
+    # proved a mismatch. A group can be shared by multiple branches. Only
+    # a reference to an active ancestor is a cycle in a mutable step cause.
+    pending: list[tuple[BaseException, bool]] = [(exc, False)]
+    active: set[int] = set()
+    done: set[int] = set()
+    result = "oracle"
+    while pending:
+        error, closing = pending.pop()
+        key = id(error)
+        if closing:
+            active.remove(key)
+            done.add(key)
+            continue
+        if key in done:
+            continue
+        if key in active:
+            return "test_code"
+        if isinstance(error, (StepFailed, BaseExceptionGroup)):
+            active.add(key)
+            pending.append((error, True))
+            if isinstance(error, StepFailed):
+                pending.append((error.cause, False))
+            else:
+                pending.extend((child, False) for child in error.exceptions)
+        else:
+            kind = _leaf_error_kind(error)
+            if kind == "test_code":
+                return kind
+            if _FAILURE_PRIORITY[kind] > _FAILURE_PRIORITY[result]:
+                result = kind
+    return result
+
+
+def _leaf_error_kind(exc: BaseException | None) -> str:
     from testence.oracle import OracleFailed, OracleInconclusive
 
-    seen = 0
-    while isinstance(exc, StepFailed) and seen < 32:
-        exc, seen = exc.cause, seen + 1
     if exc is None:
         return "test_code"
     if isinstance(exc, OracleFailed):

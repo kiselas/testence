@@ -1,5 +1,13 @@
 # Roadmap
 
+[S8-237–239](../audits/2026-12-23/serial/README.md) · The local serial
+run reached 3,165 of 3,165 checks after scheduling around real rate
+limits and checking a QR decoder before replay. Of 1,179 newly reached
+checks, 36 failed. Keep the 59 changed runtime expectations visible.
+Next, measure simultaneous list checks against total elapsed time,
+including any additional wait for login capacity. [S8-238](../audits/2026-12-23/serial/groups.md)
+classifies grouped failures from live exceptions for JUnit and Allure.
+
 [S8-235](../audits/2026-12-23/together/ownership.md) · Reviewed rules
 can now bind an observation and each action to a prior browser context.
 The checker caught 16 of 16 swaps. Across four fresh processes per

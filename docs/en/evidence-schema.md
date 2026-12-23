@@ -131,6 +131,16 @@ of an operation. The field has no effect on execution or assurance.
 
 ## Execution and assurance
 
+For a failed test, `test.end.error_kind` classifies the live exception.
+A Python exception group contributes its members, including nested groups
+and causes wrapped by `StepFailed`. A group of comparison mismatches is
+`oracle`. For mixed failures the first applicable category wins in this
+order, independent of member order of priority, `test_code`, `infrastructure`,
+`assertion`, `oracle`. A cycle in step causes is a test code error.
+JUnit and Allure use this classification to distinguish errors from
+failed checks. The recorded pytest outcome and individual assertion results
+remain unchanged. Existing ledgers retain their original category.
+
 Built-in `Actions.click` and `Actions.fill` add an `operation` object to their
 `step.start` and `step.end`: `producer` names the DSL primitive, `engine_type` is
 the runtime class's qualified name, `method` is `click` or `fill`, and `dispatch`
