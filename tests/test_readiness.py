@@ -814,3 +814,53 @@ def test_local_connect_limit_stops_at_redirect_and_rejects_foreign_answer(tmp_pa
     assert calls == [(("127.0.0.1", 80), 0.25), (("example.test", 80), 4.0)]
     assert report["status"] == "blocked"
     assert "redirected to another origin" in report["checks"][0]["detail"]
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"equals": True},
+        {"json_pointer": None, "equals": None},
+        {"json_pointer": "ready"},
+        {"json_pointer": "/key~2"},
+    ],
+)
+def test_invalid_json_requirement_cannot_degrade_to_a_status_check(
+    tmp_path, monkeypatch, workers, change
+):
+    plan = _http_plan(tmp_path, [{**_http("seed"), **change}])
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: pytest.fail("unexpected request"))
+    with pytest.raises(ReadinessError, match="seed.json_pointer"):
+        prepare_plan(plan, tmp_path, http_workers=workers)
+
+
+@pytest.mark.parametrize(
+    ("body", "pointer", "expected", "ready"),
+    [
+        (1, "", True, False),
+        (False, "", 0, False),
+        ({"rows": [{"ready": 1}]}, "/rows", [{"ready": True}], False),
+        ([1, 2], "/-1", 2, False),
+        ([1, 2], "/01", 2, False),
+        ("ok", "/0", "o", False),
+        ({"a/b~c": {"01": True}}, "/a~1b~0c/01", True, True),
+        ({"rows": [{"ready": True}]}, "/rows", [{"ready": True}], True),
+        ([0, 1.0], "/1", 1, True),
+        ({"ok": None}, "/ok", None, True),
+    ],
+)
+def test_http_json_proof_respects_pointer_and_boolean_identity(
+    tmp_path, monkeypatch, body, pointer, expected, ready
+):
+    class Response(BytesIO):
+        status = 200
+
+    plan = _http_plan(tmp_path, [{**_http("seed"), "json_pointer": pointer, "equals": expected}])
+    monkeypatch.setattr(
+        "urllib.request.urlopen", lambda *a, **k: Response(json.dumps(body).encode())
+    )
+    report = prepare_plan(plan, tmp_path)
+    assert report["checks"][0]["ok"] is ready
+    assert (report["status"] == "ready") is ready
+    assert "private" not in json.dumps(report)

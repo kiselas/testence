@@ -205,6 +205,11 @@ and `--apply-fixes`. Worker count only affects preparation. Every plan still
 reads each prerequisite afresh. With overlap, compare wall time using
 `timings.checks_ms` instead of summing individual durations.
 
+To compare a JSON fixture with `equals`, supply a `json_pointer`. Use
+`""` for the whole document or `"/rows/0/ready"` for the first row's flag.
+An array index must be a nonnegative decimal integer without leading zeros.
+JSON booleans are distinct from numbers even inside arrays and objects.
+
 For an already started local service, an HTTP check can set a separate
 TCP connection limit in milliseconds, for example
 `{"id":"local","type":"http","url":"http://127.0.0.1:8000/health","connect_timeout_ms":500,"timeout_ms":5000}`.

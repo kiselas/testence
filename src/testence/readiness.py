@@ -11,6 +11,7 @@ import http.client
 import ipaddress
 import json
 import os
+import re
 import socket
 import ssl
 import subprocess
@@ -80,9 +81,6 @@ class ReadinessScope:
                 raise ReadinessError("scoped preparation does not permit fix recipes")
             if check["type"] == "http":
                 _http_parameters(check, settings)
-                pointer = check.get("json_pointer")
-                if pointer and not pointer.startswith("/"):
-                    raise ReadinessError("http check json_pointer must be empty or start with '/'")
             elif check["id"] in local:
                 raise ReadinessError("file and environment checks must be common")
 
@@ -210,16 +208,41 @@ def _validate_fix(value: Any, label: str) -> None:
 def _json_pointer(document: Any, pointer: str) -> tuple[bool, Any]:
     if pointer == "":
         return True, document
-    if not pointer.startswith("/"):
-        raise ReadinessError("http check json_pointer must be empty or start with '/'")
     current = document
     for raw_part in pointer[1:].split("/"):
         part = raw_part.replace("~1", "/").replace("~0", "~")
-        try:
-            current = current[int(part)] if isinstance(current, list) else current[part]
-        except (IndexError, KeyError, TypeError, ValueError):
+        if isinstance(current, list):
+            if len(part) > len(str(len(current))) or not re.fullmatch(r"0|[1-9][0-9]*", part):
+                return False, None
+            index = int(part)
+            if index >= len(current):
+                return False, None
+            current = current[index]
+        elif isinstance(current, dict) and part in current:
+            current = current[part]
+        else:
             return False, None
     return True, current
+
+
+def _json_equal(actual: Any, expected: Any) -> bool:
+    # Preserve JSON number equality, but Python also equates true with 1 and
+    # false with 0, including inside lists and dictionaries.
+    if isinstance(expected, bool) or isinstance(actual, bool):
+        return actual is expected
+    if isinstance(expected, dict):
+        return (
+            isinstance(actual, dict)
+            and actual.keys() == expected.keys()
+            and all(_json_equal(actual[k], v) for k, v in expected.items())
+        )
+    if isinstance(expected, list):
+        return (
+            isinstance(actual, list)
+            and len(actual) == len(expected)
+            and all(_json_equal(a, b) for a, b in zip(actual, expected, strict=True))
+        )
+    return bool(actual == expected)
 
 
 def _origin(url: str) -> tuple[str, str, int]:
@@ -315,8 +338,17 @@ def _http_parameters(check: dict[str, Any], settings: Settings) -> tuple[str, se
             raise ReadinessError(
                 f"readiness check {check['id']}.connect_timeout_ms requires a loopback IP"
             )
-    if check.get("json_pointer") is not None and not isinstance(check["json_pointer"], str):
-        raise ReadinessError(f"readiness check {check['id']}.json_pointer must be a string")
+    pointer = check.get("json_pointer")
+    if pointer is not None or "equals" in check:
+        if (
+            not isinstance(pointer, str)
+            or (pointer and not pointer.startswith("/"))
+            or re.search(r"~(?![01])", pointer)
+        ):
+            raise ReadinessError(
+                f"readiness check {check['id']}.json_pointer must be a valid JSON pointer "
+                "(use an empty string for the whole response)"
+            )
     return url, set(values), timeout_ms
 
 
@@ -410,7 +442,7 @@ def _http_get(
         found, value = _json_pointer(document, pointer)
         if not found:
             return False, f"GET {report_url} has no JSON pointer {pointer}"
-        if "equals" in check and value != check["equals"]:
+        if "equals" in check and not _json_equal(value, check["equals"]):
             return False, f"GET {report_url} JSON pointer {pointer} has an unexpected value"
     return True, f"GET {report_url} returned {status}"
 
