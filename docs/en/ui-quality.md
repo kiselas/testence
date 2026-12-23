@@ -250,10 +250,22 @@ at the PlanSpec root. Here the click must precede the text check.
 }
 ```
 
-Use `Target.describe()` strings. Actions support ordered `fill` and `click`
+Use `Target.describe()` strings. Actions support ordered `fill`, `click` and `select`
 with intervening steps allowed. The five DOM checks above are supported.
 Text must be exact and match the plan's `expected` when supplied. Without
 a rule the gate checks coverage and provenance, leaving target choice to review.
+
+For a native dropdown, require the selection method explicitly. For example,
+`{"method":"select","by":"label","target":"role='combobox' name='Time'"}`
+requires `ex.select(time, label="Noon")` to dispatch by label. Use
+`"by":"value"` for the value argument. A recorded choice by value cannot
+replace a choice by label even when the displayed option is identical.
+The operation records the mode and completion only. Pin the visible result
+separately, for example with an exact `expect_value` for a public value.
+Use `actions_after` for repeated forms and `context_from` for separate
+windows. Older ledgers without these operation records require a fresh
+replay. Keep private options out of custom intents, targets and expected
+values. Page captures and original browser exceptions can contain page text.
 
 For repeated edits, require another action after the previous result.
 For example, add this entry beside `a.visible` in the reviewed rules when the

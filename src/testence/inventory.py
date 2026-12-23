@@ -122,12 +122,7 @@ def _target_parts(described: str) -> dict[str, str]:
 
 
 def _action(start: dict[str, Any]) -> str:
-    """``click``/``fill`` from the recorded operation, else the intent's verb.
-
-    Only click and fill annotate their steps; any other step on a Target whose intent
-    does not start with an action verb is an observation (``expect_*``) and is listed
-    as ``check``.
-    """
+    """Prefer the recorded operation. Use the intent's verb for older, untyped steps."""
     operation = start.get("operation")
     if isinstance(operation, dict) and operation.get("method"):
         return str(operation["method"])

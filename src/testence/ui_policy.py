@@ -27,6 +27,8 @@ _RULE_FIELDS = {
     "together",
 }
 _ACTION_FIELDS = {"method", "target", "context_from"}
+_SELECT_FIELDS = _ACTION_FIELDS | {"by"}
+_ORDERED_METHODS = ("click", "fill", "select")
 
 
 def missing_ui_claims(plan: PlanSpec) -> set[str]:
@@ -150,11 +152,14 @@ def ui_rules(plan: PlanSpec) -> dict[str, Any]:
             predecessors[aid] = previous
         for action in actions:
             item = mapping(action, aid)
-            known_fields(item, _ACTION_FIELDS, aid)
+            method = item.get("method")
+            known_fields(item, _SELECT_FIELDS if method == "select" else _ACTION_FIELDS, aid)
             if "context_from" in item and "context_from" not in spec:
                 raise ValueError(f"{aid}: action context_from requires result context_from")
-            if text(item, "method", aid) not in ("click", "fill"):
-                raise ValueError(f"{aid}: only click and fill can be required")
+            if method not in _ORDERED_METHODS:
+                raise ValueError(f"{aid}: only click, fill and select can be required")
+            if method == "select" and item.get("by") not in ("value", "label"):
+                raise ValueError(f"{aid}: select requires by=value or by=label")
             text(item, "target", aid)
     expected = {a.id: a.expected for a in plan.assertions}
     validate_groups(rules, required, expected)
@@ -186,6 +191,22 @@ _ActionKey = tuple[str | None, str | None, str | None, str, str]
 _Span = tuple[int, int]
 
 
+def _action_scope(event: dict[str, Any]) -> tuple[Any, ...]:
+    # Worker, test and attempt_id are already in the lookup key. Both edges
+    # must also belong to the result's variant, run and reviewed sources.
+    return (
+        event.get("project_id"),
+        event.get("run_id"),
+        event.get("proof_id"),
+        event.get("case_id"),
+        event.get("variant_id"),
+        event.get("attempt"),
+        event.get("plan_digest"),
+        event.get("test_digest"),
+        event.get("policy_digest"),
+    )
+
+
 def _action_index(
     events: list[dict[str, Any]],
 ) -> tuple[dict[int, _Span], dict[_ActionKey, list[_Span]]]:
@@ -203,9 +224,11 @@ def _action_index(
             first, start = opened.pop(key)
             spans[id(start)] = (first, index)
             op = e.get("operation")
-            if not isinstance(op, dict) or op.get("method") not in ("fill", "click"):
+            if not isinstance(op, dict) or op.get("method") not in _ORDERED_METHODS:
                 continue
             method = op["method"]
+            if method == "select" and op.get("by") not in ("value", "label"):
+                continue
             if (
                 start.get("operation") == {**op, "dispatch": "not_called"}
                 and op.get("producer") == f"testence.dsl.steps.Actions.{method}"
@@ -290,6 +313,7 @@ def _action_error(
         if transition:
             context = contexts[owner][0]
     required_edges: list[int] = []
+    scope = _action_scope(step)
     first = 0
     if previous:
         anchor = steps.get(previous)
@@ -322,11 +346,15 @@ def _action_error(
             [],
         )
         pos = bisect_left(entries, (cursor, -1))
-        while (
-            context
-            and pos < len(entries)
-            and events[entries[pos][0]]["operation"].get("browser_context") != context
-        ):
+        while pos < len(entries) and entries[pos][1] < stop[0]:
+            start, end = entries[pos]
+            op = events[start]["operation"]
+            if (
+                (not context or op.get("browser_context") == context)
+                and (action["method"] != "select" or op.get("by") == action["by"])
+                and _action_scope(events[start]) == scope == _action_scope(events[end])
+            ):
+                break
             pos += 1
         if pos == len(entries) or entries[pos][1] >= stop[0]:
             window = f"after {previous} and before check" if previous else "before check"

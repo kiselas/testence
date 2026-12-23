@@ -130,6 +130,7 @@ class _EngineOperation:
     browser_context: str | None = None
     ticks: int | str | None = None
     preset: bool | None = None
+    by: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         fields: dict[str, Any] = {
@@ -146,6 +147,8 @@ class _EngineOperation:
             fields["ticks"] = self.ticks
         if self.preset is not None:
             fields["preset"] = self.preset
+        if self.by is not None:
+            fields["by"] = self.by
         return fields
 
     def invoke(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -294,6 +297,7 @@ class Actions:
             **({"operation": _operation.to_json()} if _operation else {}),
         )
         private_field = _operation is not None and _operation.method == "expect_value"
+        selection = _operation is not None and _operation.method == "select"
         started = time.perf_counter()
         try:
             yield
@@ -309,7 +313,14 @@ class Actions:
                 there = self._describe_matches(destination)
                 if there:
                     matches = f"source: {matches or 'unknown'}; destination: {there}"
-            error = f"{exc.__class__.__name__}: {exc}"
+            if selection and _operation is not None:
+                # The call log and the matched select's inner text can list options.
+                # Keep the original exception for the caller, out of the step record.
+                error = f"{exc.__class__.__name__}: select by {_operation.by} failed"
+                if matches and not matches.startswith("no element matches"):
+                    matches = ""
+            else:
+                error = f"{exc.__class__.__name__}: {exc}"
             if matches:
                 error = f"{error} [{matches}]"
             self.last_failure = StepFailure(intent=intent, target=target, error=error)
@@ -353,7 +364,11 @@ class Actions:
             ):
                 failure.earlier_step = self._first_failed_step
             raise failure from exc
-        fingerprint, kept = self._fingerprint(intent, target, private_field=private_field)
+        fingerprint, kept = self._fingerprint(
+            intent,
+            target,
+            private_field=private_field or selection,
+        )
         if kept:
             self._annotations[-1]["fingerprint_kept"] = kept
         self.writer.emit(
@@ -391,7 +406,7 @@ class Actions:
             return None, "stored"
         fingerprint = self.engine.element_fingerprint(target)
         if private_field and fingerprint:
-            # Textarea textContent can be its initial value, even after an edit.
+            # A textarea may contain its initial value, a select its option labels.
             fingerprint = {**fingerprint, "text": ""}
         if fingerprint and self.store is not None:
             # Remember what "working" looked like: the only baseline a heal
@@ -631,13 +646,18 @@ class Actions:
         """Choose an option by its ``value`` attribute, or by the ``label`` people read."""
         if (value is None) == (label is None):
             raise ValueError("select takes exactly one of value or label=")
-        shown = repr(value) if value is not None else f"label {label!r}"
-        with self.step(intent or f"select {shown} in {target.describe()}", target):
+        operation = self._operation("select")
+        operation.by = "label" if label is not None else "value"
+        with self.step(
+            intent or f"select by {operation.by} in {target.describe()}",
+            target,
+            _operation=operation,
+        ):
             require_capabilities(self.engine, "select", Capability.DOM)
             if label is not None:
-                self._engine_method("select_label")(target, label)
+                operation.invoke(self._engine_method("select_label"), target, label)
             else:
-                self.engine.select(target, str(value))
+                operation.invoke(self.engine.select, target, str(value))
 
     def press(self, key: str, target: Target | None = None, intent: str | None = None) -> None:
         """Press a key (``"Enter"``, ``"Control+A"``), on ``target`` when given.

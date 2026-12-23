@@ -1,5 +1,12 @@
 # Roadmap
 
+[S8-258](../audits/2026-12-23/select/README.md) · Require the native
+selection mode and both action events within the reviewed attempt. Nine
+missing choices and 243 substitutions were detected across three runs
+of CORE-359. The 26 existing outcomes per run were preserved. Next,
+check ambiguous value and label matches in the Playwright adapter and
+cover the three date clicks without hardcoding tomorrow's date.
+
 [S8-257](../audits/2026-12-23/loyalty-devices/README.md) · CORE-301 and
 322 retained all 92 previous outcomes. Action rules detected 64 of 84
 omissions, up from 35. A local check across four browsers caught the

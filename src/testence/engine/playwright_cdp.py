@@ -1358,7 +1358,7 @@ class PlaywrightCdpEngine(Engine):
 
     def select_label(self, target: Target, label: str) -> None:
         """Choose the option a person reads, not its ``value`` attribute."""
-        with self._timed("select_label", f"{target.describe()} {label!r}"):
+        with self._timed("select_label", target.describe()):
             self._locate(target).select_option(label=label)
 
     def hover(self, target: Target) -> None:
