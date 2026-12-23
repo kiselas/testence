@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
 
 from playwright.sync_api import FrameLocator, Locator, Page
@@ -32,6 +33,11 @@ SELECTOR = """(() => {
             result.setAttribute("data-scan", data);
             events = undefined;
             return [result];
+        }
+        if (token === 'ancestors') {
+            const result = [];
+            for (let p = root; (p = p.parentElement || p.getRootNode().host);) result.push(p);
+            return result;
         }
         if (token === 'fingerprint') {
             events.push(JSON.stringify((__CURRENT_FINGERPRINT__)(root)));
@@ -117,8 +123,28 @@ def describe(scope: Page | FrameLocator, locator: Locator) -> tuple[int, list[st
     return count, texts
 
 
-def fingerprint(scope: Page, locator: Locator) -> object:
+# Match only a complete, unescaped marker and an optional simple descendant field.
+# Playwright still evaluates all three selectors, including the text predicate.
+_ITEM = r"[.#]?[A-Za-z_][A-Za-z0-9_-]*"
+_LIST = re.compile(
+    rf"((?:{_ITEM} > {_ITEM}:last-child )?{_ITEM})"
+    rf':has\(({_ITEM}:text-is\("[^"\\\r\n]+"\))\)(?: ({_ITEM}))?'
+)
+
+
+def fingerprint(scope: Page, locator: Locator, css: str | None = None) -> object:
     """Capture a fresh diagnostic while the native locator is still resolved."""
+    parts = _LIST.fullmatch(css) if css and ":has(" in css else None
+    if parts:
+        # Instead of querying every subtree for the same text, intersect
+        # marker ancestors with the native row matches. Test all ancestors,
+        # not just the nearest row. In Playwright 1.62, and_ filters the
+        # RIGHT operand. Put each native query last to preserve its order
+        # even for nested rows or markers in an open shadow tree.
+        row, marker, field = parts.groups()
+        parents = scope.locator(marker).locator("testence_scan=ancestors")
+        rows = parents.and_(scope.locator(row))
+        locator = rows.locator(field).and_(scope.locator(field)) if field else rows
     scan = (
         scope.locator("testence_scan=start")
         .or_(locator.first.locator("testence_scan=fingerprint"))

@@ -772,3 +772,99 @@ def test_simple_css_diagnostic_reads_first_and_does_not_collect_a_list(browser, 
         assert page.evaluate("window.listCalls") == 0
     finally:
         page.goto("about:blank")
+
+
+def test_row_diagnostic_tracks_nested_matches_and_replacement(browser, monkeypatch):
+    from playwright.sync_api import Locator
+
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content("""<!doctype html>
+        <main class=report-columns>
+          <div><li><strong>#42 · XLSX</strong><span class=status id=wrong></span></li></div>
+          <div>
+            <ul><li><strong>#42 · XLSX old</strong><span class=status id=prefix></span></li>
+            <li><span class=status id=outer hidden>Outer</span>
+                <ul><li><strong>#42  ·\n XLSX</strong><span class=status id=inner>Inner</span></li></ul>
+            </li></ul>
+            <ul><li><article></article><span class=status id=host>Shadow</span></li></ul>
+          </div>
+        </main>
+        <script>
+        document.querySelector("article").attachShadow({mode:"open"}).innerHTML =
+          '<strong>#42 · XLSX</strong>'
+        </script>""")
+    target = Target(
+        "css", '.report-columns > div:last-child li:has(strong:text-is("#42 · XLSX")) .status'
+    )
+    owner = Target("css", target.value.removesuffix(" .status"))
+    row = browser._locate(owner)
+    locator = browser._locate(target)
+    read = Locator.get_attribute
+    queries = []
+
+    def spy(self, *args, **kwargs):
+        queries.append(self)
+        return read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Locator, "get_attribute", spy)
+
+    def verify(expected_id):
+        reference = locator.evaluate_all(browser._FIRST_FINGERPRINT) or {}
+        assert reference.get("id") == expected_id
+        queries.clear()
+        assert browser.element_fingerprint(target) == reference
+        assert len(queries) == 1
+        assert browser.element_fingerprint(owner) == (
+            row.evaluate_all(browser._FIRST_FINGERPRINT) or {}
+        )
+        assert len(queries) == 2
+
+    try:
+        verify("outer")
+        page.locator("#outer").evaluate("el=>el.remove()")
+        verify("inner")
+        page.locator("#inner").evaluate("el=>el.previousElementSibling.textContent='Other'")
+        verify("host")
+        page.locator("article").evaluate("el=>el.remove()")
+        verify(None)
+        page.locator("#inner").evaluate("""el=> {
+            el.previousElementSibling.innerHTML='  #42 · XL&#8203;SX  ';
+            el.outerHTML='<span class=status id=new>New</span>';
+        }""")
+        verify("new")
+    finally:
+        page.goto("about:blank")
+
+
+@pytest.mark.parametrize(
+    "css",
+    [
+        'li:has(strong:text-is("Wanted")) > span',
+        'li:has(strong:text-is("Wanted")) span:first-child',
+        'li:has(strong:text-is("Wanted")) span, li',
+        'li:has(strong:text-is("Want\\"ed")) span',
+        'li:has(strong:text-is("Wanted")):nth-child(2)',
+        'li:has(> strong:text-is("Wanted")) span',
+        'li:has(strong:text("Wanted")) span',
+    ],
+)
+def test_other_row_grammars_preserve_the_original_locator(browser, monkeypatch, css):
+    from playwright.sync_api import Locator
+
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content("""<ul><li id=other>Other</li>
+        <li id=row><span id=first>One</span><strong>Wanted</strong></li>
+        <li><strong>Want"ed</strong><span id=second>Two</span></li></ul>""")
+    target = Target("css", css)
+    reference = browser._locate(target).evaluate_all(browser._FIRST_FINGERPRINT)
+    assert reference
+    monkeypatch.setattr(Locator, "and_", lambda *a: pytest.fail("unexpected row intersection"))
+    assert browser.element_fingerprint(target) == reference

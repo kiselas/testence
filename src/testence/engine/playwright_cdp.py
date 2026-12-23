@@ -3249,11 +3249,15 @@ class PlaywrightCdpEngine(Engine):
                 fingerprint = self._require_page().evaluate(
                     self._DIRECT_FINGERPRINT, [None, target.value]
                 )
+            elif direct and target.kind == "css" and is_scan_css(locator, target.value):
+                fingerprint = outcome_snapshot.fingerprint(
+                    self._require_page(), locator, target.value
+                )
             elif (
                 main
                 and (target.within is not None or target.kind != "testid")
                 and outcome_snapshot.supports(target)
-            ) or (direct and target.kind == "css" and is_scan_css(locator, target.value)):
+            ):
                 fingerprint = outcome_snapshot.fingerprint(self._require_page(), locator)
             else:
                 fingerprint = locator.evaluate_all(self._FIRST_FINGERPRINT)
