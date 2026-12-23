@@ -167,13 +167,20 @@ JUnit and Allure use this classification to distinguish errors from
 failed checks. The recorded pytest outcome and individual assertion results
 remain unchanged. Existing ledgers retain their original category.
 
-Built-in `Actions.click` and `Actions.fill` add an `operation` object to their
+Built-in `Actions.click`, `Actions.fill` and `Actions.upload` add an `operation` object to their
 `step.start` and `step.end`: `producer` names the DSL primitive, `engine_type` is
-the runtime class's qualified name, `method` is `click` or `fill`, and `dispatch`
+the runtime class's qualified name, `method` is `click`, `fill` or `upload`, and `dispatch`
 is `not_called`, `raised` or `returned`. The start records a request with
 `not_called`; only a matching end establishes the subsequent call state. A capability
 or method-lookup failure stays `not_called`; an invoked method that throws is `raised`.
 Fast operations keep their existing `weakenings`. Fill values/arguments are not copied.
+
+Only `upload` requires the boolean `has_paths` on both edges. It is true
+for a nonempty list of nonempty paths. The operation omits paths and file
+contents. Testence suppresses the fingerprint text and reports the exception
+type on a failed picker call. Keep sensitive names out of explicit intents,
+locators, assertions, browser traces and other artifacts. Reviewed upload
+rules enable browser context IDs from the start of the test.
 
 Clock calls use the same dispatch states. Their producer is
 `testence.dsl.steps.Clock.<name>`. Methods are `clock_install` (with the

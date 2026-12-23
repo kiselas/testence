@@ -67,6 +67,29 @@ def test_exact_transition_and_intermediate_api_read_are_valid(valid):
 
 
 @pytest.mark.parametrize(
+    "method", ["GET", "HEAD", "OPTIONS", "POST", "PUT", "DELETE", "PATCH", None]
+)
+def test_transition_rejects_writes_by_the_test_client(valid, method):
+    root, events = valid
+    plan = load_plan(root / "plan.json")
+    rows = deepcopy(events)
+    click = next(
+        e
+        for e in rows
+        if e["kind"] == "step.start" and e.get("operation", {}).get("method") == "click"
+    )
+    rows.insert(
+        rows.index(click),
+        {**click, "kind": "api.request", "method": method, "event_id": "gw0:9999"},
+    )
+    errors = ui_plan_errors(LoadedRun.from_events(rows), plan)
+    if method in ("GET", "HEAD", "OPTIONS"):
+        assert not errors
+    else:
+        assert len(errors) == 1 and "unexpected test API request" in errors[0]
+
+
+@pytest.mark.parametrize(
     "damage",
     [
         "native",

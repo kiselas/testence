@@ -250,10 +250,21 @@ at the PlanSpec root. Here the click must precede the text check.
 }
 ```
 
-Use `Target.describe()` strings. Actions support ordered `fill` and `click`
+Use `Target.describe()` strings. Actions support ordered `fill`, `click` and `upload`
 with intervening steps allowed. The five DOM checks above are supported.
 Text must be exact and match the plan's `expected` when supplied. Without
 a rule the gate checks coverage and provenance, leaving target choice to review.
+
+For a file picker, put `{"method":"upload","target":"testid='picker'"}`
+before the submit click in `actions`. Require `actions_after` or
+`transition_from` pointing to an earlier UI check. For each new submission,
+use the previous result as its boundary. The earlier check, file selection
+and result must share a browser context. Require exactly one successful,
+nonempty selection per reviewed picker in that window. Clearing a picker
+with `ex.upload(picker, [])` or selecting twice invalidates it. The rule
+identifies the picker by its declared target. Use the same locator consistently.
+Keep the visible check and a fresh independent download against seeded content.
+A successful selection alone cannot establish which bytes reached the server.
 
 For repeated edits, require another action after the previous result.
 For example, add this entry beside `a.visible` in the reviewed rules when the
@@ -380,7 +391,12 @@ ex.expect_text(message, "Saved", assertion_id="a.visible", claim_id="visible")
 With a protected `--ui-plan`, CI requires the listed steps in order with
 no additional UI step in the interval. A second click, navigation, a
 nested custom step or native interaction breaks the transition. API reads
-and notes can occur between steps. Errors name the variant, final assertion
+and notes can occur between steps. In a strict transition or a rule requiring
+an upload, only GET, HEAD and OPTIONS are accepted for recorded test-client
+requests after the earlier check ends through completion of the result check.
+Move API setup outside this interval. This also applies to read-only POSTs.
+Browser traffic is separate. Unrecorded clients and side effects of GET
+remain outside this check. Errors name the variant, final assertion
 and unexpected step ID when available. Check the CI quality exit code even
 when the attempt is verified.
 

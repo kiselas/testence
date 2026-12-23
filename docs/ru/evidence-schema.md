@@ -268,12 +268,19 @@ Authorization, cookies, passwords, tokens, API/private keys, значения Be
 
 ## Метаданные engine operation
 
-Built-in `Actions.click` и `Actions.fill` добавляют `operation` в step.start/end:
+Встроенные `Actions.click`, `Actions.fill` и `Actions.upload` добавляют `operation` в step.start/end:
 `producer` — primitive DSL, `engine_type` — qualified name runtime класса,
-`method` — click/fill, `dispatch` — not_called/raised/returned. Start фиксирует запрос
+`method` — click/fill/upload, `dispatch` — not_called/raised/returned. Start фиксирует запрос
 с not_called; дальнейшее состояние устанавливает только matching end. Capability
 или method-lookup failure остаётся not_called; исключение вызванного метода — raised.
-Fast сохраняет прежние weakenings; fill values/arguments не копируются.
+Fast сохраняет прежние weakenings. Значение для fill не копируется.
+
+Только у `upload` в начале и конце требуется логическое поле `has_paths`.
+Оно истинно для непустого списка непустых путей. Операция не содержит
+путей и содержимого файла. Testence убирает текст из отпечатка и сообщает
+тип ошибки при сбое выбора. Не включайте частные имена в названия шагов,
+локаторы, проверки, трассы браузера и другие артефакты. Если план требует
+`upload`, идентификаторы контекстов пишутся с начала теста.
 
 Generic/composite steps и остальные primitives пока без annotation; native escape
 hatch сохраняет native.used. Отсутствие annotation или end не доказывает отсутствие

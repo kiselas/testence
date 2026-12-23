@@ -351,3 +351,55 @@ def test_clock_review_rejects_damaged_steps(tmp_path, damage):
             event["operation"].update(patch)
     with pytest.raises(ValueError):
         clock_steps(events)
+
+
+@pytest.mark.parametrize("case", ["select", "clear", "capability", "lookup", "raised"])
+def test_upload_contract_and_private_paths(tmp_path, case):
+    class Picker(RecordingEngine):
+        def capabilities(self):
+            return {Capability.DOM} if case == "capability" else {Capability.DOM, Capability.FILES}
+
+        def __getattribute__(self, name):
+            if name == "upload" and case == "lookup":
+                raise RuntimeError("no chooser")
+            return super().__getattribute__(name)
+
+        def upload(self, target, paths):
+            self.calls.append((target, paths))
+            if case == "raised":
+                raise FileNotFoundError(paths[0])
+
+        def element_fingerprint(self, target):
+            return {"text": "private-file.txt"}
+
+    writer = EvidenceWriter(tmp_path, worker="")
+    picker = Picker()
+    actions = Actions(picker, writer, "test_picker")
+    target = Target("testid", "picker")
+    paths = [] if case == "clear" else [str(tmp_path / "private-file.txt")]
+    if case in ("select", "clear"):
+        actions.upload(target, paths)
+    else:
+        with pytest.raises(UnsupportedCapability if case == "capability" else StepFailed) as exc:
+            actions.upload(target, paths)
+        assert "private-file" not in str(exc.value)
+        if case == "raised":
+            assert "FileNotFoundError" in str(exc.value)
+    assert "private-file" not in writer.path.read_text(encoding="utf-8")
+    start, end = _events(writer)
+    called = case not in ("capability", "lookup")
+    assert picker.calls == ([(target, paths)] if called else [])
+    assert start["operation"]["dispatch"] == "not_called"
+    assert end["operation"]["dispatch"] == (
+        "raised" if case == "raised" else "returned" if called else "not_called"
+    )
+    for edge in (start, end):
+        assert edge["operation"]["has_paths"] is bool(paths)
+        validate_document(edge, "evidence.schema.json")
+        edge["operation"]["method"] = "click"
+        with pytest.raises(DocumentError):
+            validate_document(edge, "evidence.schema.json")
+        edge["operation"]["method"] = "upload"
+        del edge["operation"]["has_paths"]
+        with pytest.raises(DocumentError):
+            validate_document(edge, "evidence.schema.json")

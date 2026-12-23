@@ -26,6 +26,7 @@ _RULE_FIELDS = {
     "unique",
     "together",
 }
+_ACTIONS = ("click", "fill", "upload")
 _ACTION_FIELDS = {"method", "target", "context_from"}
 
 
@@ -148,14 +149,24 @@ def ui_rules(plan: PlanSpec) -> dict[str, Any]:
                     f"{aid}.{field} must name a required UI assertion in the same scenario"
                 )
             predecessors[aid] = previous
+        pickers: set[str] = set()
         for action in actions:
             item = mapping(action, aid)
             known_fields(item, _ACTION_FIELDS, aid)
             if "context_from" in item and "context_from" not in spec:
                 raise ValueError(f"{aid}: action context_from requires result context_from")
-            if text(item, "method", aid) not in ("click", "fill"):
-                raise ValueError(f"{aid}: only click and fill can be required")
-            text(item, "target", aid)
+            method = text(item, "method", aid)
+            if method != item["method"] or method not in _ACTIONS:
+                raise ValueError(f"{aid}: only click, fill and upload can be required")
+            target = text(item, "target", aid)
+            if item["method"] == "upload":
+                if field not in spec:
+                    raise ValueError(f"{aid}: upload requires actions_after or transition_from")
+                if target in pickers:
+                    raise ValueError(f"{aid}: only one upload per picker in an action window")
+                if item.get("context_from", spec.get("context_from")) != spec.get("context_from"):
+                    raise ValueError(f"{aid}: upload must share the result browser context")
+                pickers.add(target)
     expected = {a.id: a.expected for a in plan.assertions}
     validate_groups(rules, required, expected)
     if scoped:
@@ -203,11 +214,21 @@ def _action_index(
             first, start = opened.pop(key)
             spans[id(start)] = (first, index)
             op = e.get("operation")
-            if not isinstance(op, dict) or op.get("method") not in ("fill", "click"):
+            if not isinstance(op, dict) or op.get("method") not in _ACTIONS:
                 continue
             method = op["method"]
             if (
                 start.get("operation") == {**op, "dispatch": "not_called"}
+                and (
+                    method != "upload"
+                    or (
+                        op.get("has_paths") is True
+                        and start["operation"].get("has_paths") is True
+                        and start.get("weakenings") == []
+                        and type(e.get("children")) is int
+                        and e["children"] == 0
+                    )
+                )
                 and op.get("producer") == f"testence.dsl.steps.Actions.{method}"
                 and op.get("dispatch") == "returned"
                 and isinstance(op.get("engine_type"), str)
@@ -281,7 +302,10 @@ def _action_error(
     transition = rule.get("transition_from")
     previous = transition or rule.get("actions_after")
     owner = rule.get("context_from")
-    context = step["operation"].get("browser_context") if rule.get("together") else None
+    uploads = {a["target"] for a in rule.get("actions", ()) if a["method"] == "upload"}
+    context = step["operation"].get("browser_context") if rule.get("together") or uploads else None
+    if uploads and (not isinstance(context, str) or not context.strip()):
+        return "missing browser context for upload"
     if owner:
         resolved = _resolve_contexts(rule, step, steps, seen, spans, stop[0])
         if isinstance(resolved, str):
@@ -336,15 +360,38 @@ def _action_error(
         if transition:
             required_edges.extend(entries[pos])
         cursor = entries[pos][1] + 1
-    if transition:
-        # A previous screen or an earlier click cannot supply half of a change.
-        # Match both edges of every DSL step, including untyped navigation.
-        # API reads, notes and other non-step events are not UI gestures.
+    if transition or uploads:
+        # Keep browser network traffic separate from requests by the test client.
+        # Also inspect the result check itself for a concurrent API write.
         edges = iter(required_edges)
-        for pos in range(first, stop[0]):
+        selected: set[str] = set()
+        for pos in range(first, stop[1]):
             event = events[pos]
-            if event["kind"] not in ("step.start", "step.end", "native.used"):
+            if event["kind"] == "api.request" and event.get("method") not in (
+                "GET",
+                "HEAD",
+                "OPTIONS",
+            ):
+                return f"unexpected test API request after {previous} (only GET, HEAD and OPTIONS allowed)"
+            if pos >= stop[0] or event["kind"] not in ("step.start", "step.end", "native.used"):
                 continue
+            if not transition:
+                # A clear or failed second selection invalidates the first.
+                op = event.get("operation")
+                if (
+                    event["kind"] == "step.start"
+                    and isinstance(op, dict)
+                    and op.get("method") == "upload"
+                    and op.get("browser_context") == step["operation"]["browser_context"]
+                    and isinstance(event.get("target"), str)
+                    and event["target"] in uploads
+                ):
+                    if event["target"] in selected:
+                        return f"multiple selections on the same picker after {previous}"
+                    selected.add(event["target"])
+                continue
+            # Strict transitions require both edges of every DSL step, including
+            # untyped navigation, to belong to the approved action sequence.
             if pos != next(edges, None):
                 sid = event.get("step")
                 label = (

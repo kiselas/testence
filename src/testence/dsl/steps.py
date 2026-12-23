@@ -130,6 +130,7 @@ class _EngineOperation:
     browser_context: str | None = None
     ticks: int | str | None = None
     preset: bool | None = None
+    has_paths: bool | None = None
 
     def to_json(self) -> dict[str, Any]:
         fields: dict[str, Any] = {
@@ -146,6 +147,8 @@ class _EngineOperation:
             fields["ticks"] = self.ticks
         if self.preset is not None:
             fields["preset"] = self.preset
+        if self.has_paths is not None:
+            fields["has_paths"] = self.has_paths
         return fields
 
     def invoke(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -215,7 +218,12 @@ class Actions:
         if plan is not None:
             rules = (plan.extensions or {}).get("x-testence-ui")
             if isinstance(rules, dict) and any(
-                isinstance(v, dict) and "together" in v for v in rules.values()
+                isinstance(v, dict)
+                and (
+                    "together" in v
+                    or any(action["method"] == "upload" for action in v.get("actions", ()))
+                )
+                for v in rules.values()
             ):
                 self._contexts = []
         #: Set when a step raises; the runner reads it to build a heal proposal.
@@ -293,7 +301,7 @@ class Actions:
             **_step_source(self.test_id),
             **({"operation": _operation.to_json()} if _operation else {}),
         )
-        private_field = _operation is not None and _operation.method == "expect_value"
+        private_field = _operation is not None and _operation.method in ("expect_value", "upload")
         started = time.perf_counter()
         try:
             yield
@@ -1351,9 +1359,20 @@ class Actions:
             self.engine.scroll_into_view(target)
 
     def upload(self, target: Target, paths: list[str], intent: str | None = None) -> None:
-        with self.step(intent or f"upload file through {target.describe()}", target):
+        operation = self._operation("upload")
+        # set_input_files([]) clears a picker. Never record the names or contents.
+        operation.has_paths = bool(paths) and all(paths)
+        with self.step(
+            intent or f"upload file through {target.describe()}", target, _operation=operation
+        ):
             require_capabilities(self.engine, "upload", Capability.DOM, Capability.FILES)
-            self.engine.upload(target, paths)
+            try:
+                operation.invoke(self.engine.upload, target, paths)
+            except UnsupportedCapability:
+                raise
+            except Exception as exc:
+                # A browser or filesystem error can echo an absolute path.
+                raise RuntimeError(f"file selection failed ({type(exc).__name__})") from None
 
     def download(self, target: Target, path: str, intent: str | None = None) -> str:
         with self.step(intent or f"download from {target.describe()}", target):
