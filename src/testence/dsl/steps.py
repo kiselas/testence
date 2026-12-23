@@ -128,8 +128,10 @@ class _EngineOperation:
     dispatch: str = "not_called"
     together: str | None = None
     browser_context: str | None = None
+    ticks: int | str | None = None
+    preset: bool | None = None
 
-    def to_json(self) -> dict[str, str]:
+    def to_json(self) -> dict[str, Any]:
         return {
             "producer": self.producer,
             "engine_type": self.engine_type,
@@ -137,6 +139,8 @@ class _EngineOperation:
             "dispatch": self.dispatch,
             **({"together": self.together} if self.together else {}),
             **({"browser_context": self.browser_context} if self.browser_context else {}),
+            **({"ticks": self.ticks} if self.ticks is not None else {}),
+            **({"preset": self.preset} if self.preset is not None else {}),
         }
 
     def invoke(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -236,7 +240,12 @@ class Actions:
         gate_observer = getattr(engine, "set_ws_gate_observer", None)
         if callable(gate_observer):
             gate_observer(
-                lambda **data: self.writer.emit("websocket.gated", test=self.test_id, **data)
+                lambda **data: self.writer.emit(
+                    "websocket.gated",
+                    test=self.test_id,
+                    browser_context=self._context_id(engine),
+                    **data,
+                )
             )
 
     # -- core wrapper ------------------------------------------------------
@@ -433,19 +442,24 @@ class Actions:
 
     # -- primitives ------------------------------------------------------------
 
+    def _context_id(self, engine: Engine) -> str:
+        """One opaque identity per engine in this test, even when switching back."""
+        if self._contexts is None:
+            self._contexts = []
+        for known, name in self._contexts:
+            if known is engine:
+                return name
+        name = uuid4().hex
+        self._contexts.append((engine, name))
+        return name
+
     def _operation(self, method: str) -> _EngineOperation:
         engine_type = type(self.engine)
-        context = None
-        if self._contexts is not None:
-            context = next((name for engine, name in self._contexts if engine is self.engine), None)
-            if context is None:
-                context = uuid4().hex
-                self._contexts.append((self.engine, context))
         return _EngineOperation(
             producer=f"testence.dsl.steps.Actions.{method}",
             engine_type=f"{engine_type.__module__}.{engine_type.__qualname__}",
             method=method,
-            browser_context=context,
+            browser_context=self._context_id(self.engine) if self._contexts is not None else None,
         )
 
     def goto(self, url: str, intent: str | None = None) -> None:
@@ -1784,16 +1798,17 @@ class Actions:
         with self.step(intent or f"gate the WebSockets at {label} ({protocol}, {state})"):
             require_capabilities(self.engine, "ws_gate", Capability.WEBSOCKET_MOCK)
             engine_gate = gate_factory(pattern, protocol=protocol, drop=drop, offline=offline)
+            gate = WebSocketGate(self, engine_gate)
             self.writer.emit(
                 "websocket.gated",
                 test=self.test_id,
                 action="installed",
+                browser_context=gate.browser_context,
                 pattern=engine_gate.label,
                 protocol=protocol,
                 custom_drop=drop is not None,
                 offline=offline,
             )
-        gate = WebSocketGate(self, engine_gate)
         self._ws_gates.append(gate)
         return gate
 
@@ -1805,6 +1820,7 @@ class Actions:
                 "websocket.gated",
                 test=self.test_id,
                 action="summary",
+                browser_context=gate.browser_context,
                 **gate.engine_gate.summary(),
             )
 
@@ -1826,6 +1842,8 @@ class WebSocketGate:
     def __init__(self, actions: Actions, engine_gate: Any) -> None:
         self._actions = actions
         self.engine_gate = engine_gate
+        # A caller can switch back to another engine before toggling or finishing.
+        self.browser_context = actions._context_id(actions.engine)
 
     @property
     def pattern(self) -> str:
@@ -1859,6 +1877,7 @@ class WebSocketGate:
                 "websocket.gated",
                 test=actions.test_id,
                 action="offline",
+                browser_context=self.browser_context,
                 pattern=self.pattern,
                 drain_ms=drain_ms,
             )
@@ -1876,6 +1895,7 @@ class WebSocketGate:
                 "websocket.gated",
                 test=actions.test_id,
                 action="online",
+                browser_context=self.browser_context,
                 pattern=self.pattern,
                 dropped=held,
                 drain_ms=drain_ms,
@@ -1901,9 +1921,25 @@ class Clock:
 
     def _run(self, intent: str, operation: str, *args: Any) -> None:
         actions = self._actions
-        with actions.step(intent):
+        engine_type = type(actions.engine)
+        op = _EngineOperation(
+            producer=f"testence.dsl.steps.Clock.{operation.removeprefix('clock_')}",
+            engine_type=f"{engine_type.__module__}.{engine_type.__qualname__}",
+            method=operation,
+            browser_context=actions._context_id(actions.engine),
+        )
+        if operation in {"clock_fast_forward", "clock_run_for"}:
+            ticks = args[0]
+            # Keep the original duration form. Never copy arbitrary arguments or dates.
+            if (isinstance(ticks, int) and not isinstance(ticks, bool)) or (
+                isinstance(ticks, str) and re.fullmatch(r"[0-9]{1,2}(?::[0-9]{2}){0,2}", ticks)
+            ):
+                op.ticks = ticks
+        elif operation == "clock_install":
+            op.preset = args[0] is not None
+        with actions.step(intent, _operation=op):
             require_capabilities(actions.engine, operation, Capability.CLOCK)
-            actions._engine_method(operation)(*args)
+            op.invoke(actions._engine_method(operation), *args)
 
     def install(self, time: Any = None, intent: str | None = None) -> None:
         shown = f" at {time!r}" if time is not None else ""

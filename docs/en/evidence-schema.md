@@ -139,7 +139,24 @@ is `not_called`, `raised` or `returned`. The start records a request with
 or method-lookup failure stays `not_called`; an invoked method that throws is `raised`.
 Fast operations keep their existing `weakenings`. Fill values/arguments are not copied.
 
-Generic/composite wrappers and other primitives have no operation annotation; native
+Clock calls use the same dispatch states. Their producer is
+`testence.dsl.steps.Clock.<name>`. Methods are `clock_install` (with the
+boolean `preset`), `clock_run_for` and `clock_fast_forward` (with `ticks`
+in milliseconds or a short duration string), `clock_resume`,
+`clock_pause_at` and `clock_set_fixed_time`. Absolute dates are omitted from
+the operation object. Use a custom intent to keep dates out of step titles.
+`testence.assurance.clock_steps(events)` checks both ends of each call in
+one attempt and returns its starts in order. A failed or partial call raises
+`ValueError`. An empty result cannot establish that the app used real time.
+
+The opaque `browser_context` identifies an engine instance within one
+`Actions` object. It is recorded for clock calls, WebSocket gate events and
+subsequent annotated operations. Plans with grouped row checks enable it
+from the beginning. A gate retains the installing context across switches,
+including the final summary. Separate tabs in one context share its clock.
+Compare roles within an attempt and check visible outcomes independently.
+
+Generic/composite wrappers have no operation annotation. Native
 escape hatches keep `native.used`. Missing annotations or missing ends cannot prove an
 interaction never ran. Producer/class names are metadata under a trusted source/version
 contract, not implementation attestation: custom or monkeypatched engines need their

@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from testence.assurance import clock_steps
 from testence.contracts import DocumentError, validate_document
 from testence.dsl import Actions
 from testence.dsl.steps import StepFailed
@@ -183,3 +184,113 @@ def test_interrupted_call_has_no_completion_claim(tmp_path):
     assert [event["kind"] for event in events] == ["step.start"]
     assert events[0]["operation"]["dispatch"] == "not_called"
     assert engine.calls == ["invoked"]  # start alone cannot describe subsequent dispatch
+
+
+class ClockEngine(RecordingEngine):
+    def capabilities(self):
+        return {Capability.DOM, Capability.CLOCK}
+
+    def clock_install(self, value):
+        self.calls.append(value)
+
+    def clock_run_for(self, ticks):
+        if ticks == "bad":
+            raise RuntimeError("invalid duration")
+        self.calls.append(ticks)
+
+    clock_pause_at = clock_set_fixed_time = clock_install
+
+    def clock_resume(self):
+        self.calls.append(None)
+
+
+def test_clock_context_is_per_engine_and_never_records_arbitrary_moments(tmp_path):
+    writer = EvidenceWriter(tmp_path, worker="")
+    primary = ClockEngine()
+    ex = Actions(primary, writer, "clock")
+    ex.clock.install("private date", intent="set up")
+    ex.engine = ClockEngine()
+    ex.clock.set_fixed_time("another date", intent="freeze")
+    ex.clock.pause_at("pause date", intent="pause")
+    ex.clock.resume()
+    ex.engine = primary
+    ex.clock.run_for(0)
+    events = _events(writer)
+    for event in events:
+        validate_document(event, "evidence.schema.json")
+    assert "date" not in json.dumps([e["operation"] for e in events])
+    assert primary.calls == ["private date", 0]
+    calls = [e["operation"] for e in clock_steps(events)]
+    assert calls[0]["preset"] is True
+    assert calls[-1]["ticks"] == 0
+    first, second, pause, resume, back = [c["browser_context"] for c in calls]
+    assert first == back != second == pause == resume
+    events[-1]["operation"]["ticks"] = True
+    with pytest.raises(DocumentError):
+        validate_document(events[-1], "evidence.schema.json")
+
+
+def test_clock_dispatch_failure_has_no_success_record(tmp_path):
+    writer = EvidenceWriter(tmp_path, worker="")
+    ex = Actions(ClockEngine(), writer, "clock")
+    with pytest.raises(StepFailed):
+        ex.clock.run_for("bad", intent="advance")
+    events = _events(writer)
+    assert events[-1]["operation"]["dispatch"] == "raised"
+    assert "ticks" not in events[-1]["operation"]
+    with pytest.raises(ValueError, match="did not complete"):
+        clock_steps(events)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "start",
+        "end",
+        "duplicate",
+        "interrupted",
+        "mixed",
+        "attempt",
+        "dispatch",
+        "ticks",
+        "method",
+        "engine",
+        "extra",
+        "context",
+    ],
+)
+def test_clock_review_rejects_damaged_steps(tmp_path, damage):
+    writer = EvidenceWriter(tmp_path, worker="")
+    ex = Actions(ClockEngine(), writer, "clock")
+    with ex.step("advance"):
+        pass
+    assert not clock_steps(_events(writer))
+    ex.clock.run_for(60000, intent="advance")
+    events = _events(writer)[-2:]
+    assert len(clock_steps(events)) == 1
+    if damage == "start":
+        events.pop(0)
+    elif damage == "end":
+        events.pop()
+    elif damage == "duplicate":
+        events.extend(events[:])
+    elif damage == "interrupted":
+        events.insert(1, {"kind": "test.end"})
+    elif damage == "mixed":
+        events.extend({**e, "step": "s7", "test": "other"} for e in events[:])
+    elif damage == "attempt":
+        events[-1]["attempt_id"] = "other"
+    elif damage == "dispatch":
+        events[-1]["operation"]["dispatch"] = "raised"
+    else:
+        patch = {
+            "ticks": {"ticks": True},
+            "method": {"method": "clock_fast_forward"},
+            "engine": {"engine_type": ""},
+            "extra": {"preset": False},
+            "context": {"browser_context": ""},
+        }[damage]
+        for event in events:
+            event["operation"].update(patch)
+    with pytest.raises(ValueError):
+        clock_steps(events)

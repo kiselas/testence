@@ -65,6 +65,7 @@ _FIELDS = {
     "diff",
     "observation",
     "operation",
+    "browser_context",
     "pattern",
     "content_type",
     "size",

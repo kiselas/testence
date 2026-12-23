@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
 ASSURANCE_STATUSES = frozenset({"verified", "violated", "inconclusive", "unverified"})
@@ -56,6 +57,92 @@ _UI_IDENTITY = (
     "test_digest",
     "policy_digest",
 )
+
+
+def clock_steps(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return matched clock starts for one attempt, or reject incomplete dispatch.
+
+    An empty result only means no recorded DSL clock calls. Native time changes,
+    old writers and the expected context/order are outside this check.
+    """
+    completed: list[dict[str, Any]] = []
+    pending = None
+    seen: set[str] = set()
+    for event in events:
+        op = event.get("operation")
+        kind = event.get("kind")
+        if pending is not None and kind in {"step.start", "test.start", "test.end", "assertion"}:
+            raise ValueError("Interrupted clock step")
+        if kind not in {"step.start", "step.end"}:
+            continue
+        if pending is not None and not isinstance(op, dict):
+            raise ValueError("Missing clock completion")
+        if not isinstance(op, dict):
+            continue
+        method = op.get("method")
+        if (
+            pending is None
+            and not str(method).startswith("clock_")
+            and not str(op.get("producer")).startswith("testence.dsl.steps.Clock.")
+        ):
+            continue
+        step = event.get("step")
+        if not isinstance(step, str) or not step:
+            raise ValueError("Missing clock step id")
+        if kind == "step.start":
+            if step in seen:
+                raise ValueError("Duplicate clock step")
+            if completed and any(
+                completed[0].get(k) != event.get(k) for k in _UI_IDENTITY if k != "step"
+            ):
+                raise ValueError("Mixed clock attempts")
+            pending = event
+            seen.add(step)
+            continue
+        if (
+            pending is None
+            or any(pending.get(k) != event.get(k) for k in _UI_IDENTITY)
+            or pending.get("operation") != {**op, "dispatch": "not_called"}
+            or op.get("dispatch") != "returned"
+            or event.get("status") != "ok"
+        ):
+            raise ValueError("Clock step did not complete with matching identity")
+        _check_clock_operation(pending["operation"])
+        _check_clock_operation(op)
+        completed.append(pending)
+        pending = None
+    if pending is not None:
+        raise ValueError("Unfinished clock step")
+    return completed
+
+
+def _check_clock_operation(op: dict[str, Any]) -> None:
+    method = op.get("method")
+    if (
+        not isinstance(method, str)
+        or op.get("producer") != f"testence.dsl.steps.Clock.{method.removeprefix('clock_')}"
+        or any(
+            not isinstance(op.get(k), str) or not op[k] for k in ("engine_type", "browser_context")
+        )
+    ):
+        raise ValueError("Invalid clock operation")
+    fields = {"producer", "method", "engine_type", "browser_context", "dispatch"}
+    if method in {"clock_fast_forward", "clock_run_for"}:
+        ticks = op.get("ticks")
+        if not (
+            (isinstance(ticks, int) and not isinstance(ticks, bool) and ticks >= 0)
+            or (isinstance(ticks, str) and re.fullmatch(r"[0-9]{1,2}(?::[0-9]{2}){0,2}", ticks))
+        ):
+            raise ValueError("Invalid clock ticks")
+        fields.add("ticks")
+    elif method == "clock_install":
+        if not isinstance(op.get("preset"), bool):
+            raise ValueError("Missing clock preset flag")
+        fields.add("preset")
+    elif method not in {"clock_pause_at", "clock_resume", "clock_set_fixed_time"}:
+        raise ValueError("Unknown clock method")
+    if set(op) != fields:
+        raise ValueError("Unexpected clock metadata")
 
 
 def _row_proof(

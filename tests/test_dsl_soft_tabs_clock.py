@@ -7,6 +7,7 @@ import urllib.parse
 
 import pytest
 
+from testence.assurance import clock_steps
 from testence.dsl import Actions
 from testence.dsl.steps import SoftAssertionsFailed, StepFailed
 from testence.engine import Target, UnsupportedCapability
@@ -178,8 +179,15 @@ def test_fast_forward_runs_a_timer_without_waiting_for_it(ex):
     ex.expect_text(STAMP, "pending")
     ex.clock.fast_forward("01:01", intent="a minute passes")
     ex.expect_text(STAMP, "expired")
-    starts = [event for event in _events(ex) if event["kind"] == "step.start"]
+    events = _events(ex)
+    starts = [event for event in events if event["kind"] == "step.start"]
     assert "a minute passes" in [event["intent"] for event in starts]
+    install, jump = clock_steps(events)
+    assert install["operation"]["preset"] is False
+    assert jump["operation"]["method"] == "clock_fast_forward"
+    assert jump["operation"]["ticks"] == "01:01"
+    context = install["operation"]["browser_context"]
+    assert {e["operation"]["browser_context"] for e in starts if "operation" in e} == {context}
 
 
 def test_run_for_finishes_a_countdown_that_schedules_its_own_next_tick(ex):
@@ -199,6 +207,9 @@ def test_run_for_finishes_a_countdown_that_schedules_its_own_next_tick(ex):
     )
     ex.clock.run_for(5_000, intent="five seconds pass")
     ex.expect_text(STAMP, "Done")
+    _, advance = clock_steps(_events(ex))
+    assert advance["operation"]["method"] == "clock_run_for"
+    assert advance["operation"]["ticks"] == 5000
 
 
 class _EngineWithoutClock:
@@ -216,3 +227,7 @@ def test_an_engine_without_the_clock_capability_refuses(ex):
     old = Actions(_EngineWithoutClock(ex.engine), ex.writer, ex.test_id)  # type: ignore[arg-type]
     with pytest.raises(UnsupportedCapability, match="browser.clock"):
         old.clock.install()
+    events = _events(ex)
+    assert events[-1]["operation"]["dispatch"] == "not_called"
+    with pytest.raises(ValueError, match="did not complete"):
+        clock_steps(events)
