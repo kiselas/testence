@@ -242,3 +242,50 @@ def test_selection_step_and_timings_omit_option_content():
         ]
     finally:
         engine.stop()
+
+
+@pytest.mark.parametrize("returned", [[], ["other"], ["wanted", "extra"]])
+def test_unexpected_select_reply_is_not_success(monkeypatch, returned):
+    engine = PlaywrightCdpEngine(headed=False, debug_port=0)
+    calls = []
+
+    def choose(value):
+        calls.append(value)
+        return returned
+
+    monkeypatch.setattr(engine, "_locate", lambda _: SimpleNamespace(select_option=choose))
+    with pytest.raises(AssertionError, match="different option"):
+        engine.select(SLOT, "wanted")
+    assert calls == ["wanted"]
+
+
+def test_value_shadowed_by_an_earlier_label_is_never_silent():
+    engine = PlaywrightCdpEngine(headed=False, debug_port=0)
+    events = []
+    writer = SimpleNamespace(emit=lambda kind, **data: events.append({"kind": kind, **data}))
+    try:
+        engine.start()
+        page = engine.native_page()
+        page.set_content(
+            """<select class="slot" onchange="window.changes++">
+            <option value="initial">Pick one</option><option value="other">wanted</option>
+            <option value="wanted">Correct</option></select><script>window.changes=0</script>"""
+        )
+        ex = Actions(engine, writer, "case")
+        with ex.soft("actions must still stop"):
+            try:
+                ex.select(SLOT, "wanted")
+            except StepFailed as exc:
+                assert isinstance(exc.__cause__, AssertionError)
+                assert "different option" in str(exc.__cause__)
+                assert page.locator(".slot").input_value() == "other"
+                assert events[-1]["status"] == "fail"
+                assert events[-1]["operation"]["dispatch"] == "raised"
+            else:
+                # A driver with exact value matching can make the correct selection.
+                assert page.locator(".slot").input_value() == "wanted"
+                assert events[-1]["operation"]["dispatch"] == "returned"
+            assert page.evaluate("window.changes") == 1
+            assert "wanted" not in json.dumps([events, engine.wait_ledger()])
+    finally:
+        engine.stop()

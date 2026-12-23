@@ -1354,7 +1354,11 @@ class PlaywrightCdpEngine(Engine):
             self._locate(target).fill(value, force=fast)
 
     def select(self, target: Target, value: str) -> None:
-        self._locate(target).select_option(value)
+        # Playwright Python can match an earlier label instead of the value.
+        # The selection may already have fired input/change. Never retry it.
+        selected = self._locate(target).select_option(value)
+        if selected != [value]:
+            raise AssertionError("select by value returned a different option")
 
     def select_label(self, target: Target, label: str) -> None:
         """Choose the option a person reads, not its ``value`` attribute."""

@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-259](../audits/2026-12-23/select/collision.md) · Rejected a wrong
+value returned by Playwright when an earlier option had the same label.
+One change event had already fired. There is no retry or extra read.
+In run 476 only one pair of adjacent slow failed UI checks qualified for
+review. Measure the direct menu link with both headings present together.
+
 [S8-258](../audits/2026-12-23/select/README.md) · Require the native
 selection mode and both action events within the reviewed attempt. Nine
 missing choices and 243 substitutions were detected across three runs
