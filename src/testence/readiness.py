@@ -7,20 +7,24 @@ and oracle adapters needed to author the requested scenarios honestly?
 
 from __future__ import annotations
 
+import http.client
+import ipaddress
 import json
 import os
+import re
+import socket
 import ssl
 import subprocess
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
 
 from .config import Settings
-from .contracts import READINESS_REPORT_SCHEMA, PlanSpec, load_plan
+from .contracts import READINESS_REPORT_SCHEMA, DocumentError, PlanSpec, load_plan, loads_document
 from .engine import create_engine, engine_capabilities
 
 _BUILTIN_ORACLES = {
@@ -28,6 +32,7 @@ _BUILTIN_ORACLES = {
     "network": "browser.network",
 }
 _CHECK_TYPES = frozenset({"env", "file", "http"})
+_HttpParameters = tuple[str, set[int], int]
 
 
 class ReadinessError(ValueError):
@@ -40,6 +45,8 @@ class ReadinessConfig:
     scenarios: dict[str, tuple[str, ...]]
     oracle_adapters: frozenset[str]
     require_scenario_checks: bool
+    # Only request configuration, scoped to this load. Never reuse responses.
+    http: dict[str, _HttpParameters] = field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -76,10 +83,8 @@ class ReadinessScope:
             if "fix" in check:
                 raise ReadinessError("scoped preparation does not permit fix recipes")
             if check["type"] == "http":
-                _http_parameters(check, settings)
-                pointer = check.get("json_pointer")
-                if pointer and not pointer.startswith("/"):
-                    raise ReadinessError("http check json_pointer must be empty or start with '/'")
+                if check["id"] not in config.http:
+                    _http_parameters(check, settings)
             elif check["id"] in local:
                 raise ReadinessError("file and environment checks must be common")
 
@@ -92,7 +97,7 @@ class ReadinessScope:
             scenarios[scenario.id] = tuple(dict.fromkeys(references + self.common))
             selected.update(references)
         checks = tuple(check for check in config.checks if check["id"] in selected)
-        return ReadinessConfig(checks, scenarios, config.oracle_adapters, True)
+        return ReadinessConfig(checks, scenarios, config.oracle_adapters, True, config.http)
 
 
 def _strings(value: Any, label: str) -> tuple[str, ...]:
@@ -130,6 +135,7 @@ def _load_config(settings: Settings, plan: PlanSpec) -> ReadinessConfig:
     if not isinstance(raw_checks, list):
         raise ReadinessError("readiness.checks must be an array")
     checks: list[dict[str, Any]] = []
+    http: dict[str, _HttpParameters] = {}
     ids: set[str] = set()
     for index, item in enumerate(raw_checks):
         label = f"readiness.checks[{index}]"
@@ -141,7 +147,7 @@ def _load_config(settings: Settings, plan: PlanSpec) -> ReadinessConfig:
             raise ReadinessError(f"{label}.id must be a non-empty string")
         if check_id in ids:
             raise ReadinessError(f"readiness check ID {check_id!r} is duplicated")
-        if kind not in _CHECK_TYPES:
+        if not isinstance(kind, str) or kind not in _CHECK_TYPES:
             raise ReadinessError(f"{label}.type must be one of: {', '.join(sorted(_CHECK_TYPES))}")
         allowed = {
             "env": {"id", "type", "variables", "fix"},
@@ -153,6 +159,7 @@ def _load_config(settings: Settings, plan: PlanSpec) -> ReadinessConfig:
                 "path",
                 "status",
                 "timeout_ms",
+                "connect_timeout_ms",
                 "json_pointer",
                 "equals",
                 "fix",
@@ -163,6 +170,14 @@ def _load_config(settings: Settings, plan: PlanSpec) -> ReadinessConfig:
             raise ReadinessError(f"{label} has unknown field(s): {', '.join(extra)}")
         if "fix" in item:
             _validate_fix(item["fix"], f"{label}.fix")
+        # A bad final check must not let earlier probes or repairs start.
+        if kind == "http":
+            http[check_id] = _http_parameters(item, settings)
+        elif kind == "env":
+            if not _strings(item.get("variables"), f"readiness check {check_id}.variables"):
+                raise ReadinessError(f"readiness check {check_id}.variables must not be empty")
+        elif not isinstance(item.get("path"), str) or not item["path"]:
+            raise ReadinessError(f"readiness check {check_id}.path must be a non-empty string")
         ids.add(check_id)
         checks.append(dict(item))
 
@@ -195,7 +210,7 @@ def _load_config(settings: Settings, plan: PlanSpec) -> ReadinessConfig:
     strict = raw.get("require_scenario_checks", True)
     if not isinstance(strict, bool):
         raise ReadinessError("readiness.require_scenario_checks must be a boolean")
-    return ReadinessConfig(tuple(checks), scenarios, adapters, strict)
+    return ReadinessConfig(tuple(checks), scenarios, adapters, strict, http)
 
 
 def check_plan_bindings(plan: PlanSpec, project: str | Path, *, profile: str | None = None) -> None:
@@ -227,16 +242,41 @@ def _validate_fix(value: Any, label: str) -> None:
 def _json_pointer(document: Any, pointer: str) -> tuple[bool, Any]:
     if pointer == "":
         return True, document
-    if not pointer.startswith("/"):
-        raise ReadinessError("http check json_pointer must be empty or start with '/'")
     current = document
     for raw_part in pointer[1:].split("/"):
         part = raw_part.replace("~1", "/").replace("~0", "~")
-        try:
-            current = current[int(part)] if isinstance(current, list) else current[part]
-        except (IndexError, KeyError, TypeError, ValueError):
+        if isinstance(current, list):
+            if len(part) > len(str(len(current))) or not re.fullmatch(r"0|[1-9][0-9]*", part):
+                return False, None
+            index = int(part)
+            if index >= len(current):
+                return False, None
+            current = current[index]
+        elif isinstance(current, dict) and part in current:
+            current = current[part]
+        else:
             return False, None
     return True, current
+
+
+def _json_equal(actual: Any, expected: Any) -> bool:
+    # Preserve JSON number equality, but Python also equates true with 1 and
+    # false with 0, including inside lists and dictionaries.
+    if isinstance(expected, bool) or isinstance(actual, bool):
+        return actual is expected
+    if isinstance(expected, dict):
+        return (
+            isinstance(actual, dict)
+            and actual.keys() == expected.keys()
+            and all(_json_equal(actual[k], v) for k, v in expected.items())
+        )
+    if isinstance(expected, list):
+        return (
+            isinstance(actual, list)
+            and len(actual) == len(expected)
+            and all(_json_equal(a, b) for a, b in zip(actual, expected, strict=True))
+        )
+    return bool(actual == expected)
 
 
 def _origin(url: str) -> tuple[str, str, int]:
@@ -257,12 +297,16 @@ def _safe_url(url: str) -> str:
 
     parsed = urlsplit(url)
     host = parsed.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
     if parsed.port is not None:
         host += f":{parsed.port}"
     return urlunsplit((parsed.scheme, host, parsed.path, "", ""))
 
 
-def _run_check(check: dict[str, Any], *, project: Path, settings: Settings) -> tuple[bool, str]:
+def _run_check(
+    check: dict[str, Any], *, project: Path, settings: Settings, http: _HttpParameters | None = None
+) -> tuple[bool, str]:
     kind = check["type"]
     if kind == "env":
         variables = _strings(check.get("variables"), f"readiness check {check['id']}.variables")
@@ -286,11 +330,13 @@ def _run_check(check: dict[str, Any], *, project: Path, settings: Settings) -> t
             raise ReadinessError(f"readiness check {check['id']}.path leaves the project root")
         return path.is_file(), f"file {'exists' if path.is_file() else 'is missing'}: {raw_path}"
 
-    url, statuses, timeout_ms = _http_parameters(check, settings)
+    url, statuses, timeout_ms = http or _http_parameters(check, settings)
     return _http_get(check, settings, url, statuses, timeout_ms)
 
 
-def _http_parameters(check: dict[str, Any], settings: Settings) -> tuple[str, set[int], int]:
+def _http_parameters(check: dict[str, Any], settings: Settings) -> _HttpParameters:
+    if "url" in check and "path" in check:
+        raise ReadinessError(f"readiness check {check['id']} needs exactly one of url or path")
     path_or_url = check.get("url", check.get("path"))
     if not isinstance(path_or_url, str) or not path_or_url:
         raise ReadinessError(f"readiness check {check['id']} needs url or path")
@@ -316,9 +362,84 @@ def _http_parameters(check: dict[str, Any], settings: Settings) -> tuple[str, se
     timeout_ms = check.get("timeout_ms", min(settings.timeout_ms, 5_000))
     if not isinstance(timeout_ms, int) or not 100 <= timeout_ms <= 30_000:
         raise ReadinessError(f"readiness check {check['id']}.timeout_ms must be 100..30000")
-    if check.get("json_pointer") is not None and not isinstance(check["json_pointer"], str):
-        raise ReadinessError(f"readiness check {check['id']}.json_pointer must be a string")
+    if "connect_timeout_ms" in check:
+        limit = check["connect_timeout_ms"]
+        if type(limit) is not int or not 100 <= limit <= timeout_ms:
+            raise ReadinessError(
+                f"readiness check {check['id']}.connect_timeout_ms must be 100..{timeout_ms}"
+            )
+        try:
+            local = ipaddress.ip_address(parsed.hostname).is_loopback
+        except ValueError:
+            local = False
+        if not local or parsed.username is not None or "%" in parsed.hostname:
+            raise ReadinessError(
+                f"readiness check {check['id']}.connect_timeout_ms requires a loopback IP"
+            )
+    pointer = check.get("json_pointer")
+    if "json_pointer" in check or "equals" in check:
+        if (
+            not isinstance(pointer, str)
+            or (pointer and not pointer.startswith("/"))
+            or re.search(r"~(?![01])", pointer)
+        ):
+            raise ReadinessError(
+                f"readiness check {check['id']}.json_pointer must be a valid JSON pointer "
+                "(use an empty string for the whole response)"
+            )
+    if "equals" in check:
+        try:
+            json.dumps(check["equals"], allow_nan=False)
+        except (ValueError, TypeError, RecursionError):
+            raise ReadinessError(f"readiness check {check['id']}.equals must be JSON") from None
     return url, set(values), timeout_ms
+
+
+class _LoopbackHandler(urllib.request.HTTPSHandler, urllib.request.HTTPHandler):
+    """Limit TCP setup on the original direct request only, before TLS or HTTP."""
+
+    def __init__(
+        self, request: urllib.request.Request, limit: float, context: ssl.SSLContext | None
+    ):
+        # Let HTTPSConnection create its default context on demand. Building a
+        # certificate store for every plain HTTP probe would dominate local GETs.
+        urllib.request.AbstractHTTPHandler.__init__(self)
+        self.context = context
+        self.request = request
+        self.host = request.host
+        self.limit = limit
+
+    def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(http.client.HTTPSConnection, req, context=self.context)
+
+    def do_open(self, http_class: Any, req: urllib.request.Request, **kwargs: Any) -> Any:
+        if (
+            req is not self.request
+            or req.host != self.host
+            or req.has_proxy()
+            or getattr(req, "_tunnel_host", None)
+        ):
+            return super().do_open(http_class, req, **kwargs)
+
+        def connection(host: str, **options: Any) -> Any:
+            client = http_class(host, **options)
+            # http.client uses this per-instance factory before proxy/TLS negotiation.
+            # Never change socket defaults or the opener used by other workers.
+            create = client._create_connection
+
+            def connect(address: tuple[str, int], timeout: float, source: Any) -> socket.socket:
+                sock = create(address, self.limit, source)
+                try:
+                    sock.settimeout(timeout)
+                except BaseException:
+                    sock.close()
+                    raise
+                return sock
+
+            client._create_connection = connect
+            return client
+
+        return super().do_open(connection, req, **kwargs)
 
 
 def _http_get(
@@ -332,7 +453,11 @@ def _http_get(
         context = ssl.create_default_context(cafile=settings.ca_bundle)
     request = urllib.request.Request(url, method="GET")
     try:
-        response = urllib.request.urlopen(request, timeout=timeout_ms / 1000, context=context)
+        if "connect_timeout_ms" in check:
+            handler = _LoopbackHandler(request, check["connect_timeout_ms"] / 1000, context)
+            response = urllib.request.build_opener(handler).open(request, timeout=timeout_ms / 1000)
+        else:
+            response = urllib.request.urlopen(request, timeout=timeout_ms / 1000, context=context)
     except urllib.error.HTTPError as exc:
         response = exc
     except (OSError, TimeoutError) as exc:
@@ -354,13 +479,13 @@ def _http_get(
         if len(body) > 1_048_576:
             return False, f"GET {report_url} response exceeds 1 MiB"
         try:
-            document = json.loads(body)
-        except (UnicodeDecodeError, json.JSONDecodeError):
+            document = loads_document(body)
+        except DocumentError:
             return False, f"GET {report_url} did not return JSON"
         found, value = _json_pointer(document, pointer)
         if not found:
             return False, f"GET {report_url} has no JSON pointer {pointer}"
-        if "equals" in check and value != check["equals"]:
+        if "equals" in check and not _json_equal(value, check["equals"]):
             return False, f"GET {report_url} JSON pointer {pointer} has an unexpected value"
     return True, f"GET {report_url} returned {status}"
 
@@ -402,7 +527,9 @@ def _initial_checks(
     def observe(check: dict[str, Any]) -> dict[str, Any]:
         started = time.perf_counter()
         try:
-            ok, detail = _run_check(check, project=root, settings=settings)
+            ok, detail = _run_check(
+                check, project=root, settings=settings, http=config.http.get(check["id"])
+            )
         except ReadinessError:
             raise
         except Exception as exc:
@@ -429,12 +556,8 @@ def _initial_checks(
                 for check in group:
                     results[check["id"]] = observe(check)
                 continue
-            # Validate the whole group before starting any request in it.
-            batch = list(group)
-            for check in batch:
-                _http_parameters(check, settings)
             # map returns in declaration order. Drain before any file/env check.
-            for row in pool.map(observe, batch):
+            for row in pool.map(observe, group):
                 results[row["id"]] = row
     return results
 
@@ -492,7 +615,9 @@ def prepare_plan(
                 continue
             fixes.append(_apply_fix(check, project=root))
             check_started = time.perf_counter()
-            ok, detail = _run_check(check, project=root, settings=settings)
+            ok, detail = _run_check(
+                check, project=root, settings=settings, http=config.http.get(check["id"])
+            )
             fixes[-1]["check_ok_after"] = ok
             results[check["id"]] = {
                 "id": check["id"],
