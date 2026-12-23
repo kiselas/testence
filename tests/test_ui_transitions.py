@@ -238,6 +238,29 @@ def test_lock(ex):
     plan = load_plan(tmp_path / "plan.json")
     run = LoadedRun.from_events(load_run(Path(result["run_dir"])))
     assert not ui_plan_errors(run, plan)
+    # No approved actions precede the first state. A write inside that
+    # observation must still leave exactly the second state supported.
+    pos = next(i for i, e in enumerate(run.events) if e.get("assertion_id") == "a.before")
+    end = next(e for e in run.events if e["kind"] == "test.end")
+    for offset in (0, 1):
+        for method in ("POST", "GET", None):
+            event = {
+                **run.events[pos],
+                "kind": "api.request",
+                "method": method,
+                "event_id": "gw0:9999",
+            }
+            run.events.insert(pos + offset, event)
+            state = evaluate_attempt(run.events, end)
+            errors = ui_plan_errors(run, plan)
+            run.events.pop(pos + offset)
+            if method == "GET":
+                assert state["assurance"] == "verified" and not errors
+            else:
+                assert state["assurance"] == "unverified"
+                assert state["observed_required_assertions"] == 1
+                assert len(errors) == 1 and "a.before: unexpected test API request" in errors[0]
+                assert "a.before" in state["assurance_reasons"][0]
     for aid, flag in (("a.before", True), ("a.after", False)):
         observation = next(e for e in run.events if e.get("assertion_id") == aid)
         original = deepcopy(observation)

@@ -7,7 +7,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .assurance import UI_CHECKS, attempt_evidence_error, ui_steps
+from .assurance import READ_ONLY_API_METHODS, UI_CHECKS, attempt_evidence_error, ui_steps
 from .contracts._validation import known_fields, mapping, text
 from .contracts.plan import PlanSpec
 from .engine import BUILTIN_ENGINE_TYPES
@@ -291,7 +291,7 @@ def _client_writes(events: list[dict[str, Any]]) -> list[int]:
     return [
         i
         for i, event in enumerate(events)
-        if event["kind"] == "api.request" and event.get("method") not in ("GET", "HEAD", "OPTIONS")
+        if event["kind"] == "api.request" and event.get("method") not in READ_ONLY_API_METHODS
     ]
 
 
@@ -484,7 +484,11 @@ def _review_plan(
                 for e in events
                 if e["kind"] == "assertion" and isinstance(e.get("assertion_id"), str)
             }
-            steps = ui_steps(events)
+            terminal = next((e for e in reversed(events) if e["kind"] == "test.end"), {})
+            if terminal.get("status") in ("skipped", "aborted", "not_run"):
+                errors.append(f"{test.nodeid}: approved UI scenario ended as {terminal['status']}")
+            interrupted: dict[str, dict[str, Any]] = {}
+            steps = ui_steps(events, interrupted=interrupted)
             declared = {
                 item["id"]: item
                 for item in starts[0].get("assertions") or ()
@@ -502,6 +506,9 @@ def _review_plan(
                             )
                     for aid, reason in persistence_errors(events, complete, steps).items():
                         errors.append(f"{test.nodeid} / {aid}: unverified persistence: {reason}")
+            # Keep chronology for later windows without accepting an interrupted
+            # check as evidence or losing the specific API diagnostic below.
+            boundaries = steps | interrupted if interrupted else steps
             index = _action_index(events) if needs_actions else None
             writes = _client_writes(events) if needs_actions else ()
             for spec in specs:
@@ -514,6 +521,8 @@ def _review_plan(
                     or item.get("oracle") != spec.oracle
                 ):
                     errors.append(f"{label}: missing or changed required assertion declaration")
+                if spec.id in interrupted:
+                    errors.append(f"{label}: unexpected test API request during UI check")
                 if (
                     observation.get("outcome") != "passed"
                     or observation.get("claim_id") != spec.claim_id
@@ -521,7 +530,7 @@ def _review_plan(
                 ):
                     errors.append(f"{label}: missing approved {spec.oracle} proof")
                     continue
-                if spec.oracle != "ui":
+                if spec.oracle != "ui" or spec.id in interrupted:
                     continue
                 step = steps.get(spec.id)
                 rule = rules.get(spec.id)
@@ -568,7 +577,7 @@ def _review_plan(
                     ):
                         errors.append(f"{label}: expected exact plan value")
                 if index and (rule.get("actions") or "context_from" in rule):
-                    error = _action_error(rule, step, steps, seen, *index, events, writes)
+                    error = _action_error(rule, step, boundaries, seen, *index, events, writes)
                     if error:
                         errors.append(f"{label}: {error}")
     return errors

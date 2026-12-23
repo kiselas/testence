@@ -485,3 +485,41 @@ def test_integer_is_not_boolean_proof(replay, key):
     check = next(e for e in events if e.get("kind") == "assertion" and key in e["actual"])
     check["actual"][key] = 1
     assert not ui_steps(events)
+
+
+@pytest.mark.parametrize(
+    "method", ["POST", "DELETE", "PATCH", "PUT", None, "GET", "HEAD", "OPTIONS"]
+)
+def test_client_write_interrupts_the_whole_snapshot(replay, method):
+    plan, original = replay
+    events = deepcopy(original)
+    first, *_, last = [i for i, e in enumerate(events) if e["kind"] == "assertion"]
+    end = next(e for e in events if e["kind"] == "test.end")
+    request = {**events[first], "kind": "api.request", "method": method, "event_id": "gw0:9999"}
+    for pos in range(first, last + 2):
+        data = events[:pos] + [request] + events[pos:]
+        state = evaluate_attempt(data, end)
+        errors = ui_plan_errors(LoadedRun.from_events(data), plan)
+        if method in ("GET", "HEAD", "OPTIONS"):
+            assert state["assurance"] == "verified" and not errors
+            assert list(ui_steps(data)) == list(FIELDS)
+        else:
+            assert not ui_steps(data)
+            assert state["assurance"] == "unverified"
+            assert state["observed_required_assertions"] == 0
+            assert state["required_assertions"] == len(FIELDS)
+            assert len(errors) == len(FIELDS)
+            for aid in FIELDS:
+                assert any(f"{aid}: unexpected test API request" in e for e in errors)
+
+
+@pytest.mark.parametrize("status", ["aborted", "skipped", "not_run"])
+def test_complete_observations_do_not_cover_an_interrupted_scenario(replay, status):
+    plan, original = replay
+    events = deepcopy(original)
+    run = LoadedRun.from_events(events)
+    assert not ui_plan_errors(run, plan)
+    end = next(e for e in run.events if e["kind"] == "test.end")
+    end["status"] = status
+    assert evaluate_attempt(run.events, end)["assurance"] == "inconclusive"
+    assert any(f"ended as {status}" in e for e in ui_plan_errors(run, plan))

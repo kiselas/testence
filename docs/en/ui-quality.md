@@ -292,6 +292,12 @@ assertion as a boundary is invalid. Without a boundary one action can
 support several results, such as a changed row and a changed total.
 Changing a reviewed plan requires approval and fresh evidence.
 
+Every bound UI check also excludes recorded test client writes between
+its step start and end, even without an approved action list. Only GET,
+HEAD and OPTIONS are allowed. A write invalidates every observation of
+the same simultaneous snapshot. A skipped, aborted or unexecuted attempt
+cannot cover a reviewed scenario even if observations were recorded.
+
 For every reviewed list of actions, only GET, HEAD and OPTIONS are
 accepted from the recorded test API client during the action interval.
 With `actions_after` or `transition_from` the interval starts when the

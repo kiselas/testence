@@ -54,8 +54,9 @@ def project(tmp_path_factory):
             pass
 
         def do_GET(self):
-            if self.path in ("/decoy", "/result"):
-                title = "Saved" if "/api/decoy" in records else "Waiting"
+            if self.path in ("/decoy", "/result", "/during"):
+                key = "/api/during" if self.path == "/during" else "/api/decoy"
+                title = "Saved" if key in records else "Waiting"
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
                 self.end_headers()
@@ -104,6 +105,20 @@ def test_decoy(ex,testence_api):
     ex.goto("/result")
     ex.expect_text(Target("testid","message"),"Saved",assertion_id="a.visible",claim_id="visible")
     ex.verify("record",{"id":7},testence_api.get_fresh("/api/decoy").json,assertion_id="a.stored",claim_id="stored")
+
+@pytest.mark.testence(plan="approved.json",case_id="save",claims=["visible","stored"])
+def test_during(ex,testence_api,monkeypatch):
+    assert testence_api.get_fresh("/api/during").status == 404
+    ex.goto("/during")
+    ex.click(Target("role","button",name="Save"))
+    original = ex.engine.expect_text
+    def inject(*args, **kwargs):
+        assert testence_api.post("/api/during",{"id":7}).status == 201
+        ex.engine.native_page().reload()
+        return original(*args, **kwargs)
+    monkeypatch.setattr(ex.engine,"expect_text",inject)
+    ex.expect_text(Target("testid","message"),"Saved",assertion_id="a.visible",claim_id="visible")
+    ex.verify("record",{"id":7},testence_api.get_fresh("/api/during").json,assertion_id="a.stored",claim_id="stored")
 
 @pytest.mark.testence(plan="approved.json",case_id="save",claims=["visible","stored"])
 def test_relabelled(testence_writer,request):
@@ -440,3 +455,20 @@ def test_required_inventory_cannot_be_shadowed(project, real, damage):
         attempt = [e for e in run.events if e.get("test")]
         end = next(e for e in attempt if e["kind"] == "test.end")
         assert evaluate_attempt(attempt, end)["assurance"] == "unverified"
+
+
+def test_save_injected_inside_ui_check_is_not_ui_proof(project):
+    result = debug(project, "test_save.py::test_during")
+    assert result["exit_code"] == 0, result["output_tail"]
+    run = LoadedRun.from_events(load_run(Path(result["run_dir"])))
+    test = run.tests[0]
+    assert test.status == "passed"
+    assert test.assurance == "unverified"
+    events = [e for e in run.events if e.get("proof_id") == test.proof_id]
+    end = next(e for e in events if e["kind"] == "test.end")
+    counts = evaluate_attempt(events, end)
+    assert counts["observed_required_assertions"] == 1
+    assert counts["required_assertions"] == 2
+    assert "a.visible" in counts["assurance_reasons"][0]
+    errors = ui_plan_errors(run, load_plan(project / "approved.json"))
+    assert len(errors) == 1 and "a.visible: unexpected test API request" in errors[0]

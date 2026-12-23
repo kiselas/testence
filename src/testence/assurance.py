@@ -30,6 +30,7 @@ _PREVIOUS_DIGEST = _digest(_PREVIOUS_POLICY)
 DEFAULT_POLICY = {**_PREVIOUS_POLICY, "ui_proof": "bound-check-step"}
 POLICY_DIGEST = _digest(DEFAULT_POLICY)
 
+READ_ONLY_API_METHODS = ("GET", "HEAD", "OPTIONS")
 UI_CHECKS = frozenset(
     {
         "expect_text",
@@ -235,13 +236,25 @@ def _same_ui_values(data: Any, reference: dict[str, Any]) -> bool:
     )
 
 
-def ui_steps(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Bind each UI observation to its own attempt and enclosing check step."""
+def ui_steps(
+    events: list[dict[str, Any]],
+    *,
+    interrupted: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Bind UI observations, excluding checks interrupted by test client writes.
+
+    A caller reviewing action windows can retain the interrupted boundaries
+    separately. They are never proof, even for an otherwise valid snapshot.
+    """
     steps: dict[str, dict[str, Any]] = {}
     grouped: dict[str, dict[str, Any]] = {}
-    stack: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    stack: list[tuple[dict[str, Any], list[dict[str, Any]], int]] = []
+    writes = 0
     for event in events:
         kind = event.get("kind")
+        if kind == "api.request" and event.get("method") not in READ_ONLY_API_METHODS:
+            writes += 1
+            continue
         if kind == "test.end":
             break
         if kind == "test.start":
@@ -260,16 +273,20 @@ def ui_steps(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             ) != len(grouped):
                 return {}
         elif kind == "step.start":
-            stack.append((event, []))
+            stack.append((event, [], writes))
         elif kind == "assertion" and stack:
             stack[-1][1].append(event)
         elif kind == "step.end" and stack:
-            start, observations = stack.pop()
+            start, observations, initial = stack.pop()
+            # Check both sides of the observation, including nested steps.
+            destination = steps if writes == initial else interrupted
+            if destination is None:
+                continue
             operation = event.get("operation")
             if isinstance(operation, dict) and operation.get("method") == "expect_together":
                 if _row_proof(start, event, observations, grouped):
                     for observation in observations:
-                        steps[observation["assertion_id"]] = start
+                        destination[observation["assertion_id"]] = start
                 continue
             if len(observations) != 1:
                 continue
@@ -345,7 +362,7 @@ def ui_steps(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                     )
                 ):
                     continue
-            steps[str(check.get("assertion_id"))] = start
+            destination[str(check.get("assertion_id"))] = start
     return steps
 
 
@@ -450,7 +467,8 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
         )
     )
     ui = {key for key, spec in declared.items() if spec.get("oracle") == "ui"}
-    steps = ui_steps(events) if ui else {}
+    interrupted: dict[str, dict[str, Any]] = {}
+    steps = ui_steps(events, interrupted=interrupted) if ui else {}
     unsupported = sorted((ui & observed.keys()) - steps.keys())
     persistence = {
         key: spec["persistence"] for key, spec in inventory.items() if "persistence" in spec
@@ -495,8 +513,13 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
         reasons.append("unknown assertions: " + ", ".join(sorted(set(unknown))))
     if binding_errors:
         reasons.append("assertion binding mismatch: " + ", ".join(binding_errors))
-    if unsupported:
-        reasons.append("missing bound UI check step: " + ", ".join(unsupported))
+    if interrupted:
+        reasons.append(
+            "unexpected test API request during UI check: " + ", ".join(sorted(interrupted))
+        )
+    missing_steps = [aid for aid in unsupported if aid not in interrupted]
+    if missing_steps:
+        reasons.append("missing bound UI check step: " + ", ".join(missing_steps))
     for aid, reason in sorted(read_errors.items()):
         reasons.append(f"unverified persistence {aid}: {reason}")
     if digest_errors:
