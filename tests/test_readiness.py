@@ -662,3 +662,155 @@ def test_scope_rejects_drift_before_io(tmp_path, monkeypatch, case):
     with pytest.raises(ReadinessError):
         scope = False if case == "bad_scope" else ReadinessScope(common=common, scenario_http=local)
         prepare_plan(plan, tmp_path, scope=scope, apply_fixes=case == "apply_fixes")
+
+
+@pytest.mark.parametrize("limit", [None, False, 99, 100.0, "100", 501])
+def test_local_connect_limit_is_bounded_by_http_timeout(tmp_path, limit):
+    check = {
+        "id": "local",
+        "type": "http",
+        "url": "http://127.0.0.1",
+        "timeout_ms": 500,
+        "connect_timeout_ms": limit,
+    }
+    with pytest.raises(ReadinessError, match="local.connect_timeout_ms"):
+        prepare_plan(_http_plan(tmp_path, [check]), tmp_path)
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "localhost",
+        "127.0.0.1.example",
+        "127.0.0.1@other",
+        "[2001:db8::1]",
+        "192.0.2.1",
+        "user@127.0.0.1",
+    ],
+)
+def test_local_connect_limit_needs_literal_loopback_before_batch(tmp_path, monkeypatch, host):
+    plan = _http_plan(
+        tmp_path,
+        [
+            _http("first"),
+            {"id": "bad", "type": "http", "url": f"https://{host}/", "connect_timeout_ms": 100},
+        ],
+    )
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: pytest.fail("unexpected request"))
+    with pytest.raises(ReadinessError, match="bad.connect_timeout_ms"):
+        prepare_plan(plan, tmp_path, http_workers=2)
+
+
+@pytest.mark.parametrize("scheme,host", [("http", "127.0.0.1"), ("https", "[::1]")])
+def test_local_connect_restores_timeout_before_tls_and_http(tmp_path, monkeypatch, scheme, host):
+    import socket
+    import ssl
+
+    events = []
+
+    class Socket:
+        def settimeout(self, timeout):
+            events.append(("restore", timeout))
+
+        def setsockopt(self, *args):
+            pass
+
+        def sendall(self, *args):
+            events.append("request")
+            raise TimeoutError("private")
+
+        def close(self):
+            pass
+
+    def connect(address, timeout, source):
+        events.append(("connect", timeout))
+        return Socket()
+
+    def tls(self, sock, **kwargs):
+        events.append("tls")
+        return sock
+
+    monkeypatch.setattr("socket.create_connection", connect)
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", tls)
+    monkeypatch.setattr("urllib.request.getproxies", lambda: {})
+    url = f"{scheme}://{host}:8080/check"
+    check = {
+        "id": "local",
+        "type": "http",
+        "url": url + "?token=private",
+        "timeout_ms": 3750,
+        "connect_timeout_ms": 250,
+    }
+    report = prepare_plan(_http_plan(tmp_path, [check]), tmp_path)
+    assert events == [
+        ("connect", 0.25),
+        ("restore", 3.75),
+        *(["tls"] if scheme == "https" else []),
+        "request",
+    ]
+    assert report["checks"][0]["detail"] == f"GET {url} failed: URLError"
+    assert report["status"] == "blocked"
+    assert socket.create_connection is connect
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_local_connect_limit_does_not_apply_to_proxy(tmp_path, monkeypatch, scheme):
+    events = []
+
+    def connect(address, timeout, source):
+        events.append((address, timeout))
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr("socket.create_connection", connect)
+    monkeypatch.setattr("urllib.request.getproxies", lambda: {scheme: "http://proxy.test:8081"})
+    monkeypatch.setattr("urllib.request.proxy_bypass", lambda host: False)
+    check = {
+        "id": "local",
+        "type": "http",
+        "url": f"{scheme}://127.0.0.1/",
+        "timeout_ms": 3750,
+        "connect_timeout_ms": 250,
+    }
+    report = prepare_plan(_http_plan(tmp_path, [check]), tmp_path)
+    assert events == [(("proxy.test", 8081), 3.75)]
+    assert report["status"] == "blocked"
+
+
+def test_local_connect_limit_stops_at_redirect_and_rejects_foreign_answer(tmp_path, monkeypatch):
+    calls = []
+
+    class Socket:
+        def settimeout(self, timeout):
+            assert timeout == 4.0
+
+        def setsockopt(self, *args):
+            pass
+
+        def sendall(self, *args):
+            pass
+
+        def close(self):
+            pass
+
+        def makefile(self, *args):
+            if len(calls) == 1:
+                return BytesIO(b"HTTP/1.1 302 Found\r\nLocation: http://example.test/other\r\n\r\n")
+            return BytesIO(b"HTTP/1.1 200 OK\r\n\r\n")
+
+    def connect(address, timeout, source):
+        calls.append((address, timeout))
+        return Socket()
+
+    monkeypatch.setattr("socket.create_connection", connect)
+    monkeypatch.setattr("urllib.request.getproxies", lambda: {})
+    check = {
+        "id": "local",
+        "type": "http",
+        "url": "http://127.0.0.1/",
+        "timeout_ms": 4000,
+        "connect_timeout_ms": 250,
+    }
+    report = prepare_plan(_http_plan(tmp_path, [check]), tmp_path)
+    assert calls == [(("127.0.0.1", 80), 0.25), (("example.test", 80), 4.0)]
+    assert report["status"] == "blocked"
+    assert "redirected to another origin" in report["checks"][0]["detail"]

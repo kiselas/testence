@@ -7,8 +7,11 @@ and oracle adapters needed to author the requested scenarios honestly?
 
 from __future__ import annotations
 
+import http.client
+import ipaddress
 import json
 import os
+import socket
 import ssl
 import subprocess
 import time
@@ -149,6 +152,7 @@ def _load_config(settings: Settings, plan: PlanSpec) -> ReadinessConfig:
                 "path",
                 "status",
                 "timeout_ms",
+                "connect_timeout_ms",
                 "json_pointer",
                 "equals",
                 "fix",
@@ -236,6 +240,8 @@ def _safe_url(url: str) -> str:
 
     parsed = urlsplit(url)
     host = parsed.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
     if parsed.port is not None:
         host += f":{parsed.port}"
     return urlunsplit((parsed.scheme, host, parsed.path, "", ""))
@@ -295,9 +301,70 @@ def _http_parameters(check: dict[str, Any], settings: Settings) -> tuple[str, se
     timeout_ms = check.get("timeout_ms", min(settings.timeout_ms, 5_000))
     if not isinstance(timeout_ms, int) or not 100 <= timeout_ms <= 30_000:
         raise ReadinessError(f"readiness check {check['id']}.timeout_ms must be 100..30000")
+    if "connect_timeout_ms" in check:
+        limit = check["connect_timeout_ms"]
+        if type(limit) is not int or not 100 <= limit <= timeout_ms:
+            raise ReadinessError(
+                f"readiness check {check['id']}.connect_timeout_ms must be 100..{timeout_ms}"
+            )
+        try:
+            local = ipaddress.ip_address(parsed.hostname).is_loopback
+        except ValueError:
+            local = False
+        if not local or parsed.username is not None or "%" in parsed.hostname:
+            raise ReadinessError(
+                f"readiness check {check['id']}.connect_timeout_ms requires a loopback IP"
+            )
     if check.get("json_pointer") is not None and not isinstance(check["json_pointer"], str):
         raise ReadinessError(f"readiness check {check['id']}.json_pointer must be a string")
     return url, set(values), timeout_ms
+
+
+class _LoopbackHandler(urllib.request.HTTPSHandler, urllib.request.HTTPHandler):
+    """Limit TCP setup on the original direct request only, before TLS or HTTP."""
+
+    def __init__(
+        self, request: urllib.request.Request, limit: float, context: ssl.SSLContext | None
+    ):
+        # Let HTTPSConnection create its default context on demand. Building a
+        # certificate store for every plain HTTP probe would dominate local GETs.
+        urllib.request.AbstractHTTPHandler.__init__(self)
+        self.context = context
+        self.request = request
+        self.host = request.host
+        self.limit = limit
+
+    def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(http.client.HTTPSConnection, req, context=self.context)
+
+    def do_open(self, http_class: Any, req: urllib.request.Request, **kwargs: Any) -> Any:
+        if (
+            req is not self.request
+            or req.host != self.host
+            or req.has_proxy()
+            or getattr(req, "_tunnel_host", None)
+        ):
+            return super().do_open(http_class, req, **kwargs)
+
+        def connection(host: str, **options: Any) -> Any:
+            client = http_class(host, **options)
+            # http.client uses this per-instance factory before proxy/TLS negotiation.
+            # Never change socket defaults or the opener used by other workers.
+            create = client._create_connection
+
+            def connect(address: tuple[str, int], timeout: float, source: Any) -> socket.socket:
+                sock = create(address, self.limit, source)
+                try:
+                    sock.settimeout(timeout)
+                except BaseException:
+                    sock.close()
+                    raise
+                return sock
+
+            client._create_connection = connect
+            return client
+
+        return super().do_open(connection, req, **kwargs)
 
 
 def _http_get(
@@ -311,7 +378,11 @@ def _http_get(
         context = ssl.create_default_context(cafile=settings.ca_bundle)
     request = urllib.request.Request(url, method="GET")
     try:
-        response = urllib.request.urlopen(request, timeout=timeout_ms / 1000, context=context)
+        if "connect_timeout_ms" in check:
+            handler = _LoopbackHandler(request, check["connect_timeout_ms"] / 1000, context)
+            response = urllib.request.build_opener(handler).open(request, timeout=timeout_ms / 1000)
+        else:
+            response = urllib.request.urlopen(request, timeout=timeout_ms / 1000, context=context)
     except urllib.error.HTTPError as exc:
         response = exc
     except (OSError, TimeoutError) as exc:

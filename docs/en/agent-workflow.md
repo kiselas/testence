@@ -205,6 +205,17 @@ and `--apply-fixes`. Worker count only affects preparation. Every plan still
 reads each prerequisite afresh. With overlap, compare wall time using
 `timings.checks_ms` instead of summing individual durations.
 
+For an already started local service, an HTTP check can set a separate
+TCP connection limit in milliseconds, for example
+`{"id":"local","type":"http","url":"http://127.0.0.1:8000/health","connect_timeout_ms":500,"timeout_ms":5000}`.
+Use a numeric loopback address. The integer must be between 100 and the
+check's effective `timeout_ms` inclusive. Only the initial direct TCP
+connection uses this limit. TLS, reads, proxy connections and redirects
+retain the regular timeout. Every check still makes its own attempt.
+A busy listener can miss a short deadline and block the scenario. Leave
+the option unset when startup may overlap preparation or when relying on
+an application-installed urllib opener. A limited check builds its own opener.
+
 For a suite of plans with a reviewed dependency inventory, a Python
 caller can opt into per-plan HTTP selection. The CLI and calls without
 `scope` still probe the full project.
