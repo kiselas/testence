@@ -217,17 +217,26 @@ never appears within the timeout raises `AssertionError`, which reports file as
 does. `press("Enter", target=SEARCH)` focuses the target first, so the key lands where
 the test says.
 
-For independent measurements already collected, give each `ex.verify`
-its own check step. A bare `ex.verify` stops at the first mismatch even
-inside `ex.soft`. Keep actions and data collection outside these steps.
+For independent measurements use `collect=True` directly inside
+`ex.soft`. Each completed comparison records its oracle and assertion,
+including the source line. Any mismatch fails the group at the end.
+Keep the default for prerequisites. A plain `ex.verify` stops at the
+first mismatch even inside `ex.soft`.
 
 ```python
 with ex.soft("Mobile layout"):
     for key, actual in measurements.items():
-        with ex.step(key, check=True):
-            ex.verify(key, expected[key], actual, oracle_kind="custom",
-                      claim_id=claim, assertion_id=assertions[key])
+        ex.verify(key, expected[key], actual, oracle_kind="custom",
+                  claim_id=claim, assertion_id=assertions[key], collect=True)
 ```
+
+This mode requires both IDs and an `api` or `custom` source matching
+the loaded plan. It creates no wrapper step per measurement. If a
+separate timed step is useful, use `with ex.step(key, check=True):`
+around a plain comparison instead. Keep reads and actions outside
+that check step. A failed action, unavailable source or writer error
+interrupts collection. Never continue a dependent edit if its prerequisite
+failed, and keep visible results and independent reads separately bound.
 
 `expect_visible` alone cannot prove that a notice was within the
 viewport when it appeared. If that distinction matters, measure its

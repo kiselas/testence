@@ -45,7 +45,10 @@ class Inventory(ast.NodeVisitor):
     def visit_Call(self, node):
         if isinstance(node.func, ast.Attribute) and node.func.attr == "verify":
             owner = receiver(node.func.value)
-            if owner in self.stack:
+            if owner in self.stack and not any(
+                k.arg == "collect" and isinstance(k.value, ast.Constant) and k.value.value is True
+                for k in node.keywords
+            ):
                 self.review.append([self.stack[owner], node.lineno])
         self.generic_visit(node)
 
@@ -70,6 +73,9 @@ def scan(source):
 def controls():
     samples = [
         ("with ex.soft('s'): ex.verify()", [[1, 1]]),
+        ("with ex.soft('s'): ex.verify(collect=True)", []),
+        ("with ex.soft('s'): ex.verify(collect=1)", [[1, 1]]),
+        ("with ex.soft('s'): ex.verify(collect=mode)", [[1, 1]]),
         ("with ex.soft('s'): ui.verify(ex)", []),
         ("with ex.soft('s'): other.verify()", []),
         ("ex.verify()", []),

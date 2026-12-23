@@ -1,5 +1,18 @@
 # Roadmap
 
+[S8-254](../audits/2026-12-23/source-cost/README.md) · Replaying 3,167
+source paths from run 476 saved 393 ms without caching and 804 ms with
+per-attempt reuse. Check directory changes, links and access failures
+on the uncached path first. Runtime path handling is unchanged.
+
+[S8-252–253](../audits/2026-12-23/collect/README.md) · Opt-in
+`verify(..., collect=True)` in a soft group cut median time for 1,000
+recorded comparisons by 22.4% on success and 21.0% on mismatches versus
+a check step per comparison. Nested action failures now stop explicit
+check steps. A ledger and source review found 47 call sites including
+helpers. Next, separate prerequisites in training scenarios and measure
+plan preparation when a local service is unavailable.
+
 [S8-250–251](../audits/2026-12-23/headings/README.md) · Opt-in checks
 for simultaneous document headings saved about 10 s in each of two
 diagnostic pairs with both headings missing. Delayed rendering sometimes

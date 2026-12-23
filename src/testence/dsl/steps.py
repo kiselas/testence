@@ -233,6 +233,7 @@ class Actions:
         self._annotations: list[dict[str, Any]] = []
         #: Failed checks collected by the open ``ex.soft`` block, if any.
         self._soft: list[StepFailure] | None = None
+        self._soft_depth = 0
         observer = getattr(engine, "set_native_mock_observer", None)
         if callable(observer):
             observer(lambda **data: self.writer.emit("network.mocked", test=self.test_id, **data))
@@ -314,11 +315,13 @@ class Actions:
             self.last_failure = StepFailure(intent=intent, target=target, error=error)
             # Only a completed check that disagreed is softened: an action that failed,
             # an unavailable engine or a broken browser still stops the test.
+            from testence.oracle import OracleInconclusive
+
             softened = (
                 check
                 and self._soft is not None
                 and isinstance(exc, AssertionError)
-                and not isinstance(exc, UnsupportedCapability)
+                and not isinstance(exc, (UnsupportedCapability, StepFailed, OracleInconclusive))
             )
             self._annotations.pop()
             self.writer.emit(
@@ -1390,6 +1393,8 @@ class Actions:
         Each failed check is still its own failed step in the ledger (marked
         ``soft``). Actions, unavailable engines and browser errors are not softened:
         they stop the test at once, as outside the block. Blocks do not nest.
+        For independent bound mapping comparisons use ``verify(..., collect=True)``
+        directly in this group. Plain ``verify`` still stops at the first mismatch.
         """
         if not isinstance(intent, str) or not intent.strip():
             raise ValueError("ex.soft needs an intent naming what the checks describe")
@@ -1397,10 +1402,12 @@ class Actions:
             raise RuntimeError("ex.soft blocks do not nest")
         with self.step(intent):
             self._soft = []
+            self._soft_depth = len(self._children)
             try:
                 yield
             finally:
                 failures, self._soft = self._soft, None
+                self._soft_depth = 0
             if failures:
                 raise SoftAssertionsFailed(intent, failures)
 
@@ -1470,15 +1477,33 @@ class Actions:
         assertion_id: str | None = None,
         claim_id: str | None = None,
         oracle_kind: str = "api",
+        collect: bool = False,
     ) -> None:
         """Compare fields of two mappings and optionally satisfy a PlanSpec assertion.
 
         For ordered lists, pass {"items": rows} on each side.
+        Set collect=True directly inside ex.soft for independent, bound API
+        or custom comparisons. The group fails after recording all mismatches.
         """
 
-        from testence.oracle import _source_location, verify
+        from testence.oracle import _record_comparison, _source_location
 
-        verify(
+        if not isinstance(collect, bool):
+            raise ValueError("verify collect must be a boolean")
+        if collect:
+            if self._soft is None or len(self._children) != self._soft_depth:
+                raise ValueError("verify collect=True belongs directly inside ex.soft")
+            if oracle_kind not in ("api", "custom") or not all(
+                isinstance(key, str) and key.strip() for key in (assertion_id, claim_id)
+            ):
+                raise ValueError("verify collect=True requires a bound api or custom assertion")
+            if self._plan is not None and not any(
+                spec.id == assertion_id and spec.claim_id == claim_id and spec.oracle == oracle_kind
+                for spec in self._plan.assertions
+            ):
+                raise ValueError("verify collect=True differs from the planned assertion")
+
+        failure = _record_comparison(
             self.writer,
             self.test_id,
             name,
@@ -1489,6 +1514,11 @@ class Actions:
             oracle_kind=oracle_kind,
             source=_source_location(),
         )
+        if failure is not None:
+            if not collect or self._soft is None:
+                raise failure
+            self.last_failure = StepFailure(name, None, f"OracleFailed: {failure}")
+            self._soft.append(self.last_failure)
 
     def verify_state(
         self,

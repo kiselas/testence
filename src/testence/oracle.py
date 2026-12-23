@@ -916,6 +916,34 @@ def verify(
     source: str | None = None,
 ) -> None:
     """Emit an oracle event; raise OracleFailed on divergence."""
+    failure = _record_comparison(
+        writer,
+        test_id,
+        name,
+        ui_view,
+        api_view,
+        assertion_id=assertion_id,
+        claim_id=claim_id,
+        oracle_kind=oracle_kind,
+        source=source,
+    )
+    if failure is not None:
+        raise failure
+
+
+def _record_comparison(
+    writer: EvidenceWriter,
+    test_id: str,
+    name: str,
+    ui_view: dict[str, Any],
+    api_view: dict[str, Any],
+    *,
+    assertion_id: str | None,
+    claim_id: str | None,
+    oracle_kind: str,
+    source: str | None,
+) -> OracleFailed | None:
+    """Return only a completed mismatch. Comparison and writer errors propagate."""
     bound_assertion = _assertion_identity(assertion_id, claim_id)
     diffs = diff_views(ui_view, api_view)
     writer.emit(
@@ -931,7 +959,6 @@ def verify(
             expected=ui_view,
             actual=api_view,
             diffs=diffs,
-            source=source or _source_location(),
+            source=source or _source_location(depth=3),
         )
-    if diffs:
-        raise OracleFailed(name, diffs, oracle_kind=oracle_kind)
+    return OracleFailed(name, diffs, oracle_kind=oracle_kind) if diffs else None
