@@ -314,6 +314,93 @@ def test_prepare_blocks_unmapped_scenario_by_default(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("workers", [1, 2])
+def test_strict_preparation_blocks_empty_mapping_despite_declared_check(tmp_path, workers):
+    plan = _write_plan(tmp_path / "plan.json")
+    _write_settings(
+        tmp_path / "testence.json",
+        {
+            "schema": "testence/readiness/1",
+            "oracle_adapters": ["api"],
+            "checks": [{"id": "seed", "type": "file", "path": "absent"}],
+            "scenarios": {"checkout": []},
+        },
+    )
+    result = prepare_plan(plan, tmp_path, http_workers=workers)
+    assert result["checks"][0]["ok"] is False
+    assert result["status"] == "blocked"
+    assert result["scenarios"][0]["blockers"][0]["kind"] == "configuration"
+    validate_document(result, "readiness-report.schema.json")
+
+
+@pytest.mark.parametrize(
+    ("mapping", "message"),
+    [
+        ({}, "checkout"),
+        ({"checkout": []}, "checkout"),
+        ({"checkout": ["missing"]}, "unknown check"),
+        ({"checkout": ["seed"]}, None),
+    ],
+)
+def test_offline_bindings_never_probe_or_issue_readiness(
+    tmp_path, monkeypatch, capsys, mapping, message
+):
+    plan = _write_plan(tmp_path / "plan.json")
+    _write_settings(
+        tmp_path / "testence.json",
+        {
+            "schema": "testence/readiness/1",
+            "require_scenario_checks": False,
+            "checks": [{"id": "seed", "type": "http", "path": "/seed"}],
+            "scenarios": mapping,
+        },
+    )
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("offline validation must not touch the target")
+
+    for name in ("_initial_checks", "_run_check", "_apply_fix", "create_engine"):
+        monkeypatch.setattr("testence.readiness." + name, forbidden)
+    cmd = ["plan", "validate", str(plan), "--json"]
+    assert main(cmd) == 0
+    original = json.loads(capsys.readouterr().out)
+    assert "bindings_valid" not in original
+    code = main([*cmd, "--check-bindings", str(tmp_path)])
+    captured = capsys.readouterr()
+    if message:
+        assert code == 2 and message in captured.err and not captured.out
+    else:
+        assert code == 0
+        summary = json.loads(captured.out)
+        assert summary == {**original, "bindings_valid": True}
+        assert "status" not in summary and "checks" not in summary
+
+
+def test_binding_validation_uses_requested_profile_and_rejects_another_project(tmp_path, capsys):
+    plan = _write_plan(tmp_path / "plan.json")
+    settings = tmp_path / "testence.json"
+    _write_settings(
+        settings,
+        {
+            "schema": "testence/readiness/1",
+            "checks": [{"id": "seed", "type": "file", "path": "absent"}],
+            "scenarios": {"checkout": ["seed"]},
+        },
+    )
+    config = json.loads(settings.read_text())
+    config["profiles"] = {"other": {"project_id": "different"}}
+    settings.write_text(json.dumps(config))
+    cmd = ["plan", "validate", str(plan)]
+    assert main([*cmd, "--profile", "other"]) == 2
+    assert "--check-bindings" in capsys.readouterr().err
+    cmd.extend(["--check-bindings", str(tmp_path)])
+    assert main(cmd) == 0
+    assert "offline" in capsys.readouterr().out
+    assert main([*cmd, "--profile", "other"]) == 2
+    assert "project_id" in capsys.readouterr().err
+    assert prepare_plan(plan, tmp_path)["status"] == "blocked"
+
+
 def test_prepare_without_readiness_config_returns_actionable_blockers(tmp_path):
     plan = _write_plan(tmp_path / "plan.json")
     (tmp_path / "testence.json").write_text(

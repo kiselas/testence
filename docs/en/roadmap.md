@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-262](../audits/2026-12-23/readiness-bindings/README.md) · Strict
+preparation now blocks empty prerequisite lists. Offline validation found
+a missing CORE-336 mapping in 350 ms. Full preparation took 53.4 s with
+the local stand down. Measure the live path separately and keep the full
+readiness gate.
+
 [S8-261](../audits/2026-12-23/failed-actions/README.md) · Review actions
 even when the bound UI result fails. The report caught 36 of 36 substitutions
 in CORE-342, up from 27. All 126 messages across 164 scenarios stayed intact.

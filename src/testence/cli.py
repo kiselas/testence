@@ -340,6 +340,13 @@ def main(argv: list[str] | None = None) -> int:
     plan_sub = p_plan.add_subparsers(dest="plan_command", required=True)
     p_plan_validate = plan_sub.add_parser("validate", help="validate a PlanSpec")
     p_plan_validate.add_argument("path", type=Path, help="PlanSpec markdown or JSON file")
+    p_plan_validate.add_argument(
+        "--check-bindings",
+        type=Path,
+        metavar="PROJECT",
+        help="require nonempty scenario mappings offline, without checking readiness",
+    )
+    p_plan_validate.add_argument("--profile", help="settings profile for --check-bindings")
     p_plan_validate.add_argument("--json", dest="json_output", action="store_true")
     p_plan_skeleton = plan_sub.add_parser(
         "skeleton", help="build a PlanSpec and pytest stubs from a Markdown case file"
@@ -1431,7 +1438,20 @@ def main(argv: list[str] | None = None) -> int:
             except ContractError as exc:
                 print(f"plan invalid: {exc}", file=sys.stderr)
                 return 2
+            if args.profile is not None and args.check_bindings is None:
+                print("--profile requires --check-bindings PROJECT", file=sys.stderr)
+                return 2
+            if args.check_bindings is not None:
+                from .readiness import check_plan_bindings
+
+                try:
+                    check_plan_bindings(plan, args.check_bindings, profile=args.profile)
+                except (OSError, ValueError) as exc:
+                    print(f"plan bindings invalid: {exc}", file=sys.stderr)
+                    return 2
             summary = plan.summary()
+            if args.check_bindings is not None:
+                summary["bindings_valid"] = True
             if args.json_output:
                 _print_json(summary)
             else:
@@ -1439,6 +1459,8 @@ def main(argv: list[str] | None = None) -> int:
                     f"plan valid: {plan.id} ({len(plan.claims)} claims, "
                     f"{len(plan.scenarios)} scenarios)"
                 )
+                if args.check_bindings is not None:
+                    print("scenario mappings valid (offline). Run plan prepare for readiness.")
             return 0
 
         from .contracts._validation import ContractError

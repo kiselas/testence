@@ -104,6 +104,10 @@ def _strings(value: Any, label: str) -> tuple[str, ...]:
 
 
 def _load_config(settings: Settings, plan: PlanSpec) -> ReadinessConfig:
+    if settings.project_id != plan.project_id:
+        raise ReadinessError(
+            f"profile project_id {settings.project_id!r} does not match plan {plan.project_id!r}"
+        )
     raw = settings.extra.get("readiness")
     if raw is None:
         raw = {
@@ -184,6 +188,15 @@ def _load_config(settings: Settings, plan: PlanSpec) -> ReadinessConfig:
     if not isinstance(strict, bool):
         raise ReadinessError("readiness.require_scenario_checks must be a boolean")
     return ReadinessConfig(tuple(checks), scenarios, adapters, strict)
+
+
+def check_plan_bindings(plan: PlanSpec, project: str | Path, *, profile: str | None = None) -> None:
+    """Validate the scenario inventory offline. Never issue a readiness receipt."""
+    settings = Settings.load(Path(project).resolve(), profile=profile)
+    config = _load_config(settings, plan)
+    missing = [s.id for s in plan.scenarios if not config.scenarios.get(s.id)]
+    if missing:
+        raise ReadinessError("missing or empty readiness mapping for " + ", ".join(missing))
 
 
 def _validate_fix(value: Any, label: str) -> None:
@@ -449,10 +462,6 @@ def prepare_plan(
     if scope is not None:
         config = scope.resolve(config, plan, settings)
     timings["configuration_ms"] = round((time.perf_counter() - phase_started) * 1000, 1)
-    if settings.project_id != plan.project_id:
-        raise ReadinessError(
-            f"profile project_id {settings.project_id!r} does not match plan {plan.project_id!r}"
-        )
 
     phase_started = time.perf_counter()
     engine = create_engine(settings, backend=backend)
@@ -513,7 +522,7 @@ def prepare_plan(
                 }
             )
         references = config.scenarios.get(scenario.id)
-        if references is None and config.require_scenario_checks:
+        if not references and config.require_scenario_checks:
             blockers.append(
                 {"kind": "configuration", "detail": "scenario has no readiness check mapping"}
             )

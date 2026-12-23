@@ -180,7 +180,17 @@ testence plan validate specs/checkout-discount.md --json
 testence plan prepare specs/checkout-discount.md --project . --json
 ```
 
-Run `plan prepare` before opening a browser; `--profile <name>` selects a profile that
+To catch missing prerequisites while the stand is offline, add
+`--check-bindings .` to `plan validate`. Replace the dot with the project
+directory and pass `--profile <name>` when needed. This checks project
+identity and requires a nonempty list of known check IDs per scenario,
+even for a relaxed project. Exit 2 indicates invalid input. A successful
+JSON summary includes `bindings_valid: true`. No probes or fixes run.
+This cannot establish that the chosen checks are sufficient or that the
+target is ready. Strict preparation blocks empty lists as well as missing
+mappings. Add actual prerequisites before continuing.
+
+Run `plan prepare` before opening a browser. `--profile <name>` selects a profile that
 `testence.json` declares under `profiles` ([configuration](configuration.md)). The
 `readiness` object
 maps scenarios to reusable `env`, project-relative `file`, and read-only `http` checks,
