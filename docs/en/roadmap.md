@@ -1,5 +1,12 @@
 # Roadmap
 
+[S8-256](../audits/2026-12-23/action-sensitivity/README.md) · Refusing
+one dispatch at a time in run 476 changed passing action rules for 774
+of 2,170 clicks and fills. Median audit time fell from 677 to 57 ms
+across six pairs. Extra boundaries caught 17 more omissions on
+copies of CORE-301 and 322. Verify separate devices, dynamic calendar
+dates and time selection for repeated submissions.
+
 [S8-255](../audits/2026-12-23/source-path/README.md) · Avoid resolving
 the working directory twice for direct children with unchanged names.
 Replaying 3,167 NextDish references saved 250 ms. Recording 1,000
