@@ -20,3 +20,166 @@
   обнаружить все 16 подмен из S8-234, сохранить исходные ошибки.
   Не обращаться в браузер при проверке журнала. Измерить отдельно
   расходы на планы без привязок.
+
+## Реализация
+
+Testence `88d3f36` на ветке `codex/outcome-scopes`. Изменены
+`contracts/plan.py`, `contracts/_validation.py`, `ui_policy.py`,
+`tests/test_ui_contexts.py` и [руководство](../../../en/ui-quality.md#bind-actions-to-earlier-observations).
+Загрузка плана проверяет все ссылки и циклы с учётом одновременных
+наблюдений. При каждом разборе индекс заново строится из событий
+этой попытки. Завершение исходной проверки задаёт нижнюю границу
+для действия соответствующего участника. Для всей последовательности
+можно дополнительно установить `actions_after`. Проверка окна результата
+доступна и без действий. ID привязан к экземпляру движка, несколько
+вкладок одного движка неразличимы.
+
+Старый загрузчик принял десять из двенадцати некорректных вариантов.
+Два отклонил при проверке других полей. Теперь все двенадцать отклонены.
+В Chromium выполнен сценарий с двумя отдельными движками, одинаковыми
+кнопками и различимыми состояниями. Принята исходная запись, отклонены
+15 вариантов порчи. Проверены и отдельный результат без действий,
+и цикл ссылок внутри одного наблюдения. В полной проверке нужен
+внешний утверждённый план. Обычная успешная команда pytest сама
+по себе не доказывает соответствие участникам.
+
+## S8-236 · Применение в NextDish
+
+На `codex/nextdish-testence-local` в `2af120b5` обновлены
+`tests_e2e/testence/specs/table-queue.md` и `specs/loyalty-limits.md`,
+`stand/challenge_ownership.py`, `stand/review_ui.py`, его тесты
+и документация. Команды, среда и следующий запуск описаны в
+`tests_e2e/testence/LOGIN_WINDOW.md`, раздел S8-236. Для воспроизведения
+нужны Testence `88d3f36` и новый стенд. Обвязка проверена отдельно
+(2029 за 7,64 с). Собраны 164 браузерных теста. Все три новых прогона
+завершились с нарушениями, данные запусков хранятся локально.
+
+| Прогон | pytest, с | Все / UI успешно | Новых подмен выявлено на копиях | Не пройдено |
+| --- | ---: | --- | ---: | --- |
+| nd058-457 | 7,81 | 34/35 · 23/23 | 6/6 | CORE-341 `reload` s72 |
+| nd058-458 | 78,29 | 34/35 · 23/23 | 6/6 | CORE-341 `reload` s67 |
+| nd058-459 | 17,89 | 58/59 · 40/40 | 18/18 | CORE-322 `operator.expired` s160 |
+
+Ускорение первой строки обеспечили браузерные часы. В обоих режимах
+работали 13 правил со ссылками на участников. Во втором сценарии их
+37. Кроме 16 типов переносов из S8-234 в матрицу вошли действия
+принятия и завершения заявки, первая отправка и повторный переход
+после истечения срока. Сравнение учитывает полный набор затронутых
+результатов и требует сохранить прежний дефект. В `runs/nd058-457`
+… `459` проверены целостность, ссылки на новые планы, шесть входов
+и совпадение всех 35 исходов между режимами CORE-341.
+Повторить после исправлений ND-064 и ND-063.
+
+## Воспроизведение S8-234
+
+[Сравнение](ownership.py) использует NextDish `e8c8429f`, приложение
+`04f436f9`, фронтенд `da400a5d`. Сохранить исходные `specs/` на этой
+ревизии вместе с локальными `runs/nd058-440`, `441`, `442`. После
+обновления планов использовать отдельную копию этой ревизии для замера.
+Скрипт подтверждает отказ из-за несовпадения плана на каждой исходной
+записи. В синтетической копии только в памяти у начала теста и пробного
+плана одна явная метка `synthetic-only-…`. Проверяем здесь только
+`ui_plan_errors`. Такие копии нельзя использовать как доказательство
+выполнения или как приёмку нового плана. Оба исходных дефекта остаются.
+
+| Запись | Подмены выявлены | До, мкс | После без ссылок, мкс | Со ссылками, мкс | p95 со ссылками, мкс |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 440 | 2/2 | 434,30 | 440,50 | 462,25 | 481,40 |
+| 441 | 2/2 | 442,80 | 430,30 | 452,25 | 497,70 |
+| 442 | 12/12 | 783,30 | 753,45 | 843,45 | 965,00 |
+
+Медианы 300 измерений после 20 прогревов, внутри новой версии чередовали
+порядок режимов. Парные добавки 21,75 / 21,95 / 90,00 мкс на сценарий
+при одном / одном / шести правилах со ссылками. Чтение файлов, запуск
+браузера, действия и исполнение тестов в замер не входят. На 440 есть
+небольшое замедление и без ссылок (+6,20 мкс). Один проход по разным
+процессам не доказывает систематический эффект.
+
+## Подготовка планов
+
+На горячем пути проверяем допустимость полей словаря без создания
+разности множеств и сортировки. Проверки прочих Mapping и сообщений
+с отсортированными именами неизвестных полей сохранены. Для правил
+и действий повторно используем наборы разрешённых ключей. Валидатор
+графа запускается только при наличии ссылок.
+
+В каждом из восьми свежих процессов загружали с диска 95 планов,
+проверяли все 1161 правил для 164 сценариев. Две разминки и 15 измерений
+на процесс. Медианы для `fb1aaef` равны 51,46 / 55,45 / 53,00 / 53,38 мс.
+Для `88d3f36` получено 49,50 / 50,19 / 50,45 / 47,85 мс. Медиана этих
+четырёх значений уменьшилась с 53,19 до 49,845 мс (6,29%). Сюда входит
+загрузка и проверка исходных планов без новых полей, без подготовки
+окружения и без запуска тестов.
+
+## Команды
+
+Windows 11, PowerShell, один воркер. Из `D:/Projects/testence-s873`
+использованы свободные пути в игнорируемом каталоге замеров.
+Для повторения выбрать новые пути для pytest.
+
+```powershell
+$fw=$PWD.Path
+$z="$fw/outputs/s8155-20261221"
+$tv="$fw/.venv/Scripts/python.exe"
+$env:TEMP="$z/tmp"
+$env:TMP=$env:TEMP
+$env:TESTENCE_DEBUG_PORT='0'
+$env:PYTHONUTF8='1'
+uv run --no-sync pytest -q -p no:cacheprovider --basetemp="$z/pytest-context235b" --tb=short tests/test_ui_contexts.py::test_invalid_context_fails_during_loading *> "$z/context235b.log"
+uv run --no-sync pytest -q -p no:cacheprovider --basetemp="$z/pytest-context235d" --tb=short tests/test_ui_contexts.py tests/test_ui_action_windows.py tests/test_ui_transitions.py tests/test_ui_together.py tests/test_authoring_batch.py tests/test_contracts.py *> "$z/context235d.log"
+uv run --no-sync ruff format --check src tests bench scripts examples docs/audits/2026-12-23/together
+uv run --no-sync ruff check --no-fix src tests bench scripts examples docs/audits/2026-12-23/together
+uv run --no-sync mypy src scripts
+uv run --no-sync pytest -q tests/test_ui_contexts.py tests/test_contracts.py tests/test_documentation.py tests/test_reference_and_timing.py -p no:cacheprovider --basetemp="$z/pytest-doc235a" --tb=short *> "$z/doc235a.log"
+uv run --no-sync pytest -q -p no:cacheprovider --basetemp="$z/pytest-full235" --tb=short --durations=12 *> "$z/full235.log"
+uv run --no-sync pytest examples -q --testence-headless -p no:cacheprovider --basetemp="$z/pytest-examples235" --tb=short *> "$z/examples235.log"
+```
+
+В `context235b.log` исходный отказ получен до изменения ядра.
+В `context235d.log` прошли 208 проверок за 34,45 с до оптимизации
+валидатора. После неё в `doc235a.log` прошли 85 за 3,86 с.
+Проверены Ruff и mypy, 436 файлов по формату и 139 по типам.
+
+На `88d3f36` в `full235.log` прошли 2657 тестов за 1048,73 с,
+четыре пропущены. Сохранилось одно предупреждение о параметризации
+в `pytest_plugin.py:764`. В `examples235.log` за 6,95 с прошли пять
+примеров, один пропущен. Прогоны выполнялись последовательно.
+
+Для замера предыдущей версии отдельно открыть новый процесс PowerShell
+с теми же переменными окружения. Использовать исходные планы NextDish.
+
+```powershell
+$file="docs/audits/2026-12-23/together/ownership.py"
+$suite='D:/Projects/ai_rest_gid_nd058/tests_e2e/testence'
+uv run --no-sync python $file $suite *> "$z/ownership235c.log"
+$dir="$z/original235"
+git archive --format=zip -o "$z/original235.zip" fb1aaef src/testence
+Expand-Archive -LiteralPath "$z/original235.zip" -DestinationPath $dir
+$env:PYTHONPATH="$dir/src"
+& $tv $file $suite --legacy *> "$z/old235.log"
+$suite='D:/Projects/ai_rest_gid_nd058/tests_e2e/testence'
+$dir="$z/original235"
+$seq=0
+foreach($version in 'base','now','now','base','now','base','base','now'){
+ $seq++
+ $env:PYTHONPATH=if($version -eq 'base'){"$dir/src"}else{"$fw/src"}
+ @'
+import sys,time,statistics
+from pathlib import Path
+import testence.ui_policy as u
+from testence.contracts import load_plan
+assert ("original235" in u.__file__)==(sys.argv[2]=="base")
+paths=sorted((Path(sys.argv[1])/"specs").glob("*.md"))
+times=[]
+for i in range(-2,15):
+ start=time.perf_counter_ns()
+ plans=[load_plan(path) for path in paths]
+ n=sum(len(u.ui_rules(plan)) for plan in plans)
+ elapsed=(time.perf_counter_ns()-start)/1e6
+ assert len(plans)==95 and sum(len(p.scenarios) for p in plans)==164
+ if i>=0:times.append(elapsed)
+print(sys.argv[2],len(paths),n,round(statistics.median(times),2))
+'@| & $tv - $suite $version
+ if($LASTEXITCODE){throw 'sample'}
+}
+```

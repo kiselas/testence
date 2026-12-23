@@ -1,5 +1,12 @@
 # Roadmap
 
+[S8-235](../audits/2026-12-23/together/ownership.md) · Reviewed rules
+can now bind an observation and each action to a prior browser context.
+The checker caught 16 of 16 swaps. Across four fresh processes per
+revision, the median time to load and validate 95 existing plans fell
+from 53.19 to 49.85 ms. Next, expose structured reasons for a missing
+or mismatched context without including raw device IDs.
+
 [S8-232–234](../audits/2026-12-23/together/actors.md) · Bind each action
 to a participant and the start of the current operation. On copied logs
 the prototype caught 16 context swaps that escaped UI policy checks.
