@@ -1,5 +1,15 @@
 # Roadmap
 
+[S8-222](../audits/2026-12-23/loyalty/row.md) · P0 for S8-119.
+On an already-ready row, one simultaneous selector improved the median
+from 7.32 to 2.93 ms across 400 pairs and caught split-frame success.
+Next preserve per-property proof IDs, challenge one field and classify
+replacement delays under load.
+
+[S8-221](../audits/2026-12-23/loyalty/limits.md) · Confirmed guest-only
+422s across four roles. A separate injected failure preserved ND-063.
+Next distinguish pending requests and unlabeled 404s without a fixed wait.
+
 [S8-220](../audits/2026-12-23/loyalty/signals.md) · Two contexts, one
 route. Ten pairs kept the guest's 422 and 401 separate. Snapshot and
 serialization took a median 0.0644 ms. Next test four roles and measure

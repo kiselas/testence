@@ -1,5 +1,9 @@
 # NextDish · loyalty, effective controls and QR capture
 
+[S8-222](row.md) compares four engine reads with simultaneous row conditions.
+
+[S8-221](limits.md) verifies four roles and preserves a real failure under a control.
+
 [S8-220](signals.md) measures opt-in diagnostics on two Chromium contexts.
 
 [S8-219](privacy.md) covers four sessions, lost mobile events and swapped dependencies.
