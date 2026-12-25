@@ -264,3 +264,71 @@ def test_review_checks_client_writes_from_each_window_start(project, both, metho
         else:
             aid = "a.one" if pos <= checks[0] else "a.two"
             assert len(errors) == 1 and f"{aid}: unexpected test API request" in errors[0]
+
+
+@pytest.mark.parametrize("method", ["fill", "click"])
+@pytest.mark.parametrize("fault", ["absent", "false", "count", "nested", "missing_flags", "flags"])
+def test_approved_gestures_require_complete_leaf_evidence(project, both, method, fault):
+    run = LoadedRun.from_events(load_run(Path(both["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    start, end = [e for e in run.events if e.get("operation", {}).get("method") == method][-2:]
+    if fault == "absent":
+        del end["children"]
+    elif fault == "false":
+        end["children"] = False
+    elif fault == "count":
+        end["children"] = 1
+    elif fault == "missing_flags":
+        del start["weakenings"]
+    elif fault == "flags":
+        start["weakenings"] = False
+    else:
+        pos = run.events.index(end)
+        run.events[pos:pos] = [
+            {**edge, "step": "s999", "operation": {}, "target": "other", "depth": 1}
+            for edge in (start, end)
+        ]
+    assert any(
+        f"a.two: missing ordered UI action {method}" in e for e in ui_plan_errors(run, approved)
+    )
+
+
+@pytest.mark.parametrize("method", ["click", "fill", "upload", "click_with"])
+def test_client_write_is_detected_inside_a_typed_gesture(project, both, method):
+    from testence.assurance import evaluate_attempt
+
+    events = load_run(Path(both["run_dir"]))
+    terminal = next(e for e in events if e["kind"] == "test.end")
+    start, stop = [e for e in events if e.get("operation", {}).get("method") == "click"][-2:]
+    for e in (start, stop):
+        e["operation"].update(method=method, producer=f"testence.dsl.steps.Actions.{method}")
+    i, j = events.index(start), events.index(stop)
+    for pos in (i, i + 1, j + 1):
+        for verb in ("GET", "HEAD", "OPTIONS", "POST", "DELETE", "PUT", "PATCH", None):
+            event = {**start, "kind": "api.request", "method": verb, "event_id": "controller:9999"}
+            state = evaluate_attempt(events[:pos] + [event] + events[pos:], terminal)
+            if pos == i + 1 and verb not in ("GET", "HEAD", "OPTIONS"):
+                assert state["assurance"] == "unverified"
+                assert (
+                    f"unexpected test API request during UI action: {method}"
+                    in state["assurance_reasons"]
+                )
+            else:
+                assert state["assurance"] == "verified"
+            assert state["observed_required_assertions"] == state["required_assertions"] == 2
+
+
+def test_missing_click_does_not_hide_client_write_during_fill(project, both):
+    run = LoadedRun.from_events(load_run(Path(both["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    fill = [e for e in run.events if e.get("operation", {}).get("method") == "fill"][-2]
+    for e in [e for e in run.events if e.get("operation", {}).get("method") == "click"][-2:]:
+        run.events.remove(e)
+    run.events.insert(
+        run.events.index(fill) + 1,
+        {**fill, "kind": "api.request", "method": "POST", "event_id": "controller:9999"},
+    )
+    errors = ui_plan_errors(run, approved)
+    assert len(errors) == 2
+    assert any("a.two: missing ordered UI action click" in msg for msg in errors)
+    assert any("unexpected test API request during UI action: fill" in msg for msg in errors)

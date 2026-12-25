@@ -204,12 +204,17 @@ def _action_index(
     spans: dict[int, _Span] = {}
     actions: dict[_ActionKey, list[_Span]] = defaultdict(list)
     opened = {}
+    last_edge = -1
     for index, e in enumerate(events):
-        if e["kind"] not in ("step.start", "step.end") or not e.get("step"):
+        if e["kind"] not in ("step.start", "step.end"):
+            continue
+        previous_edge, last_edge = last_edge, index
+        if not e.get("step"):
             continue
         key = (e.get("worker"), e.get("test"), e.get("attempt_id"), e["step"])
         if e["kind"] == "step.start":
-            opened[key] = (index, e)
+            if key not in opened:
+                opened[key] = (index, e)
         elif key in opened:
             first, start = opened.pop(key)
             spans[id(start)] = (first, index)
@@ -221,13 +226,7 @@ def _action_index(
                 start.get("operation") == {**op, "dispatch": "not_called"}
                 and (
                     method != "upload"
-                    or (
-                        op.get("has_paths") is True
-                        and start["operation"].get("has_paths") is True
-                        and start.get("weakenings") == []
-                        and type(e.get("children")) is int
-                        and e["children"] == 0
-                    )
+                    or (op.get("has_paths") is True and start["operation"].get("has_paths") is True)
                 )
                 and op.get("producer") == f"testence.dsl.steps.Actions.{method}"
                 and op.get("dispatch") == "returned"
@@ -236,7 +235,12 @@ def _action_index(
                 and e.get("status") == "ok"
                 and isinstance(start.get("target"), str)
                 and start["target"]
-                and not start.get("weakenings")
+                # A gesture is a leaf. Verify the journal as well as the
+                # count so a nested action cannot pass as its parent.
+                and first == previous_edge
+                and start.get("weakenings") == []
+                and type(e.get("children")) is int
+                and e["children"] == 0
             ):
                 actions[
                     e.get("worker"), e.get("test"), e.get("attempt_id"), method, start["target"]
@@ -304,6 +308,7 @@ def _action_error(
     actions: dict[_ActionKey, list[_Span]],
     events: list[dict[str, Any]],
     writes: Sequence[int] | None = None,
+    unreported: dict[int, str] | None = None,
 ) -> str | None:
     stop = spans.get(id(step))
     if not stop:
@@ -418,6 +423,12 @@ def _action_error(
             # search even when several results share the same first action.
             index = bisect_left(writes, first)
             if index < len(writes) and writes[index] < stop[1]:
+                # This diagnostic covers all writes in the interval. Keep
+                # unrelated gestures available for independent reporting.
+                if unreported:
+                    for position in tuple(unreported):
+                        if first <= position < stop[1]:
+                            del unreported[position]
                 interval = (
                     f"after {previous}" if previous else "during the reviewed actions or result"
                 )
@@ -488,7 +499,8 @@ def _review_plan(
             if terminal.get("status") in ("skipped", "aborted", "not_run"):
                 errors.append(f"{test.nodeid}: approved UI scenario ended as {terminal['status']}")
             interrupted: dict[str, dict[str, Any]] = {}
-            steps = ui_steps(events, interrupted=interrupted)
+            action_writes: dict[int, str] = {}
+            steps = ui_steps(events, interrupted=interrupted, action_writes=action_writes)
             declared = {
                 item["id"]: item
                 for item in starts[0].get("assertions") or ()
@@ -577,7 +589,16 @@ def _review_plan(
                     ):
                         errors.append(f"{label}: expected exact plan value")
                 if index and (rule.get("actions") or "context_from" in rule):
-                    error = _action_error(rule, step, boundaries, seen, *index, events, writes)
+                    error = _action_error(
+                        rule, step, boundaries, seen, *index, events, writes, action_writes
+                    )
                     if error:
                         errors.append(f"{label}: {error}")
+            # Prefer the per-assertion window diagnostic when available.
+            # Even plans without an action rule cannot approve an injected write.
+            if action_writes:
+                methods = ", ".join(sorted(set(action_writes.values())))
+                errors.append(
+                    f"{test.nodeid}: unexpected test API request during UI action: {methods}"
+                )
     return errors

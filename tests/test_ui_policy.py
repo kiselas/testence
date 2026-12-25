@@ -54,8 +54,8 @@ def project(tmp_path_factory):
             pass
 
         def do_GET(self):
-            if self.path in ("/decoy", "/result", "/during"):
-                key = "/api/during" if self.path == "/during" else "/api/decoy"
+            if self.path in ("/decoy", "/result", "/during", "/gesture"):
+                key = "/api/decoy" if self.path == "/result" else "/api" + self.path
                 title = "Saved" if key in records else "Waiting"
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
@@ -84,6 +84,14 @@ def project(tmp_path_factory):
             self.end_headers()
 
     (root / "approved.json").write_text(json.dumps(plan()))
+    # Separate control for a plan that only pins the two observations.
+    observations = plan()
+    observations["id"] = "shop.observations"
+    observations["x-testence-ui"]["a.visible"] = {
+        "check": "expect_text",
+        "target": "testid='message'",
+    }
+    (root / "observations.json").write_text(json.dumps(observations))
     (root / "test_save.py").write_text(r"""import pytest
 from testence.engine import Target
 from testence.oracle import verify
@@ -119,6 +127,20 @@ def test_during(ex,testence_api,monkeypatch):
     monkeypatch.setattr(ex.engine,"expect_text",inject)
     ex.expect_text(Target("testid","message"),"Saved",assertion_id="a.visible",claim_id="visible")
     ex.verify("record",{"id":7},testence_api.get_fresh("/api/during").json,assertion_id="a.stored",claim_id="stored")
+
+@pytest.mark.testence(plan="observations.json",case_id="save",claims=["visible","stored"])
+def test_gesture(ex,testence_api,monkeypatch):
+    assert testence_api.get_fresh("/api/gesture").status == 404
+    ex.goto("/gesture")
+    original = ex.engine.click
+    def inject(*args, **kwargs):
+        original(*args, **kwargs)
+        assert testence_api.post("/api/gesture",{"id":7}).status == 201
+        ex.engine.native_page().reload()
+    monkeypatch.setattr(ex.engine,"click",inject)
+    ex.click(Target("role","button",name="Save"))
+    ex.expect_text(Target("testid","message"),"Saved",assertion_id="a.visible",claim_id="visible")
+    ex.verify("record",{"id":7},testence_api.get_fresh("/api/gesture").json,assertion_id="a.stored",claim_id="stored")
 
 @pytest.mark.testence(plan="approved.json",case_id="save",claims=["visible","stored"])
 def test_relabelled(testence_writer,request):
@@ -472,3 +494,18 @@ def test_save_injected_inside_ui_check_is_not_ui_proof(project):
     assert "a.visible" in counts["assurance_reasons"][0]
     errors = ui_plan_errors(run, load_plan(project / "approved.json"))
     assert len(errors) == 1 and "a.visible: unexpected test API request" in errors[0]
+
+
+def test_client_save_inside_click_invalidates_even_observation_only_review(project):
+    result = debug(project, "test_save.py::test_gesture")
+    assert result["exit_code"] == 0, result["output_tail"]
+    run = LoadedRun.from_events(load_run(Path(result["run_dir"])))
+    test = run.tests[0]
+    assert test.status == "passed" and test.assurance == "unverified"
+    reason = "unexpected test API request during UI action: click"
+    assert reason in test.assurance_reasons
+    assert ui_plan_errors(run, load_plan(project / "observations.json")) == [
+        f"{test.nodeid}: {reason}"
+    ]
+    checks = [(e["assertion_id"], e["outcome"]) for e in run.events if e["kind"] == "assertion"]
+    assert checks == [("a.visible", "passed"), ("a.stored", "passed")]

@@ -240,6 +240,7 @@ def ui_steps(
     events: list[dict[str, Any]],
     *,
     interrupted: dict[str, dict[str, Any]] | None = None,
+    action_writes: dict[int, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Bind UI observations, excluding checks interrupted by test client writes.
 
@@ -250,10 +251,19 @@ def ui_steps(
     grouped: dict[str, dict[str, Any]] = {}
     stack: list[tuple[dict[str, Any], list[dict[str, Any]], int]] = []
     writes = 0
-    for event in events:
+    for position, event in enumerate(events):
         kind = event.get("kind")
         if kind == "api.request" and event.get("method") not in READ_ONLY_API_METHODS:
             writes += 1
+            if action_writes is not None:
+                # A recorded test-client mutation inside a gesture is
+                # independent of any wider window specified by the plan.
+                for opened, _, _ in reversed(stack):
+                    op = opened.get("operation")
+                    method = op.get("method") if isinstance(op, dict) else None
+                    if method in ("click", "click_with", "fill", "upload"):
+                        action_writes[position] = method
+                        break
             continue
         if kind == "test.end":
             break
@@ -468,7 +478,8 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
     )
     ui = {key for key, spec in declared.items() if spec.get("oracle") == "ui"}
     interrupted: dict[str, dict[str, Any]] = {}
-    steps = ui_steps(events, interrupted=interrupted) if ui else {}
+    action_writes: dict[int, str] = {}
+    steps = ui_steps(events, interrupted=interrupted, action_writes=action_writes) if ui else {}
     unsupported = sorted((ui & observed.keys()) - steps.keys())
     persistence = {
         key: spec["persistence"] for key, spec in inventory.items() if "persistence" in spec
@@ -513,6 +524,11 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
         reasons.append("unknown assertions: " + ", ".join(sorted(set(unknown))))
     if binding_errors:
         reasons.append("assertion binding mismatch: " + ", ".join(binding_errors))
+    if action_writes:
+        reasons.append(
+            "unexpected test API request during UI action: "
+            + ", ".join(sorted(set(action_writes.values())))
+        )
     if interrupted:
         reasons.append(
             "unexpected test API request during UI check: " + ", ".join(sorted(interrupted))
@@ -537,7 +553,7 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
     if execution_status in {"aborted", "not_run", "skipped"}:
         assurance = "inconclusive"
         reasons.append(f"execution ended as {execution_status}")
-    elif integrity or unsupported or read_errors:
+    elif integrity or unsupported or read_errors or action_writes:
         assurance = "unverified"
     elif any(event.get("outcome") == "failed" for event in valid_events):
         if duplicates or unknown or binding_errors or digest_errors:

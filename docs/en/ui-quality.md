@@ -298,6 +298,13 @@ HEAD and OPTIONS are allowed. A write invalidates every observation of
 the same simultaneous snapshot. A skipped, aborted or unexecuted attempt
 cannot cover a reviewed scenario even if observations were recorded.
 
+A test client write inside `click`, `click_with`, `fill` or `upload`
+invalidates assurance for a UI attempt even without an approved action
+list. Observations remain recorded. Each required action needs an explicit
+empty `weakenings` list, an integer zero for `children` and no intervening
+step boundaries. The reviewed interval still determines how to treat
+setup before a gesture and separate API checks afterwards.
+
 For every reviewed list of actions, only GET, HEAD and OPTIONS are
 accepted from the recorded test API client during the action interval.
 With `actions_after` or `transition_from` the interval starts when the
