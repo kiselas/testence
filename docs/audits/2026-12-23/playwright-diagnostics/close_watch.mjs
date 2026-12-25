@@ -9,13 +9,17 @@ const control = process.env.S8299_DELAY;
 if (!out || process.argv[2] !== "run-driver" || !["none", "dispatch", "profile"].includes(control))
   throw Error("Unexpected Playwright driver");
 const events = [];
+const channels = process.env.S8301_CHANNELS === "1" ? await import("./close_channels.mjs") : null;
+const streams = [];
 const start = process.hrtime.bigint();
-const mark = (name) => events.push([name, Number(process.hrtime.bigint() - start)]);
+const now = () => Number(process.hrtime.bigint() - start);
+const mark = (name) => events.push([name, now()]);
 const spawn = cp.spawn;
 cp.spawn = function (file, args, ...rest) {
   const child = spawn.call(this, file, args, ...rest);
   if (!args?.includes("--remote-debugging-pipe")) return child;
   mark("spawn");
+  if (channels) streams.push(channels.monitor(child, now));
   child.once("exit", (code, signal) =>
     mark(code === 0 && signal === null ? "exit" : "abnormal"));
   child.once("close", () => mark("close"));
@@ -48,4 +52,6 @@ fs.promises.rm = async function (dir, ...args) {
 process.once("exit", (code) => {
   mark(code === 0 ? "driver" : "driver.error");
   fs.writeFileSync(out, JSON.stringify(events), { flag: "wx" });
+  if (channels)
+    fs.writeFileSync(path.join(path.dirname(out), "channels.json"), JSON.stringify(streams), { flag: "wx" });
 });

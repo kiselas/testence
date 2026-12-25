@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-301](../audits/2026-12-23/playwright-diagnostics/channels.md) · All 12 guest browsers closed their output streams
+before exit. All six managers closed them afterwards. Both streams
+closed together in the 294 ms tail. The previous 15-second delay
+remains unattributed.
+
 [S8-300](../audits/2026-12-23/playwright-diagnostics/worker.md) · Pytest browser reuse now starts the built-in
 worker without a service context. Ten process pairs saved 15.88%
 through first-page setup and 4.92% for the three-test command.
