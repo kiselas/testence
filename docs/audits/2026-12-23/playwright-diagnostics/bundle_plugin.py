@@ -129,11 +129,16 @@ def pytest_collection_finish(session):
     folder = output / os.environ["ND058_RUN_ID"]
     require(folder.resolve().parent == output.resolve() and folder.is_dir())
     mode = os.environ["S8293_MODE"]
-    if output.name.startswith("s8294-"):
+    manifest = "bundle.json"
+    if output.name.startswith(("s8294-", "s8295-")):
         from bundle_processes import install
 
-        install(session, stand, folder, mode)
-        mode = "built"
+        module = output.name.startswith("s8295-")
+        require(mode in ("serial", "paired") or (module and mode in ("paireddev", "pairedcss")))
+        install(session, stand, folder, "serial" if mode == "serial" else "paired")
+        if mode == "pairedcss":
+            manifest = "private.json"
+        mode = "dev" if module and mode in ("serial", "paireddev") else "built"
     require(mode in ("dev", "built"))
     original = stand.frontend
 
@@ -145,7 +150,7 @@ def pytest_collection_finish(session):
                 output,
                 Path(os.environ["S8293_DIST"]),
                 os.environ["S8293_NONCE"],
-                json.loads((output / "bundle.json").read_text(encoding="utf-8")),
+                json.loads((output / manifest).read_text(encoding="utf-8")),
             )
             server = preview(root, port, dist)
         else:

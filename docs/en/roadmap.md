@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-295](../audits/2026-12-23/playwright-diagnostics/module-replay.md) · Two pairs of 24 NextDish tests took 12.96% less time
+including frontend builds, with paired services and a separate build
+without CSS minification. All 1,063 results matched, including 22
+violations. Database setup and plan preparation were outside the timer.
+Measure the wait for participant updates in CORE-443 next.
+
 [S8-294](../audits/2026-12-23/playwright-diagnostics/paired-services.md) · Added opt-in `testence.services.paired_services`.
 Overlapping two independent API lifetimes cut fixture costs by 37.13%
 and replay time by 21.28% on two NextDish scenarios. All 72 outcomes

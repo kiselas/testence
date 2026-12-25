@@ -1,10 +1,13 @@
 # Fresh pwsh, isolated ND058 worktree, existing local fixture files and dependencies.
 param([Parameter(Mandatory)][string]$Suite,[Parameter(Mandatory)][string]$RunnerPython,
       [Parameter(Mandatory)][string]$Out,[ValidateRange(1,48)][int]$Pairs=6,[switch]$Reverse,
-      [switch]$CompareFrontend,[switch]$Replay)
+      [switch]$CompareFrontend,[switch]$Replay,[ValidateSet('serial','paired','paireddev','pairedcss')][string]$ModuleMode)
 $ErrorActionPreference='Stop'
 $tv=(Resolve-Path $RunnerPython).Path
 $s=(Resolve-Path $Suite).Path
+if($ModuleMode -and (!$Replay -or $Reverse -or $CompareFrontend -or
+    (Split-Path $Out -Leaf) -cnotmatch '^s8295-[a-z0-9]+$')){throw 'Use one module mode on a fresh stand'}
+if((Split-Path $Out -Leaf) -match '^s8295-' -and !$ModuleMode){throw 'Missing module mode'}
 if(Test-Path $Out){throw 'Use a fresh output directory'}
 $output=(New-Item -ItemType Directory -Path $Out).FullName
 if((git -C $s rev-parse HEAD) -ne '135437be8b459b826ef19cc776fbc177b5686580' -or
@@ -28,7 +31,7 @@ try {
         if($LASTEXITCODE){throw $module}
     }
     if($Replay){
-        # Prepare every fixture required by both plans, without replacing stand files.
+        # Prepare every required fixture without replacing stand files.
         @'
 import asyncio
 from pathlib import Path
@@ -82,12 +85,21 @@ asyncio.run(setup())
     Set-Location $s
     if($Replay){
         $env:PYTHONPATH="$PSScriptRoot;$env:PYTHONPATH"
-        & $tv -u "$PSScriptRoot/bundle_replay.py" $output @extra *> "$output/local.log"
+        $runner='bundle_replay.py'
+        if($ModuleMode){
+            $runner='module_replay.py'
+            $extra+=@('--mode',$ModuleMode)
+        }
+        & $tv -u "$PSScriptRoot/$runner" $output @extra *> "$output/local.log"
     }else{
         & $tv -u "$PSScriptRoot/late_field.py" "$output/field" --pairs $Pairs @extra *> "$output/local.log"
     }
     $rc=$LASTEXITCODE
     Get-Content "$output/local.log" | Where-Object {$_ -match '^(verified|fresh|repeat|phase) [a-z0-9 .-]+$'}
+    if($rc -and $Replay -and $runner -eq 'module_replay.py' -and (Test-Path "$output/completed.json")){
+        Write-Warning 'Module failed. Inspect the original run and compare outcomes.'
+        exit $rc
+    }
     if($rc){throw 'Field measurement failed'}
 } finally {
     docker @compose down --volumes *> "$output/stop.log"
