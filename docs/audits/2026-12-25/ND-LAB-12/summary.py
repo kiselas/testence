@@ -13,6 +13,7 @@ def report(label, pairs):
         ("p50", median),
         ("p95", lambda values: quantiles(values, n=20, method="inclusive")[-1]),
         ("total", sum),
+        ("max", max),
     ]:
         stats[name] = [round(fn(x), 3) for x in (a, b)]
     print(
@@ -49,7 +50,24 @@ def main(root):
             report(f"{size}/{metric}", pairs)
 
 
+def after_navigation(root):
+    for stem, n in [("steady", 80), ("tail", 240)]:
+        rows = [
+            json.loads(line)
+            for suffix in ("A", "B")
+            for line in (root / (stem + suffix) / "steady.jsonl").read_text().splitlines()
+        ]
+        for size in (1, 50, 1000):
+            pairs = [tuple(r["arms"]) for r in rows if r["size"] == size]
+            assert len(pairs) == 6 * n
+            report(f"{stem}/{size}", pairs)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
-    main(parser.parse_args().root)
+    parser.add_argument("--steady", action="store_true")
+    args = parser.parse_args()
+    main(args.root)
+    if args.steady:
+        after_navigation(args.root)
