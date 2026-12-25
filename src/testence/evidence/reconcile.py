@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable
 from typing import Any
 
 from testence.assurance import evaluate_attempt
+from testence.identity import UNKNOWN_PROJECT_ID
 from testence.status import normalize_execution_status
 
 _RUN_STATUS_PRIORITY = {
@@ -36,6 +38,96 @@ def _display_name(nodeid: str) -> str:
     return nodeid.rsplit("::", 1)[-1] if "::" in nodeid else nodeid
 
 
+_Selection = tuple[str, str, str, str]
+
+
+def _selection(
+    event: dict[str, Any], declared: dict[_Selection, dict[str, Any]] | None = None
+) -> _Selection | None:
+    key = (
+        str(event.get("project_id") or ""),
+        str(event.get("case_id") or ""),
+        str(event.get("variant_id") or ""),
+        str(event.get("nodeid") or event.get("test") or ""),
+    )
+    if not all(key):
+        return None
+    # A standalone plan may supply the collected project while the writer
+    # retains an unconfigured run envelope. Match only that same declaration,
+    # without changing the project's value on any event.
+    if key[0] == UNKNOWN_PROJECT_ID and declared and isinstance(plan := event.get("plan"), dict):
+        project = plan.get("project_id")
+        digest = event.get("plan_digest")
+        if (
+            isinstance(project, str)
+            and project
+            and project != "legacy"
+            and digest
+            and digest == plan.get("digest")
+        ):
+            candidate = project, key[1], key[2], key[3]
+            row = declared.get(candidate)
+            if row and row.get("plan_digest") == digest and row.get("plan") == plan:
+                return candidate
+    return key
+
+
+class _AttemptHistory:
+    """Each pytest worker runs a whole retry chain before taking its next item."""
+
+    def __init__(self, declared: dict[_Selection, dict[str, Any]]) -> None:
+        self.declared = declared
+        self.active: dict[str, tuple[_Selection, str, str]] = {}
+        self.pending: dict[str, tuple[_Selection, int]] = {}
+        self.errors: list[dict[str, Any]] = []
+
+    def error(self, code: str, reason: str) -> None:
+        self.errors.append({"integrity_code": code, "error": reason})
+
+    def record(self, event: dict[str, Any], duplicate: bool) -> None:
+        worker = str(event.get("worker") or "")
+        attempt = str(event.get("attempt_id") or "")
+        # Direct writers and imported ledgers may use their own attempt protocol.
+        if (
+            event.get("synthetic")
+            or event.get("source_schema")
+            or not attempt.startswith(("attempt-controller-", "attempt-gw", f"attempt-{worker}-"))
+        ):
+            return
+        item = _selection(event, self.declared)
+        proof = str(event.get("proof_id") or "")
+        # Handwritten historical runs can have no proof on either boundary.
+        # A collected pytest case must supply it, and a mismatch always fails.
+        if (
+            not item
+            or not worker
+            or (not proof and item in self.declared)
+            or not attempt.startswith(f"attempt-{worker}-")
+        ):
+            self.error("invalid_attempt", "invalid pytest attempt identity")
+            return
+        if duplicate:
+            self.error("duplicate_attempt", "duplicate pytest attempt boundary")
+        identity = item, attempt, proof
+        if event["kind"] == "test.start":
+            if worker in self.active:
+                self.error("overlapping_attempt", "pytest worker already has an open attempt")
+            self.active[worker] = identity
+            return
+        if self.active.pop(worker, None) != identity:
+            self.error("unpaired_attempt", "pytest outcome does not match its start")
+        previous, count = self.pending.pop(worker, (item, 0))
+        if previous != item:
+            self.error("incomplete_retry", "pytest worker changed selection during a retry")
+        retries = event.get("retries", 0)
+        if event.get("rerun") is True:
+            if event.get("status") not in {"failed", "broken"}:
+                self.error("invalid_retry", "only a failed or broken attempt can be repeated")
+            self.pending[worker] = item, count + 1
+        elif type(retries) is not int or retries != count:
+            self.error("retry_count", "pytest retry count differs from recorded attempts")
+
+
 def _logical_run_status(run_ends: list[dict[str, Any]], statuses: Iterable[str]) -> str:
     recorded = max(
         (str(event.get("run_status") or "unknown") for event in run_ends),
@@ -63,13 +155,15 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     run_ends: list[dict[str, Any]] = []
     selected: dict[str, str] = {}
     selected_details: dict[str, dict[str, Any]] = {}
+    required: Counter[_Selection] = Counter()
+    details: dict[_Selection, dict[str, Any]] = {}
+    history = _AttemptHistory(details)
+    attempt_events: dict[str, list[dict[str, Any]]] = {}
     started: dict[str, dict[str, Any]] = {}
     terminal: dict[str, dict[str, Any]] = {}
     crashes: list[dict[str, Any]] = []
     damage: list[dict[str, Any]] = []
-    aliases: dict[str, str] = {}
-    alias_identity: dict[str, dict[str, Any]] = {}
-    alias_locator: dict[str, str] = {}
+    aliases: dict[str, dict[str, Any]] = {}
 
     for source in events:
         event = dict(source)
@@ -78,6 +172,7 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             run_ends.append(event)
             continue
         if kind == "collection.end":
+            inventory: Counter[_Selection] = Counter()
             for nodeid in event.get("nodeids") or ():
                 key = str(nodeid)
                 selected.setdefault(key, _display_name(key))
@@ -86,20 +181,36 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     continue
                 locator = str(case["nodeid"])
                 selected[locator] = str(case.get("display_name") or _display_name(locator))
-                selected_details[locator] = dict(case)
+                item = _selection(case)
+                if item:
+                    inventory[item] += 1
+                    details[item] = case
+                else:
+                    selected_details[locator] = case
+            # xdist repeats the full inventory per worker. Preserve duplicates
+            # within one inventory without multiplying them by the worker count.
+            required |= inventory
         if kind == "worker.crash":
             crashes.append(event)
         if kind == "ledger.damage":
             damage.append(event)
+        key = ""
         if kind == "test.start":
             key = _case_key(event)
             if key:
                 raw_test = str(event.get("test") or key)
                 locator = str(event.get("nodeid") or raw_test)
-                aliases[raw_test] = key
-                alias_locator[raw_test] = locator
-                alias_identity[raw_test] = {
-                    field: event[field]
+                aliases[raw_test] = event
+                event.setdefault("nodeid", locator)
+                event.setdefault("display_name", _display_name(locator))
+                history.record(event, key in started)
+                started[key] = event
+                selected.setdefault(locator, str(event["display_name"]))
+        elif event.get("test"):
+            raw_test = str(event["test"])
+            start = aliases.get(raw_test)
+            if start is not None:
+                if event.get("source_schema"):
                     for field in (
                         "project_id",
                         "case_id",
@@ -107,39 +218,40 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                         "attempt_id",
                         "proof_id",
                         "parameters",
-                    )
-                    if field in event
-                }
-                event.setdefault("nodeid", locator)
-                event.setdefault("display_name", _display_name(locator))
-                started[key] = event
-                selected.setdefault(locator, str(event["display_name"]))
-        elif event.get("test"):
-            raw_test = str(event["test"])
-            if event.get("source_schema") and raw_test in alias_identity:
-                event.update(alias_identity[raw_test])
-            if raw_test in alias_locator:
-                event.setdefault("nodeid", alias_locator[raw_test])
+                    ):
+                        if field in start:
+                            event[field] = start[field]
+                event.setdefault("nodeid", start["nodeid"] or raw_test)
             if kind in {"test.phase", "test.end"}:
-                key = (
-                    _case_key(event)
-                    if event.get("case_id") and event.get("attempt_id")
-                    else str(event.get("nodeid") or aliases.get(raw_test) or raw_test)
-                )
+                key = _case_key(event)
                 if key:
                     event.setdefault("nodeid", key)
                     locator = str(event.get("nodeid") or raw_test)
-                    event.setdefault("display_name", selected.get(locator, _display_name(locator)))
+                    if "display_name" not in event:
+                        event["display_name"] = selected.get(locator) or _display_name(locator)
                 if kind == "test.end":
                     event["status"] = normalize_execution_status(event.get("status"))
+                    history.record(event, key in terminal)
                     terminal[key] = event
+        if event.get("test"):
+            attempt_events.setdefault(key or _case_key(event), []).append(event)
         normalized.append(event)
 
     template = next((event for event in normalized if event.get("kind") == "run.start"), events[0])
     run_id = str(template.get("run_id") or template.get("run") or "")
     version = template.get("v")
-    last_seq = max((int(event.get("seq") or 0) for event in events), default=0)
-    last_ts = max((str(event.get("ts") or "") for event in events), default="")
+    last_seq = 0
+    last_ts = ""
+
+    def next_sequence() -> int:
+        nonlocal last_seq, last_ts
+        if not last_seq:
+            last_seq = max((int(event.get("seq") or 0) for event in events), default=0)
+            last_ts = max((str(event.get("ts") or "") for event in events), default="")
+        last_seq += 1
+        return last_seq
+
+    missing_attempts: Counter[tuple[str, str, str]] = Counter()
 
     def synthetic(
         nodeid: str,
@@ -147,13 +259,17 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         reason: str,
         identity: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        nonlocal last_seq
-        last_seq += 1
+        seq = next_sequence()
         identity = identity or {}
         case_id = str(identity.get("case_id") or nodeid)
         variant_id = str(identity.get("variant_id") or "default")
-        attempt_id = str(identity.get("attempt_id") or "attempt-not-started-1")
         project_id = str(identity.get("project_id") or template.get("project_id") or "legacy")
+        attempt_id = str(identity.get("attempt_id") or "")
+        if not attempt_id:
+            logical = project_id, case_id, variant_id
+            missing_attempts[logical] += 1
+            attempt_id = f"attempt-not-started-{missing_attempts[logical]}"
+        parameters = identity.get("parameters")
         event: dict[str, Any] = {
             "v": version,
             "run": run_id,
@@ -163,25 +279,28 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "variant_id": variant_id,
             "attempt_id": attempt_id,
             "proof_id": str(identity.get("proof_id") or "unknown"),
-            "parameters": dict(identity.get("parameters") or {}),
-            "event_id": f"reconcile:{last_seq}",
-            "seq": last_seq,
+            "parameters": dict(parameters) if isinstance(parameters, dict) else {},
+            "event_id": f"reconcile:{seq}",
+            "seq": seq,
             "ts": last_ts,
             "kind": "test.end",
             "test": nodeid,
             "nodeid": nodeid,
-            "display_name": selected.get(nodeid, _display_name(nodeid)),
+            "display_name": identity.get("display_name")
+            or selected.get(nodeid, _display_name(nodeid)),
             "status": status,
             "phase": "unknown",
             "duration_ms": 0.0,
             "error": reason,
             "synthetic": True,
         }
-        terminal[_case_key(event)] = event
+        case_key = _case_key(event)
+        terminal[case_key] = event
+        attempt_events.setdefault(case_key, []).append(event)
         return event
 
     crash_reason = "; ".join(str(event.get("error") or "worker crashed") for event in crashes)
-    observed_nodeids = {
+    observed_nodeids = {item[3] for item in required} | {
         str(event.get("nodeid") or event.get("test") or "")
         for event in (*started.values(), *terminal.values())
     }
@@ -213,10 +332,21 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 )
             )
 
-    attempt_events: dict[str, list[dict[str, Any]]] = {}
-    for event in normalized:
-        if event.get("test"):
-            attempt_events.setdefault(_case_key(event), []).append(event)
+    observed: Counter[_Selection] = Counter()
+    for event in terminal.values():
+        if event.get("rerun") is not True and (item := _selection(event, details)):
+            observed[item] += 1
+    for worker, (pending_item, _) in history.pending.items():
+        history.error("incomplete_retry", "pytest retry has no final outcome")
+        # An interrupted retry already contributed its synthetic aborted end.
+        if worker not in history.active or history.active[worker][0] != pending_item:
+            observed[pending_item] += 1
+    damage.extend(history.errors)
+    for missing in (required - observed).elements():
+        normalized.append(
+            synthetic(missing[3], "not_run", "selected test was not started", details[missing])
+        )
+
     for case_key, terminal_event in terminal.items():
         terminal_event.update(evaluate_attempt(attempt_events.get(case_key, []), terminal_event))
 
@@ -237,13 +367,14 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             else:
                 final.pop("duration_ms", None)
     else:
+        seq = next_sequence()
         final = {
             "v": version,
             "run": run_id,
             "run_id": run_id,
             "project_id": str(template.get("project_id") or "legacy"),
-            "event_id": f"reconcile:{last_seq + 1}",
-            "seq": last_seq + 1,
+            "event_id": f"reconcile:{seq}",
+            "seq": seq,
             "ts": last_ts,
             "kind": "run.end",
             "exit_code": -1,

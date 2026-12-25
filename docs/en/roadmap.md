@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-285](../audits/2026-12-23/collection-guard/parallel.md) · Reconciliation detected 48 of 48 mutations of
+a four-worker Chromium run and accepted all 24 shard orders. Exported
+failures follow the next matching final attempt. The faster report
+build for 3,343 tests did not reproduce in the second series.
+Check missing executions per worker under xdist each next.
+
 [S8-284](../audits/2026-12-23/collection-guard/masked.md) · The 3,343 tests produced 3,314 distinct names.
 A serial audit combining project, case, variant and node ID caught all
 36 substitutions and 17 swaps. Check retries and independent worker

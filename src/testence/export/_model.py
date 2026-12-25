@@ -546,24 +546,23 @@ class LoadedRun:
         # Keyed by the worker as well (it prefixes the attempt id): under
         # ``--dist each`` every worker runs the test, and a worker's repeats belong to
         # that worker's final attempt.
-        def lineage(test: Test) -> tuple[str, str, str, str]:
+        def lineage(test: Test) -> tuple[str, str, str, str, str]:
             worker = test.attempt_id.rsplit("-", 1)[0]
-            return (test.project_id, test.case_id, test.variant_id, worker)
+            return (test.project_id, test.case_id, test.variant_id, worker, test.nodeid)
 
-        finals: dict[tuple[str, str, str, str], Test] = {}
-        pending: list[Test] = []
+        # Consume a chain at its next final. Two separate selected items can
+        # share a logical variant and even the same sanitized nodeid.
+        pending: dict[tuple[str, str, str, str, str], list[Test]] = {}
         for test in tests.values():
             if test.rerun:
-                pending.append(test)
+                pending.setdefault(lineage(test), []).append(test)
             else:
-                finals[lineage(test)] = test
-        run.tests = [test for test in tests.values() if not test.rerun]
-        for attempt in pending:
-            final = finals.get(lineage(attempt))
-            if final is None:  # the run ended during a repeat: keep what was recorded
-                run.tests.append(attempt)
-            else:
-                final.reruns.append(attempt)
+                if pending:
+                    test.reruns.extend(pending.pop(lineage(test), ()))
+                run.tests.append(test)
+        # A run can end during a repeat. Keep every unfinished attempt.
+        for attempts in pending.values():
+            run.tests.extend(attempts)
         return run
 
 
