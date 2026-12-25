@@ -14,6 +14,7 @@ from testence.cli import main
 from testence.contracts import load_plan
 from testence.debug import debug
 from testence.export import LoadedRun
+from testence.identity import proof_id
 from testence.loopback import LoopbackHTTPServer
 from testence.metrics import load_run
 from testence.ui_policy import ui_plan_errors, ui_plan_errors_batch
@@ -136,6 +137,24 @@ def real(project):
     return result
 
 
+def test_wrong_proof_does_not_hide_the_missing_independent_read(project, real):
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    test = run.tests[0]
+    original = test.proof_id
+    test.proof_id = "other-proof"
+    run.events = [
+        dict(e, proof_id=test.proof_id) if e.get("proof_id") == original else e
+        for e in run.events
+        if e.get("assertion_id") != "a.stored"
+    ]
+    errors = [
+        f"{test.nodeid}: pytest proof ID does not match the recorded attempt",
+        f"{test.nodeid} / a.stored: missing approved api proof",
+    ]
+    assert ui_plan_errors_batch(run, [approved] * 2) == [errors, errors]
+
+
 def test_batch_preserves_order_repeated_plan_ids_and_all_variants(project, real, tmp_path):
     run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
     approved = load_plan(project / "approved.json")
@@ -153,7 +172,7 @@ def test_batch_preserves_order_repeated_plan_ids_and_all_variants(project, real,
     variant = deepcopy(original)
     variant.name = variant.nodeid = "same-case-second-variant"
     variant.variant_id = "second"
-    variant.proof_id = "other-proof"
+    variant.proof_id = proof_id(run.run_id, variant.case_id, variant.variant_id, variant.attempt_id)
     run.tests.append(variant)
     extra = []
     for event in run.events:

@@ -68,6 +68,39 @@ def proof_id(run_id: str, case_id: str, variant_id: str, attempt_id: str) -> str
     return _digest("|".join((run_id, case_id, variant_id, attempt_id)), prefix="proof")
 
 
+PYTEST_PROOF_ERROR = "pytest proof ID does not match the recorded attempt"
+
+
+def invalid_pytest_proof(start: dict[str, Any], run_id: str, *, collected: bool) -> bool:
+    """Check pytest's binding without imposing its protocol on direct or legacy writers."""
+    if start.get("v") != EVIDENCE_SCHEMA or start.get("source_schema"):
+        return False
+    attempt = start.get("attempt_id")
+    worker = start.get("worker")
+    # A full pytest start also identifies the producer in a partial ledger.
+    pytest_source = "file" in start and "code" in start and "nodeid" in start
+    if not pytest_source and not collected:
+        return False
+    if not pytest_source and not (
+        isinstance(attempt, str)
+        and attempt.startswith(("attempt-controller-", "attempt-gw", f"attempt-{worker}-"))
+    ):
+        return False
+    case = start.get("case_id")
+    variant = start.get("variant_id")
+    return (
+        not run_id
+        or start.get("run_id") != run_id
+        or not isinstance(case, str)
+        or not case
+        or not isinstance(variant, str)
+        or not variant
+        or not isinstance(attempt, str)
+        or not attempt
+        or start.get("proof_id") != proof_id(run_id, case, variant, attempt)
+    )
+
+
 @dataclass(frozen=True)
 class TestIdentity:
     project_id: str

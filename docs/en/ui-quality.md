@@ -303,6 +303,12 @@ and assertions for that attempt. These references use the sequence within
 one ledger. The merged report has a different order. Synthetic outcomes,
 legacy records and ambiguous matches retain the original label.
 
+If the run reports [`pytest_proof`](evidence-schema.md), the proof ID in
+the recording cannot reliably identify the attempt. Compare the worker's
+start and end with the run, case, variant and attempt IDs. Investigate the
+writer before accepting evidence from that run. Replacing the ID in the
+report cannot restore the original binding.
+
 To detect a variant missing from every run, keep a separate [reviewed
 inventory](ci.md) and use `--variant-inventory` with `--quality-mode proven`.
 Derive the expected variants from the agreed cases before running tests.

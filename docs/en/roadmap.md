@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-290](../audits/2026-12-23/collection-guard/proof-binding.md) · Both assurance checks detected all 480 incorrect
+pytest proof bindings, up from 192 without a plan and 288 with a plan.
+For 1,000 successful results the additional work cost 5–11 ms in projection
+and 2–3 ms in plan review. Measure late menu links and repeated checks
+of one attempt across several plans next.
+
 [S8-289](../audits/2026-12-23/collection-guard/one-review.md) · Combining address lookups reduced median review
 time by 26.15% when a new plan rejected 1,000 outcomes after two local
 failures. Results for unchanged plans varied. Next, verify that pytest

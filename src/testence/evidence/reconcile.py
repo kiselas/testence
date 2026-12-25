@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from testence.assurance import evaluate_attempt
-from testence.identity import UNKNOWN_PROJECT_ID
+from testence.identity import PYTEST_PROOF_ERROR, UNKNOWN_PROJECT_ID, invalid_pytest_proof
 from testence.status import normalize_execution_status
 
 _RUN_STATUS_PRIORITY = {
@@ -390,7 +390,6 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         scope not in required or not counts <= required[scope] for scope, counts in observed.items()
     ):
         history.error("each_unexpected", "unexpected outcome in xdist each worker selection")
-    damage.extend(history.errors)
     for scope, expected in required.items():
         for missing in (expected - observed[scope]).elements():
             normalized.append(
@@ -404,7 +403,18 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             )
 
     for case_key, terminal_event in terminal.items():
-        terminal_event.update(evaluate_attempt(attempt_events.get(case_key, []), terminal_event))
+        verdict = evaluate_attempt(attempt_events.get(case_key, []), terminal_event)
+        start = started.get(case_key)
+        if start is not None and invalid_pytest_proof(start, run_id, collected=bool(details)):
+            history.error("pytest_proof", PYTEST_PROOF_ERROR)
+            # Execution and local observations are retained. Nothing from a
+            # different proof can satisfy this attempt's required assertions.
+            if terminal_event.get("status") not in {"aborted", "not_run", "skipped"}:
+                verdict["assurance"] = "unverified"
+            verdict["assurance_reasons"].append(PYTEST_PROOF_ERROR)
+            verdict["observed_required_assertions"] = 0
+        terminal_event.update(verdict)
+    damage.extend(history.errors)
 
     if run_ends:
         final_event: dict[str, Any] = max(

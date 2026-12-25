@@ -80,6 +80,20 @@ pytest-xdist adds under `--dist loadgroup`, remains the source locator. A
 PlanSpec scenario ID is the explicit logical case ID; without a PlanSpec, Testence uses
 a deterministic source-derived fallback that does not promise stability across rename.
 
+For pytest attempts in a `testence/2` run, the reader checks the start against
+`testence.identity.proof_id(run_id, case_id, variant_id, attempt_id)` using the
+run's own ID. It recognizes collected pytest attempts by their worker-specific
+attempt names and also checks full pytest starts with `file`, `code` and
+`nodeid` in partial recordings. Imported legacy events and standalone writers
+with their own attempt protocol retain their previous rules.
+
+A mismatch yields the integrity code `pytest_proof` and makes the run
+`incomplete`. The execution status and raw observations remain available.
+The attempt receives no credit for required assertions. Assurance becomes
+`unverified` except for skipped, aborted or unstarted executions, which remain
+`inconclusive`. The ID check tests consistency within the recording.
+It cannot establish who produced the evidence.
+
 ## Kinds and payloads
 
 | kind | payload fields |

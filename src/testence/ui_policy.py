@@ -19,6 +19,7 @@ from .contracts._validation import known_fields, mapping, text
 from .contracts.plan import PlanSpec
 from .engine import BUILTIN_ENGINE_TYPES
 from .export import LoadedRun, Test
+from .identity import PYTEST_PROOF_ERROR, invalid_pytest_proof
 from .persistence import persistence_errors, persistence_rules
 from .table import declaration as table_declaration
 from .table import validate as validate_table
@@ -454,14 +455,20 @@ def _plan_issues(run: LoadedRun, plans: Sequence[PlanSpec]) -> list[list[str | t
     by_proof: dict[str, list[dict[str, Any]]] = defaultdict(list)
     by_case: dict[tuple[str, str], list[Test]] = defaultdict(list)
     recorded: dict[tuple[str, str], set[str]] = defaultdict(set)
+    collected = False
     for event in run.events:
         if proof_id := event.get("proof_id"):
             by_proof[proof_id].append(event)
             if event["kind"] == "test.start" and isinstance(event.get("plan"), dict):
                 recorded[str(event["plan"].get("id")), str(event.get("case_id"))].add(proof_id)
+        elif not collected and event.get("kind") == "collection.end" and event.get("cases"):
+            collected = True
     for test in run.tests:
         by_case[test.plan_id, test.case_id].append(test)
-    return [_review_plan(run.project_id, plan, by_proof, by_case, recorded) for plan in plans]
+    return [
+        _review_plan(run.project_id, plan, by_proof, by_case, recorded, run.run_id, collected)
+        for plan in plans
+    ]
 
 
 def _review_plan(
@@ -470,6 +477,8 @@ def _review_plan(
     by_proof: Mapping[str, list[dict[str, Any]]],
     by_case: Mapping[tuple[str, str], list[Test]],
     recorded: Mapping[tuple[str, str], set[str]],
+    run_id: str,
+    collected: bool,
 ) -> list[str | tuple[Test, str]]:
     rules = ui_rules(plan)
     persistence = persistence_rules(plan)
@@ -507,6 +516,8 @@ def _review_plan(
                 errors.append((test, ": missing or changed approved UI plan"))
                 continue
             start = starts[0]
+            if invalid_pytest_proof(start, run_id, collected=collected):
+                errors.append((test, f": {PYTEST_PROOF_ERROR}"))
             if (
                 test.project_id != start.get("project_id")
                 or test.case_id != start.get("case_id")
