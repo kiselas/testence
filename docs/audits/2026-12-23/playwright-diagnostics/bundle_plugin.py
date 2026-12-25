@@ -1,0 +1,152 @@
+"""Private pytest plugin and local handoff for a single ND-058 build."""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+from unittest.mock import patch
+
+PORTS = {15158: 18058, 15166: 18066, 15167: 18067}
+PROFILE = {
+    "VITE_INSTANCE_PROFILE": "ru",
+    "VITE_SITE_ROOT_DOMAIN": "nextdish.test",
+    "VITE_METRIKA_COUNTER_ID": "0",
+    "VITE_API_PROXY_TARGET": "http://127.0.0.1:18058",
+}
+WATCH = Path(__file__).with_name("bundle_watch.mjs").resolve().as_uri()
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("Invalid local build or client routing")
+
+
+def receipt(output, dist, nonce):
+    require(re.fullmatch("[0-9a-f]{32}", nonce))
+    require({k: v for k, v in os.environ.items() if k.startswith("VITE_")} == PROFILE)
+    require(dist.is_dir() and not dist.is_symlink() and not dist.is_junction())
+    require(
+        dist.resolve().parent == output.resolve() and re.fullmatch("vite-[0-9a-f]{32}", dist.name)
+    )
+    files = {}
+    for file in sorted(dist.rglob("*")):
+        require(not file.is_symlink() and not file.is_junction())
+        if file.is_file():
+            files[file.relative_to(dist).as_posix()] = hashlib.sha256(file.read_bytes()).hexdigest()
+    require(
+        "index.html" in files and any(k.startswith("assets/") and k.endswith(".js") for k in files)
+    )
+    return dict(nonce=nonce, directory=dist.name, profile=PROFILE, files=files)
+
+
+def checked(output, dist, nonce, expected):
+    require(receipt(output, dist, nonce) == expected)
+    return dist
+
+
+def routes(path, port):
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    require(
+        rows
+        and all(
+            p == PORTS[port] and type(s) is int and k in {"other", "command", "login", "template"}
+            for p, k, s in rows
+        )
+    )
+    return rows
+
+
+@contextmanager
+def preview(root, port, dist):
+    from stand.report_session import wait_ready
+
+    node = shutil.which("node")
+    require(node)
+    # One server per client, with its own Vite cache. The CLI reserves one
+    # preview command per project even when the ports are different.
+    script = (
+        "import { preview } from 'vite';"
+        "const [outDir,port,cacheDir] = process.argv.slice(1);"
+        "await preview({cacheDir,build:{outDir},"
+        "preview:{host:'127.0.0.1',port:Number(port),strictPort:true}});"
+    )
+    argv = [
+        node,
+        "--input-type=module",
+        "--eval",
+        script,
+        str(dist),
+        str(port),
+        str(dist.parent / f"cache-{port}"),
+    ]
+    diagnostic = Path(os.environ["S8293_ROUTES"]).with_suffix(".stderr")
+    with (
+        diagnostic.open("xb") as err,
+        subprocess.Popen(
+            argv,
+            cwd=root / "frontend",
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=err,
+            env={**os.environ, "VITE_API_PROXY_TARGET": f"http://127.0.0.1:{PORTS[port]}"},
+        ) as ui,
+    ):
+        try:
+            try:
+                wait_ready(ui, port)
+            except Exception:
+                print("preview exit", port, ui.poll(), flush=True)
+                raise
+            yield
+        finally:
+            if ui.poll() is None:
+                ui.terminate()
+            ui.wait(timeout=12)
+
+
+@contextmanager
+def watched(server, port, log):
+    require(not log.exists() and not os.environ.get("NODE_OPTIONS"))
+    with ExitStack() as stack:
+        with patch.dict(
+            os.environ, {"NODE_OPTIONS": "--import=" + WATCH, "S8293_ROUTES": str(log)}
+        ):
+            stack.enter_context(server)
+        yield
+    routes(log, port)
+
+
+def pytest_collection_finish(session):
+    from stand import banquet_session as stand
+    from stand.service_environment import require_local_services
+
+    require_local_services()
+    output = Path(os.environ["S8293_OUT"])
+    folder = output / os.environ["ND058_RUN_ID"]
+    require(folder.resolve().parent == output.resolve() and folder.is_dir())
+    mode = os.environ["S8293_MODE"]
+    require(mode in ("dev", "built"))
+    original = stand.frontend
+
+    @contextmanager
+    def frontend(root, *, secondary=False):
+        port = 15167 if secondary else 15166
+        if mode == "built":
+            dist = checked(
+                output,
+                Path(os.environ["S8293_DIST"]),
+                os.environ["S8293_NONCE"],
+                json.loads((output / "bundle.json").read_text(encoding="utf-8")),
+            )
+            server = preview(root, port, dist)
+        else:
+            server = original(root, secondary=secondary)
+        with watched(server, port, folder / f"{port}.jsonl"):
+            yield
+
+    stand.frontend = frontend
+    session.config.add_cleanup(lambda: setattr(stand, "frontend", original))

@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-293](../audits/2026-12-23/playwright-diagnostics/bundle-replay.md) · Sharing one local build across three
+servers reduced two paired replays of CORE-460 and CORE-444 from
+83.70 to 73.57 s (12.10%). All 72 outcomes matched. Both controls
+detected their defects in each mode. Next isolate API setup costs
+and verify the full banquet module.
+
 [S8-292](../audits/2026-12-23/playwright-diagnostics/late-preview.md) · The RU build cut first-visit time through the
 NextDish banquet button checks by 49.56%. A pre-click wait on that
 build added 10.06%. Next verify current-run build handoff to both
