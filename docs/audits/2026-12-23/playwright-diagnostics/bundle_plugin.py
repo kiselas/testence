@@ -130,10 +130,15 @@ def pytest_collection_finish(session):
     require(folder.resolve().parent == output.resolve() and folder.is_dir())
     mode = os.environ["S8293_MODE"]
     manifest = "bundle.json"
-    if output.name.startswith(("s8294-", "s8295-")):
+    if output.name.startswith("s8296-"):
+        from presence_probe import instrument
+
+        require(mode == "pairedcss")
+        instrument(session, folder, os.environ["S8296_TRIAL"])
+    if output.name.startswith(("s8294-", "s8295-", "s8296-")):
         from bundle_processes import install
 
-        module = output.name.startswith("s8295-")
+        module = output.name.startswith(("s8295-", "s8296-"))
         require(mode in ("serial", "paired") or (module and mode in ("paireddev", "pairedcss")))
         install(session, stand, folder, "serial" if mode == "serial" else "paired")
         if mode == "pairedcss":

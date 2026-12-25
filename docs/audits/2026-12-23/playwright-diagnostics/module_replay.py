@@ -14,6 +14,8 @@ from bundle_replay import CLI, login, query, save
 
 CASES = {f"banquets.ru.core-{n}" for n in range(442, 466)}
 MODULE = "test_banquet_template.py"
+INVITATION = MODULE + "::test_banquet_invitation"
+TRIALS = ("plain", "observe", "drop", "late", "missing", "repeat")
 
 
 def inventory(suite):
@@ -54,8 +56,8 @@ def prepare(suite, out):
         require(preflight.check_pair(name, {cid}, validation, ready, config) == plan.digest)
 
 
-def replay(suite, output, mode):
-    name = f"{output.name}-{mode}"
+def replay(suite, output, mode, *, trial=None):
+    name = f"{output.name}-{trial or mode}"
     run = suite / "runs" / name
     folder = output / name
     require(not run.exists() and not (suite / ".local/signals" / name).exists())
@@ -63,6 +65,8 @@ def replay(suite, output, mode):
     print("phase", name, "prepare", flush=True)
     prepare(suite, folder / "plans")
     env = {**os.environ, "ND058_RUN_ID": name, "S8293_MODE": mode}
+    if trial:
+        env["S8296_TRIAL"] = trial
     args = [
         CLI,
         "run",
@@ -70,8 +74,9 @@ def replay(suite, output, mode):
         ".",
         "--run-id",
         name,
+        *(["--control", "missing-organizer"] if trial == "missing" else []),
         "--",
-        MODULE,
+        INVITATION if trial else MODULE,
         "-p",
         "bundle_plugin",
         "--testence-headless",
@@ -90,7 +95,11 @@ def replay(suite, output, mode):
     save(folder / "timing.json", dict(code=result.returncode, ms=elapsed))
     print("exit", name, result.returncode, elapsed, flush=True)
     info = query(folder / "inspection.json", "inspect", str(run))
-    require(info["run_id"] == name and info["tests"] == len(CASES) and not info["integrity_errors"])
+    require(
+        info["run_id"] == name
+        and info["tests"] == (1 if trial else len(CASES))
+        and not info["integrity_errors"]
+    )
     require(result.returncode in (0, 1))
     return result.returncode
 
@@ -119,7 +128,9 @@ def private_build(root, output, nonce):
 
 
 def main(output, dist, mode):
-    require(re.fullmatch("s8295-[a-z0-9]+", output.name) and __debug__)
+    presence = mode == "presence"
+    prefix = "s8296" if presence else "s8295"
+    require(re.fullmatch(prefix + "-[a-z0-9]+", output.name) and __debug__)
     require(not os.environ.get("PYTEST_ADDOPTS") and not os.environ.get("ND_HEAD_TRACE"))
     root = Path(os.environ["ND058_APP_ROOT"])
     suite = root / "tests_e2e" / "testence"
@@ -131,7 +142,9 @@ def main(output, dist, mode):
     nonce = uuid4().hex
     meta = receipt(output, dist, nonce)
     save(output / "bundle.json", meta)
-    private, manifest = private_build(root, output, nonce) if mode == "pairedcss" else (dist, meta)
+    private, manifest = (
+        private_build(root, output, nonce) if mode == "pairedcss" or presence else (dist, meta)
+    )
     os.environ.update(
         S8293_NONCE=nonce,
         S8293_OUT=str(output),
@@ -141,13 +154,16 @@ def main(output, dist, mode):
     )
     # Each invocation owns a fresh stand, including its login quota.
     with login(root, output, checked(output, dist, nonce, meta)):
-        status = replay(suite, output, mode)
+        if presence:
+            statuses = {trial: replay(suite, output, "pairedcss", trial=trial) for trial in TRIALS}
+        else:
+            statuses = {mode: replay(suite, output, mode)}
     checked(output, dist, nonce, meta)
     if private != dist:
         checked(output, private, nonce, manifest)
     routes(output / "15158.jsonl", 15158)
-    save(output / "completed.json", {mode: status})
-    return status
+    save(output / "completed.json", statuses)
+    return max(statuses.values())
 
 
 if __name__ == "__main__":
@@ -155,7 +171,7 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--dist", type=Path, required=True)
     parser.add_argument(
-        "--mode", choices=("serial", "paired", "paireddev", "pairedcss"), required=True
+        "--mode", choices=("serial", "paired", "paireddev", "pairedcss", "presence"), required=True
     )
     args = parser.parse_args()
     sys.exit(main(args.out.resolve(), args.dist.resolve(), args.mode))

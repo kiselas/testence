@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-296](../audits/2026-12-23/playwright-diagnostics/presence.md) · CORE-443 spent 99.22% of four waits before the
+manager received the participant update. Dropped updates, late display
+and a missing second name failed the intended UI assertion. Measure
+preparation of all 24 plans with two independent requests next.
+
 [S8-295](../audits/2026-12-23/playwright-diagnostics/module-replay.md) · Two pairs of 24 NextDish tests took 12.96% less time
 including frontend builds, with paired services and a separate build
 without CSS minification. All 1,063 results matched, including 22

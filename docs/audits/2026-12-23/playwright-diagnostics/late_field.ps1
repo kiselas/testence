@@ -1,13 +1,14 @@
 # Fresh pwsh, isolated ND058 worktree, existing local fixture files and dependencies.
 param([Parameter(Mandatory)][string]$Suite,[Parameter(Mandatory)][string]$RunnerPython,
       [Parameter(Mandatory)][string]$Out,[ValidateRange(1,48)][int]$Pairs=6,[switch]$Reverse,
-      [switch]$CompareFrontend,[switch]$Replay,[ValidateSet('serial','paired','paireddev','pairedcss')][string]$ModuleMode)
+      [switch]$CompareFrontend,[switch]$Replay,[ValidateSet('serial','paired','paireddev','pairedcss','presence')][string]$ModuleMode)
 $ErrorActionPreference='Stop'
 $tv=(Resolve-Path $RunnerPython).Path
 $s=(Resolve-Path $Suite).Path
+$pattern=if($ModuleMode -eq 'presence'){'^s8296-[a-z0-9]+$'}else{'^s8295-[a-z0-9]+$'}
 if($ModuleMode -and (!$Replay -or $Reverse -or $CompareFrontend -or
-    (Split-Path $Out -Leaf) -cnotmatch '^s8295-[a-z0-9]+$')){throw 'Use one module mode on a fresh stand'}
-if((Split-Path $Out -Leaf) -match '^s8295-' -and !$ModuleMode){throw 'Missing module mode'}
+    (Split-Path $Out -Leaf) -cnotmatch $pattern)){throw 'Use one module mode on a fresh stand'}
+if((Split-Path $Out -Leaf) -match '^s829[56]-' -and !$ModuleMode){throw 'Missing module mode'}
 if(Test-Path $Out){throw 'Use a fresh output directory'}
 $output=(New-Item -ItemType Directory -Path $Out).FullName
 if((git -C $s rev-parse HEAD) -ne '135437be8b459b826ef19cc776fbc177b5686580' -or
