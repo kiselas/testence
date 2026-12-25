@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-284](../audits/2026-12-23/collection-guard/masked.md) · The 3,343 tests produced 3,314 distinct names.
+A serial audit combining project, case, variant and node ID caught all
+36 substitutions and 17 swaps. Check retries and independent worker
+order next.
+
 [S8-283](../audits/2026-12-23/collection-guard/sessions.md) · Rotating a secret per test, evidence recording took
 12.84% less time than S8-282 and 19.26% less than 66a0a54. All 12 pairs
 improved in both comparisons. Check identities behind identical masked
