@@ -1,0 +1,56 @@
+# Fresh pwsh, isolated ND058 worktree, existing local fixture files and dependencies.
+param([Parameter(Mandatory)][string]$Suite,[Parameter(Mandatory)][string]$RunnerPython,
+      [Parameter(Mandatory)][string]$Out,[ValidateRange(1,48)][int]$Pairs=6,[switch]$Reverse)
+$ErrorActionPreference='Stop'
+$tv=(Resolve-Path $RunnerPython).Path
+$s=(Resolve-Path $Suite).Path
+if(Test-Path $Out){throw 'Use a fresh output directory'}
+$output=(New-Item -ItemType Directory -Path $Out).FullName
+if((git -C $s rev-parse HEAD) -ne '135437be8b459b826ef19cc776fbc177b5686580' -or
+   (git -C $s status --porcelain) -or !(Test-Path "$s/.local/stand-token")){throw 'Unexpected stand'}
+if(Get-NetTCPConnection -State Listen -LocalPort 55458,55678,56388,15166,18066,18067,15167 -ErrorAction SilentlyContinue){throw 'Stand busy'}
+$env:TESTENCE_DEBUG_PORT='0'
+$env:PYTHONPATH=(Resolve-Path "$s/.local/qr").Path
+. "$s/stand/local.ps1"
+. "$s/stand/credentials.ps1" -AppRoot $Root -RunnerPython $tv
+if(!$env:ND058_APP_PYTHON){throw 'Missing app interpreter'}
+$env:ND058_BANQUET_READS='0'
+$name='s8291-'+[guid]::NewGuid().ToString('N')
+$compose=@('compose','-p',$name,'-f',"$s/stand/compose.yaml")
+Get-Date -Format o
+try {
+    docker @compose up -d --wait --pull never *> "$output/compose.log"
+    if($LASTEXITCODE){throw 'Isolated services failed'}
+    foreach($module in 'alembic','scripts.seed_dev_data'){
+        $extra=@(if($module -eq 'alembic'){'upgrade';'head'})
+        uv run --no-project --python $env:ND058_APP_PYTHON python -m $module @extra *> "$output/$module.log"
+        if($LASTEXITCODE){throw $module}
+    }
+    # team.owner_venue needs the reference reader. Do not write main stand fixture files.
+    @'
+import asyncio
+from tests_e2e.testence.stand.seed_reader import reader, db
+async def setup():
+    url = db.engine.url
+    if (url.host, url.port, url.database, url.username) != ("127.0.0.1",55458,"nd058","nd058"):
+        raise RuntimeError("Unexpected database")
+    try:
+        async with db.AsyncSessionMaker() as session:
+            await reader(session)
+            await session.commit()
+    finally:
+        await db.engine.dispose()
+asyncio.run(setup())
+'@ | uv run --no-project --python $env:ND058_APP_PYTHON python - *> "$output/reader.log"
+    if($LASTEXITCODE){throw 'Reader setup'}
+    $extra=@(if($Reverse){'--reverse'})
+    Set-Location $s
+    & $tv -u "$PSScriptRoot/late_field.py" "$output/field" --pairs $Pairs @extra *> "$output/local.log"
+    $rc=$LASTEXITCODE
+    Get-Content "$output/local.log" | Where-Object {$_ -match '^(verified|fresh|repeat|phase) [a-z0-9 .-]+$'}
+    if($rc){throw 'Field measurement failed'}
+} finally {
+    docker @compose down --volumes *> "$output/stop.log"
+    if($LASTEXITCODE){throw "Check isolated project $name"}
+    Get-Date -Format o
+}

@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-291](../audits/2026-12-23/playwright-diagnostics/late-field.md) · On the first visit to NextDish banquets,
+waiting for attachment saved 6.34% through two button checks. Median
+click time grew on repeat visits. Compare the private Vite server with
+a production build using the default click first.
+
 [S8-290](../audits/2026-12-23/collection-guard/proof-binding.md) · Both assurance checks detected all 480 incorrect
 pytest proof bindings, up from 192 without a plan and 288 with a plan.
 For 1,000 successful results the additional work cost 5–11 ms in projection
