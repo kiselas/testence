@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-299](../audits/2026-12-23/playwright-diagnostics/shutdown.md) · One of 499 browser closes exceeded one second.
+Six CORE-443 runs preserved the three intended failures and left no
+processes in the driver jobs. Omitting the worker's service page cut
+time to the first test page by 17.09% and the three-case cycle by
+6.83% in a local experiment. Check recording and restart before adoption.
+
 [S8-298](../audits/2026-12-23/playwright-diagnostics/deadlines.md) · Testence reports successful checks that consumed
 at least 90% of the timeout. CORE-443 had 202–414 ms left in three
 runs. Investigate Chromium shutdown after a 15.18 s outlier in

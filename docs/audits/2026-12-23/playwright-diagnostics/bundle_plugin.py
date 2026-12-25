@@ -135,6 +135,10 @@ def pytest_collection_finish(session):
 
         require(mode == "pairedcss")
         instrument(session, folder, os.environ["S8296_TRIAL"])
+        if os.environ.get("S8299_CLOSE") == "1":
+            from close_probe import install as watch_close
+
+            watch_close(session, folder)
     if output.name.startswith(("s8294-", "s8295-", "s8296-", "s8297-")):
         from bundle_processes import install
 
