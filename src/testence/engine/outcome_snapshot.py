@@ -14,13 +14,24 @@ from testence.engine.playwright_wait import visible_only
 from testence.engine.protocol import Target
 
 # Every or_ arm runs synchronously in the same isolated selector world.
-# Only Playwright decides visibility, including open shadow roots. Each
-# matching arm records its index and returns no nodes. The final arm emits
-# one detached element so get_attribute reads the completed result without
-# re-reading the page. No page nodes or results survive a completed query.
+# Only Playwright decides visibility, including open shadow roots. Return
+# diagnostics on detached elements, never touching the page. Row snapshots
+# need no accumulator. Other scans reset theirs at the start of each query.
 SELECTOR = """(() => {
+    const fingerprint = __CURRENT_FINGERPRINT__;
     let events, count;
     function queryAll(root, token) {
+        if (token === 'ancestors') {
+            const result = [];
+            for (let p = root; (p = p.parentElement || p.getRootNode().host);) result.push(p);
+            return result;
+        }
+        if (token === 'capture' || token === 'missing') {
+            const result = document.createElement("span");
+            if (token === 'capture')
+                result.setAttribute("data-scan", JSON.stringify(fingerprint(root)));
+            return [result];
+        }
         if (token === 'start' || token === 'preview') {
             events = [];
             count = token === 'preview' ? 0 : undefined;
@@ -34,13 +45,8 @@ SELECTOR = """(() => {
             events = undefined;
             return [result];
         }
-        if (token === 'ancestors') {
-            const result = [];
-            for (let p = root; (p = p.parentElement || p.getRootNode().host);) result.push(p);
-            return result;
-        }
         if (token === 'fingerprint') {
-            events.push(JSON.stringify((__CURRENT_FINGERPRINT__)(root)));
+            events.push(JSON.stringify(fingerprint(root)));
             return [];
         }
         if (count === undefined) events.push(token);
@@ -145,10 +151,19 @@ def fingerprint(scope: Page, locator: Locator, css: str | None = None) -> object
         parents = scope.locator(marker).locator("testence_scan=ancestors")
         rows = parents.and_(scope.locator(row))
         locator = rows.locator(field).and_(scope.locator(field)) if field else rows
-    scan = (
-        scope.locator("testence_scan=start")
-        .or_(locator.first.locator("testence_scan=fingerprint"))
-        .or_(scope.locator("testence_scan=end"))
-    )
+        # In 1.62 or_ visits distinct detached roots in operand order.
+        # Project only the first match, then supply an empty sentinel so
+        # absence completes immediately without a separate start/end scan.
+        scan = (
+            locator.first.locator("testence_scan=capture")
+            .or_(scope.locator("testence_scan=missing"))
+            .first
+        )
+    else:
+        scan = (
+            scope.locator("testence_scan=start")
+            .or_(locator.first.locator("testence_scan=fingerprint"))
+            .or_(scope.locator("testence_scan=end"))
+        )
     raw = scan.get_attribute("data-scan", timeout=500)
     return json.loads(raw) if raw else None

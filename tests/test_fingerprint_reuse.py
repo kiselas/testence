@@ -868,3 +868,42 @@ def test_other_row_grammars_preserve_the_original_locator(browser, monkeypatch, 
     assert reference
     monkeypatch.setattr(Locator, "and_", lambda *a: pytest.fail("unexpected row intersection"))
     assert browser.element_fingerprint(target) == reference
+
+
+def test_row_snapshot_is_fresh_across_navigation_and_context_loss(browser, monkeypatch):
+    from playwright.sync_api import Locator
+
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser.native_page()
+    target = Target("css", 'section:has(strong:text-is("Wanted")) .status')
+    seen = []
+    read = Locator.get_attribute
+
+    def observe(locator, name, **kwargs):
+        seen.append((name, kwargs.get("timeout")))
+        return read(locator, name, **kwargs)
+
+    monkeypatch.setattr(Locator, "get_attribute", observe)
+    try:
+        for i, marker in enumerate(("Wanted", "Other", "Wanted", "Other")):
+            html = f"""<!doctype html><span data-scan='forged'></span>
+                <section><strong>{marker}</strong><span class=status id=row{i}>Status {i}</span></section>"""
+            page.goto("data:text/html," + urllib.parse.quote(html))
+            expected = browser._locate(target).evaluate_all(browser._FIRST_FINGERPRINT) or {}
+            assert expected.get("id") == (f"row{i}" if marker == "Wanted" else None)
+            assert browser.element_fingerprint(target) == expected
+            assert page.locator("[data-scan]").count() == 1
+        assert seen == [("data-scan", 500)] * 4
+
+        def fail(*args, **kwargs):
+            seen.append("lost")
+            raise RuntimeError("destroyed context")
+
+        monkeypatch.setattr(Locator, "get_attribute", fail)
+        monkeypatch.setattr(Locator, "evaluate_all", lambda *a: pytest.fail("unexpected retry"))
+        assert browser.element_fingerprint(target) == {}
+        assert seen[4:] == ["lost"]
+    finally:
+        page.goto("about:blank")
