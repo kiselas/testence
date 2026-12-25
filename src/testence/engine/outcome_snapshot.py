@@ -138,16 +138,22 @@ _LIST = re.compile(
 )
 
 
+def row_parts(css: str) -> tuple[str, str, str | None] | None:
+    """Recognize the measured row shape without inspecting the document."""
+    match = _LIST.fullmatch(css) if ":has(" in css else None
+    return (match[1], match[2], match[3]) if match else None
+
+
 def fingerprint(scope: Page, locator: Locator, css: str | None = None) -> object:
     """Capture a fresh diagnostic while the native locator is still resolved."""
-    parts = _LIST.fullmatch(css) if css and ":has(" in css else None
+    parts = row_parts(css) if css else None
     if parts:
         # Instead of querying every subtree for the same text, intersect
         # marker ancestors with the native row matches. Test all ancestors,
         # not just the nearest row. In Playwright 1.62, and_ filters the
         # RIGHT operand. Put each native query last to preserve its order
         # even for nested rows or markers in an open shadow tree.
-        row, marker, field = parts.groups()
+        row, marker, field = parts
         parents = scope.locator(marker).locator("testence_scan=ancestors")
         rows = parents.and_(scope.locator(row))
         locator = rows.locator(field).and_(scope.locator(field)) if field else rows

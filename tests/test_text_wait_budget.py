@@ -507,3 +507,113 @@ def test_substring_checks_rendered_fragments_and_keeps_contextual_case():
             engine.expect_text(target, "ος", exact=False, timeout_ms=300)
     finally:
         engine.stop()
+
+
+ROW = Target("css", 'li:has(strong:text-is("Wanted")) .status')
+
+
+@pytest.mark.parametrize(
+    "target,native,frame,first",
+    [
+        (ROW, True, False, 99),
+        (ROW, False, False, 15),
+        (ROW, True, True, 15),
+        (Target("css", ROW.value, nth=0), True, False, 15),
+        (Target("css", ROW.value, within=Target("testid", "list")), True, False, 15),
+        (Target("css", 'li:has(strong:text("Wanted")) .status'), True, False, 15),
+        (Target("css", "li .status"), True, False, 15),
+        (Target("text", ROW.value), True, False, 15),
+    ],
+)
+def test_only_measured_row_uses_one_initial_window(monkeypatch, target, native, frame, first):
+    p = Probe(monkeypatch, ready=60)
+    p.target = target
+    p.engine._page = object()
+    p.engine._scope = object() if frame else p.engine._page
+    monkeypatch.setattr(playwright_cdp, "is_scan_css", lambda *_: native)
+    monkeypatch.setattr(playwright_cdp, "text_collection", lambda *args: p)
+    p.check()
+    assert p.budgets == ([99] if first == 99 else [15, 85])
+    assert len(p.filters) == len(p.engine._waits) == 1
+    assert p.now == 60
+
+
+def test_row_window_keeps_original_deadline_and_strict_errors(monkeypatch):
+    p = Probe(monkeypatch, overhead=10)
+    p.target = ROW
+    monkeypatch.setattr(playwright_cdp, "is_scan_css", lambda *_: True)
+    monkeypatch.setattr(playwright_cdp, "text_collection", lambda *args: p)
+    with pytest.raises(AssertionError, match="expected text"):
+        p.check(600)
+    assert p.budgets[:-1] == [99, 200, 250]
+    assert p.budgets[-1] in (21, 22)
+    assert 600 <= p.now <= 611
+    p.budgets.clear()
+    p.failure = Error("strict mode violation")
+    with pytest.raises(Error, match="strict mode violation"):
+        p.check()
+    assert p.budgets == [99]
+
+
+@pytest.mark.parametrize("trace,budget", [(True, 1200), (False, 499), (False, 1200)])
+def test_row_wait_rejects_late_native_success(monkeypatch, trace, budget):
+    p = Probe(monkeypatch)
+    p.target = ROW
+    p.engine._tracing = trace
+    monkeypatch.setattr(playwright_cdp, "is_scan_css", lambda *_: True)
+    monkeypatch.setattr(playwright_cdp, "text_collection", lambda *args: p)
+
+    def complete_late(*, state, timeout):
+        p.budgets.append(timeout)
+        p.now = budget + 1
+
+    monkeypatch.setattr(p, "wait_for", complete_late)
+    with pytest.raises(AssertionError, match="expected text") as exc:
+        p.check(budget)
+    assert isinstance(exc.value.__cause__, PlaywrightTimeout)
+    assert p.budgets == ([budget] if trace or budget < 500 else [99])
+    assert len(p.engine._waits) == 1 and not p.engine._waits[0]["ok"]
+
+
+def test_live_row_wait_rejects_neighbor_hidden_text_and_ambiguity(monkeypatch):
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    engine = PlaywrightCdpEngine(headed=False, debug_port=0)
+    try:
+        engine.start()
+        page = engine.native_page()
+        page.set_content("""<!doctype html><ul>
+            <li><strong>Other</strong><span class=status>Ready</span></li>
+            <li><strong>Wanted</strong><span class=status id=state><span hidden>Ready</span></span></li>
+            </ul>""")
+        probes = []
+        original = engine._wait_for_node
+
+        def observe(locator, state, timeout_ms, *, text):
+            probes.append((timeout_ms, text))
+            return original(locator, state, timeout_ms, text=text)
+
+        monkeypatch.setattr(engine, "_wait_for_node", observe)
+        with pytest.raises(AssertionError, match="expected text"):
+            engine.expect_text(ROW, "Ready", timeout_ms=650)
+        assert probes[0] == (99, True)
+        page.evaluate("""() => {
+            const state = document.querySelector('#state')
+            state.textContent = 'Ready'
+            state.after(state.cloneNode(true))
+        }""")
+        probes.clear()
+        with pytest.raises(Error, match="strict mode violation"):
+            engine.expect_text(ROW, "Ready", timeout_ms=1500)
+        assert probes == [(99, True)]
+        page.evaluate("""() => {
+            const state = document.querySelector('#state')
+            state.nextElementSibling.remove()
+            state.textContent = 'Pending'
+            setTimeout(() => { state.textContent = 'Ready' }, 160)
+        }""")
+        engine.expect_text(ROW, "Ready", timeout_ms=1500)
+        assert page.locator("#state").inner_text() == "Ready"
+    finally:
+        engine.stop()

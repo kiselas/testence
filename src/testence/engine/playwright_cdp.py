@@ -88,6 +88,9 @@ _LONG_VISIBILITY_WINDOWS = (_LONG_VISIBILITY_MS,) * 3
 # The 1.49.0 driver polls at 0, 20, 70, 170 and 270 ms, then every
 # 500 ms. Bound the last gap in each slice and cap extra calls at 10 s.
 _FIXED_BACKOFF_WINDOWS = (375,) * 21
+# Playwright 1.62 introduces a 20 ms pause when a probe reaches
+# 100 ms. Keep fast polling while giving an expensive row time to resolve.
+_ROW_TEXT_WINDOWS = (99, 200)
 #: Any scheme means the caller addressed a document directly: http(s), file, data,
 #: about. Matching only "http"/"file:" prefixed base_url onto everything else.
 _URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -1801,6 +1804,7 @@ class PlaywrightCdpEngine(Engine):
         *,
         text: bool = False,
         outcome: bool = False,
+        row_text: bool = False,
     ) -> None:
         """Bound early backoff on a read-only condition under one deadline."""
         # A native wait backs off enough to miss hundreds of milliseconds
@@ -1819,7 +1823,10 @@ class PlaywrightCdpEngine(Engine):
         # debounced and server-driven UI. Bound the total number of calls.
         # A text update often lands just after the first selector lookup.
         # Split the first window so a fresh read can begin before backoff.
-        early = (15, 85) if text else (100,)
+        # A row search can itself exceed 15 ms even when already ready.
+        early: tuple[int, ...] = (15, 85, 100, 100) if text else (100, 100, 100)
+        if text and row_text:
+            early = _ROW_TEXT_WINDOWS
         # Playwright 1.62 backs off to 50 ms for a 250 ms budget.
         # Keep one more window at 20 ms polls for delayed outcomes,
         # then return to the cheaper cadence for long waits.
@@ -1831,7 +1838,7 @@ class PlaywrightCdpEngine(Engine):
                 if has_fixed_visibility_backoff(locator)
                 else _LONG_VISIBILITY_WINDOWS
             )
-        for window in (*early, 100, 100, first_late, 250, 250, 250, 250, 250, *tail):
+        for window in (*early, first_late, 250, 250, 250, 250, 250, *tail):
             if remaining <= window or (window == _LONG_VISIBILITY_MS and remaining < 2500):
                 break
             try:
@@ -1859,11 +1866,20 @@ class PlaywrightCdpEngine(Engine):
             deadline = time.monotonic() + budget / 1000
             try:
                 matcher: Any = re.compile(rf"^\s*{re.escape(text)}\s*$") if exact else text
-                locator = self._locate(target).filter(has_text=matcher)
+                source = self._locate(target)
+                locator = source.filter(has_text=matcher)
                 combined = text_collection(self._scope, target, locator, text, exact)
                 if combined is not None:
+                    row = (
+                        target.kind == "css"
+                        and self._scope is self._page
+                        and target.within is None
+                        and target.nth is None
+                        and outcome_snapshot.row_parts(target.value) is not None
+                        and is_scan_css(source, target.value)
+                    )
                     remaining = self._remaining_read_budget(deadline, budget, "rendered text")
-                    self._wait_for_visibility(combined, remaining, text=True)
+                    self._wait_for_visibility(combined, remaining, text=True, row_text=row)
                     if budget and time.monotonic() > deadline:
                         raise PlaywrightTimeoutError("late rendered text")
                     return
