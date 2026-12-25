@@ -2096,6 +2096,16 @@ def _first_navigation(
             break
 
 
+def _start_browser_owner(owner: Engine) -> None:
+    from testence.engine.playwright_cdp import PlaywrightCdpEngine
+
+    # Subclasses and third-party wrappers may rely on their own start contract.
+    if type(owner) is PlaywrightCdpEngine:
+        owner._start(browser_only=True)
+    else:
+        owner.start()
+
+
 @pytest.fixture(scope="session")
 def _testence_browser_owner(
     testence_settings: Settings,
@@ -2105,7 +2115,7 @@ def _testence_browser_owner(
     try:
         try:
             with _lifecycle_phase(testence_writer, "", "browser.worker_start"):
-                owner.start()
+                _start_browser_owner(owner)
         finally:
             _engine_phase_notes(testence_writer, "", owner, "browser.worker_start")
         yield owner
@@ -2157,7 +2167,7 @@ def testence_engine(
             try:
                 with _lifecycle_phase(testence_writer, test_id, "browser.worker_restart"):
                     owner.stop()
-                    owner.start()
+                    _start_browser_owner(owner)
             finally:
                 _engine_phase_notes(
                     testence_writer, "", owner, "browser.worker_restart", start=mark

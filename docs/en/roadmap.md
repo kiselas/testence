@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-300](../audits/2026-12-23/playwright-diagnostics/worker.md) · Pytest browser reuse now starts the built-in
+worker without a service context. Ten process pairs saved 15.88%
+through first-page setup and 4.92% for the three-test command.
+CORE-443 startup took 11.12% less time. Total command time rose
+6.47% including a 15-second delay between child exit and close.
+
 [S8-299](../audits/2026-12-23/playwright-diagnostics/shutdown.md) · One of 499 browser closes exceeded one second.
 Six CORE-443 runs preserved the three intended failures and left no
 processes in the driver jobs. Omitting the worker's service page cut

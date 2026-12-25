@@ -191,6 +191,19 @@ failures are grouped. Compare whole runs as well as fixture timings.
 | `--testence-allure-results DIR`, `--testence-empty-testplan`, `--testence-testplan-unresolved` | Allure and TestOps |
 | `--testence-full-trace` | keep every traceback frame |
 
+### Worker startup with browser reuse
+
+With `--testence-browser-reuse` or `extra.browser_reuse: true`, the built-in
+Playwright engine starts a browser without a service context or page. This also
+applies when a test deadline forces a worker browser restart. The worker still
+owns the driver and browser. Test contexts retain their own setup, tracing,
+video policy and cleanup. Page reuse remains a separate setting.
+
+In the timing report, a worker launch has no context or page samples.
+Compare `browser.worker_start` plus the first `context.fresh` when measuring
+startup. The first page may take longer to create. Custom engines keep their
+own startup contract.
+
 ## `testence.json`
 
 Fields: `base_url`, `project_id`, `api_prefix`, `auth`, `login_path`, `api_login_path`,

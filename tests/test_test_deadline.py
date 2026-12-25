@@ -102,6 +102,19 @@ def outcome(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFac
     extra = ["--testence-browser-reuse"] if request.param == "reuse" else []
     started = time.monotonic()
     result, events = _run(project, *extra)
+    if request.param == "reuse":
+        # A killed driver must restart as an owner, without a spare page.
+        launches = [e for e in events if e.get("lifecycle_phase") == "browser.launch"]
+        assert [(e["nested_in"], e["ok"]) for e in launches] == [
+            ("browser.worker_start", True),
+            ("browser.worker_restart", True),
+        ]
+        for phase in ("context.create", "page.create"):
+            assert [
+                (e["test"].rsplit("::", 1)[-1], e["ok"])
+                for e in events
+                if e.get("lifecycle_phase") == phase
+            ] == [("test_c_stuck_in_the_driver", True), ("test_d_a_browser_after_the_kill", True)]
     return result, events, time.monotonic() - started
 
 
