@@ -295,6 +295,14 @@ the plan and binds UI observations and linked reads to the same attempt.
 A repeated assertion ID or a second variant borrowing the first one's result
 fails review. An earlier failed attempt may appear under its final result.
 
+When multiple results have the same sanitized test name, a message in
+`quality.errors` can include a reference such as `[gw3:37]`. In that run,
+find the `test.end` event with `seq` 37 in `run-gw3.jsonl`. For
+`[controller:37]`, use `run.jsonl`. Follow its `proof_id` to the steps
+and assertions for that attempt. These references use the sequence within
+one ledger. The merged report has a different order. Synthetic outcomes,
+legacy records and ambiguous matches retain the original label.
+
 To detect a variant missing from every run, keep a separate [reviewed
 inventory](ci.md) and use `--variant-inventory` with `--quality-mode proven`.
 Derive the expected variants from the agreed cases before running tests.

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from testence._outcome_labels import OutcomeLabels
 from testence.contracts.versions import CI_RECEIPT_SCHEMA, DELIVERY_RECEIPT_SCHEMA
 from testence.controls import evaluate_negative_proof, run_control
 from testence.export import LoadedRun
@@ -294,35 +295,44 @@ def evaluate_ci(
         )
     # A pass after a repeat (--testence-reruns) is reported as flaky, never as a
     # clean pass; `fail` makes it a quality failure.
-    flaky_tests = [test.nodeid for test in run.tests if test.flaky]
+    labels = OutcomeLabels(run)
+    flaky_tests = []
+    disallowed = []
+    unverified = []
+    check_proof = quality_mode in {"assurance", "proven"}
+    for test in run.tests:
+        if test.flaky:
+            flaky_tests.append(test.nodeid)
+        if test.status not in {"passed", "skipped"}:
+            disallowed.append(labels(test))
+        if check_proof and test.assurance != "verified":
+            unverified.append(labels(test))
     if flaky_tests and flaky == "fail":
-        quality_errors.append("flaky: passed only after a rerun: " + ", ".join(flaky_tests))
-    disallowed = [test.nodeid for test in run.tests if test.status not in {"passed", "skipped"}]
+        failures = ", ".join(labels(test) for test in run.tests if test.flaky)
+        quality_errors.append("flaky: passed only after a rerun: " + failures)
     if disallowed:
         quality_errors.append("non-passing execution: " + ", ".join(disallowed))
-    if quality_mode in {"assurance", "proven"}:
-        unverified = [test.nodeid for test in run.tests if test.assurance != "verified"]
-        if unverified:
-            quality_errors.append("unverified proof: " + ", ".join(unverified))
-            for test in run.tests:
-                for reason in test.assurance_reasons:
-                    if ui_plan is None and reason.startswith("unverified persistence "):
-                        quality_errors.append(f"{test.nodeid}: {reason}")
-                    if reason.startswith("missing bound UI check step"):
-                        quality_errors.append(
-                            f"{test.nodeid}: {reason}. Bind a browser check such as "
-                            "ex.expect_text. A dictionary comparison cannot prove UI state."
-                        )
+    if unverified:
+        quality_errors.append("unverified proof: " + ", ".join(unverified))
+        for test in run.tests:
+            for reason in test.assurance_reasons:
+                if ui_plan is None and reason.startswith("unverified persistence "):
+                    quality_errors.append(f"{labels(test)}: {reason}")
+                if reason.startswith("missing bound UI check step"):
+                    quality_errors.append(
+                        f"{labels(test)}: {reason}. Bind a browser check such as "
+                        "ex.expect_text. A dictionary comparison cannot prove UI state."
+                    )
     reviewed = None
     if ui_plan is not None:
         from .contracts import load_plan
-        from .ui_policy import ui_plan_errors
+        from .ui_policy import review_ui_plans
 
         if quality_mode == "execution":
             raise CIError("--ui-plan requires assurance or proven")
         try:
             approved = load_plan(ui_plan)
-            quality_errors.extend(ui_plan_errors(run, approved))
+            quality_errors.extend(review_ui_plans(run, [approved], labels)[0])
             reviewed = {
                 "id": approved.id,
                 "digest": approved.digest,

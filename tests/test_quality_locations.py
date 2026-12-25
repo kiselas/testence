@@ -1,0 +1,220 @@
+"""A quality failure should identify its own final event without printing parameters."""
+
+import json
+from copy import deepcopy
+
+import pytest
+
+from testence import ci
+from testence.contracts import load_plan
+from testence.export import LoadedRun
+from testence.ui_policy import ui_plan_errors, ui_plan_errors_batch
+from tests.test_reconcile_variants import NAME, attempt, case
+from tests.test_ui_policy import plan
+
+
+def fixture(worker="gw3", other="gw0", *, same=True, retry=False):
+    a = case("synthetic-private")
+    b = case("second", NAME if same else "test_other")
+    rows = [dict(kind="run.start", worker="controller", project_id="shop")]
+    if retry:
+        rows.extend(attempt(a, worker, 1, repeat=True))
+    rows.extend(attempt(a, worker, 1 + int(retry), retries=int(retry)))
+    rows.extend(attempt(b, other, 1))
+    rows.append(dict(kind="run.end", worker="controller", run_status="passed"))
+    for i, e in enumerate(rows, 1):
+        e.update(v="testence/2", run_id="trial", seq=i, event_id=f"{e['worker']}:{i}")
+        if e["kind"] == "test.start":
+            e.update(
+                plan={"id": "shop.save", "digest": "changed"},
+                parameters={"private": "synthetic-private"},
+            )
+    return LoadedRun.from_events(rows)
+
+
+def review(monkeypatch, view, **kwargs):
+    monkeypatch.setattr(ci, "_load_run", lambda *a, **k: view)
+    return ci.evaluate_ci(run_dir=".", run_id="trial", test_exit=0, **kwargs)
+
+
+def test_same_masked_name_has_distinct_locations_on_worker_and_controller(monkeypatch):
+    view = fixture(other="controller")
+    before = deepcopy(view.events)
+    errors = review(monkeypatch, view)["quality"]["errors"]
+    assert errors == [f"unverified proof: {NAME} [gw3:3], {NAME} [controller:5]"]
+    assert "synthetic-private" not in repr(errors)
+    assert view.events == before and all(t.nodeid == NAME for t in view.tests)
+
+
+def test_unique_names_keep_the_original_messages(monkeypatch):
+    view = fixture(same=False)
+    assert review(monkeypatch, view)["quality"]["errors"] == [
+        f"unverified proof: {NAME}, test_other"
+    ]
+
+
+def test_a_successful_neighbour_still_makes_the_failed_label_ambiguous(monkeypatch):
+    view = fixture()
+    view.tests[1].assurance = "verified"
+    receipt = review(monkeypatch, view)
+    assert receipt["final_exit"] == ci.QUALITY_FAILURE_EXIT
+    assert receipt["quality"]["errors"] == [f"unverified proof: {NAME} [gw3:3]"]
+
+
+def test_execution_failure_is_distinguished_without_changing_the_outcome(monkeypatch):
+    view = fixture()
+    view.tests[0].status = "failed"
+    view.events[2]["status"] = "failed"
+    result = review(monkeypatch, view)
+    assert result["quality"]["errors"][0] == f"non-passing execution: {NAME} [gw3:3]"
+    assert result["final_exit"] == ci.QUALITY_FAILURE_EXIT
+
+
+def test_flaky_error_points_to_the_final_and_keeps_raw_flaky_inventory(monkeypatch):
+    view = fixture(retry=True)
+    quality = review(monkeypatch, view, flaky="fail")["quality"]
+    assert quality["flaky"] == [NAME]
+    assert quality["errors"][0] == f"flaky: passed only after a rerun: {NAME} [gw3:5]"
+    assert "gw3:3" not in repr(quality["errors"])
+    assert view.tests[0].reruns[0].status == "failed"
+
+
+def test_repeated_plan_checks_rebuild_locations_after_mutation(tmp_path, monkeypatch):
+    view = fixture()
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan()), encoding="utf-8")
+    approved = load_plan(path)
+    errors = ui_plan_errors(view, approved)
+    assert errors == [
+        f"{NAME} [{ref}]: missing or changed approved UI plan" for ref in ("gw3:3", "gw0:5")
+    ]
+    assert ui_plan_errors_batch(view, [approved] * 3) == [errors] * 3
+    assert review(monkeypatch, view, ui_plan=path)["quality"]["errors"][-2:] == errors
+    view.events[2]["seq"] = 0
+    assert ui_plan_errors(view, approved) == [
+        f"{NAME}: missing or changed approved UI plan",
+        errors[1],
+    ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"seq": True},
+        {"seq": 0},
+        {"seq": 2**63},
+        {"seq": "3"},
+        {"event_id": "synthetic-private"},
+        {"synthetic": True},
+        {"source_schema": "testence/1"},
+        {"v": "testence/1"},
+        {"worker": "synthetic-private", "event_id": "synthetic-private:3"},
+        {"worker": "gw０", "event_id": "gw０:3"},
+        {"worker": "gw0", "event_id": "gw0:3"},
+        {"proof_id": "wrong"},
+        {"case_id": "wrong"},
+        {"variant_id": "other"},
+        {"project_id": "wrong"},
+        {"run_id": "wrong"},
+        {"attempt_id": "wrong"},
+        {"nodeid": "synthetic-private"},
+        {"rerun": True},
+    ],
+)
+def test_bad_event_never_produces_a_reference_or_exposes_a_value(monkeypatch, change):
+    view = fixture()
+    view.events[2].update(change)
+    assert review(monkeypatch, view)["quality"]["errors"] == [
+        f"unverified proof: {NAME}, {NAME} [gw0:5]"
+    ]
+
+
+@pytest.mark.parametrize(
+    "copy",
+    [
+        {},
+        {"kind": "note"},
+        {"kind": "note", "event_id": "broken"},
+        {"kind": "note", "seq": 7},
+        {"seq": 7, "event_id": "gw3:7"},
+        {"seq": 7, "event_id": "gw3:7", "proof_id": "other"},
+        {"seq": 7, "event_id": "gw3:7", "kind": "test.start"},
+        {"seq": 7, "event_id": "gw3:7", "variant_id": "other"},
+    ],
+)
+def test_duplicate_coordinates_or_terminals_are_not_links(monkeypatch, copy):
+    view = fixture()
+    view.events.insert(1, dict(view.events[2], **copy))
+    assert review(monkeypatch, view)["quality"]["errors"] == [
+        f"unverified proof: {NAME}, {NAME} [gw0:5]"
+    ]
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "missing-start",
+        "changed-start",
+        "wrong-worker",
+        "old-format",
+        "missing-proof",
+        "partial-identity",
+    ],
+)
+def test_incomplete_or_disputed_attempt_is_not_a_location(monkeypatch, kind):
+    view = fixture()
+    if kind == "missing-start":
+        view.events.pop(1)
+    elif kind == "changed-start":
+        view.events[1]["proof_id"] = "other"
+    elif kind == "wrong-worker":
+        view.events[1]["worker"] = "gw1"
+    elif kind == "old-format":
+        view.events[1]["source_schema"] = "testence/1"
+    elif kind == "missing-proof":
+        view.tests[0].proof_id = "unknown"
+    elif kind == "partial-identity":
+        view.tests[0].variant_id = ""
+        view.events[1]["variant_id"] = view.events[2]["variant_id"] = ""
+    assert review(monkeypatch, view)["quality"]["errors"] == [
+        f"unverified proof: {NAME}, {NAME} [gw0:5]"
+    ]
+
+
+def test_success_does_not_read_events_for_diagnostics(monkeypatch):
+    view = fixture()
+    for test in view.tests:
+        test.assurance = "verified"
+
+    class Counted(list):
+        reads = 0
+
+        def __iter__(self):
+            self.reads += 1
+            return super().__iter__()
+
+    view.events = Counted(view.events)
+    before = review(monkeypatch, view)
+    assert before["final_exit"] == 0 and not before["quality"]["errors"]
+    # run_control scans for the controller regardless of quality diagnostics.
+    assert view.events.reads <= 1
+
+
+@pytest.mark.parametrize("cut", ["aborted", "not_run"])
+def test_synthetic_outcome_never_points_to_a_real_event(monkeypatch, cut):
+    a, b = case("miss"), case("other")
+    events = [
+        dict(kind="run.start", worker="controller", project_id="shop"),
+        dict(kind="collection.end", worker="gw0", nodeids=[NAME, NAME], cases=[a, b]),
+        *attempt(b, "gw0", 1),
+        *([attempt(a, "gw1", 1)[0]] if cut == "aborted" else []),
+        dict(kind="run.end", worker="controller", run_status="passed"),
+    ]
+    for i, e in enumerate(events, 1):
+        e.update(v="testence/2", run_id="trial", seq=i, event_id=f"{e['worker']}:{i}")
+    view = LoadedRun.from_events(events)
+    assert [t.status for t in view.tests] == ["passed", cut]
+    errors = review(monkeypatch, view)["quality"]["errors"]
+    assert f"non-passing execution: {NAME}" in errors
+    assert f"unverified proof: {NAME} [gw0:4], {NAME}" in errors
+    assert "reconcile:" not in repr(errors)

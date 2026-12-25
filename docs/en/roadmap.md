@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-287](../audits/2026-12-23/collection-guard/locations.md) · Quality errors now point to the exact terminal
+event when sanitized names collide. Both bogus checks among 48 results
+were located. With two missing observations among 1,000 copies the extra
+work took 34–53 ms. Reduce the cost of checking address uniqueness next.
+
 [S8-286](../audits/2026-12-23/collection-guard/each.md) · Detected all 48 missing worker copies under xdist
 each and all 12 missing variants under load. The assurance gate rejected
 both bogus UI checks despite 48 pytest passes. Locate each failure in
