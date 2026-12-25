@@ -1,14 +1,22 @@
 # Fresh pwsh, isolated ND058 worktree, existing local fixture files and dependencies.
 param([Parameter(Mandatory)][string]$Suite,[Parameter(Mandatory)][string]$RunnerPython,
       [Parameter(Mandatory)][string]$Out,[ValidateRange(1,48)][int]$Pairs=6,[switch]$Reverse,
-      [switch]$CompareFrontend,[switch]$Replay,[ValidateSet('serial','paired','paireddev','pairedcss','presence')][string]$ModuleMode)
+      [switch]$CompareFrontend,[switch]$Replay,
+      [ValidateSet('serial','paired','paireddev','pairedcss','presence','preparation')][string]$ModuleMode,
+      [ValidateSet(1,2)][int]$ReadinessWorkers=1)
 $ErrorActionPreference='Stop'
+$standTimer=[Diagnostics.Stopwatch]::StartNew()
 $tv=(Resolve-Path $RunnerPython).Path
 $s=(Resolve-Path $Suite).Path
-$pattern=if($ModuleMode -eq 'presence'){'^s8296-[a-z0-9]+$'}else{'^s8295-[a-z0-9]+$'}
+$pattern=switch($ModuleMode){
+    'presence' {'^s8296-[a-z0-9]+$'}
+    'preparation' {'^s8297-[a-z0-9]+$'}
+    default {'^s8295-[a-z0-9]+$'}
+}
+if($ReadinessWorkers -ne 1 -and (!$ModuleMode -or $ModuleMode -eq 'preparation')){throw 'Unexpected probe workers'}
 if($ModuleMode -and (!$Replay -or $Reverse -or $CompareFrontend -or
     (Split-Path $Out -Leaf) -cnotmatch $pattern)){throw 'Use one module mode on a fresh stand'}
-if((Split-Path $Out -Leaf) -match '^s829[56]-' -and !$ModuleMode){throw 'Missing module mode'}
+if((Split-Path $Out -Leaf) -match '^s829[567]-' -and !$ModuleMode){throw 'Missing module mode'}
 if(Test-Path $Out){throw 'Use a fresh output directory'}
 $output=(New-Item -ItemType Directory -Path $Out).FullName
 if((git -C $s rev-parse HEAD) -ne '135437be8b459b826ef19cc776fbc177b5686580' -or
@@ -89,7 +97,7 @@ asyncio.run(setup())
         $runner='bundle_replay.py'
         if($ModuleMode){
             $runner='module_replay.py'
-            $extra+=@('--mode',$ModuleMode)
+            $extra+=@('--mode',$ModuleMode,'--readiness-workers',"$ReadinessWorkers")
         }
         & $tv -u "$PSScriptRoot/$runner" $output @extra *> "$output/local.log"
     }else{
@@ -105,5 +113,9 @@ asyncio.run(setup())
 } finally {
     docker @compose down --volumes *> "$output/stop.log"
     if($LASTEXITCODE){throw "Check isolated project $name"}
+    if($ModuleMode -and (Test-Path "$output/completed.json")){
+        $standTimer.Stop()
+        $standTimer.ElapsedMilliseconds | Set-Content "$output/stand-ms.txt"
+    }
     Get-Date -Format o
 }

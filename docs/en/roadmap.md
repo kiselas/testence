@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-297](../audits/2026-12-23/playwright-diagnostics/preparation.md) · Two concurrent reviewed GET requests cut time
+to prepare 24 plans by 34.12% over four pairs. With S8-295 in a
+separate pair the full cycle took 341.169 → 296.143 s (−13.20%).
+All 1,063 results matched. Measure remaining time on successful
+waits approaching their deadline next.
+
 [S8-296](../audits/2026-12-23/playwright-diagnostics/presence.md) · CORE-443 spent 99.22% of four waits before the
 manager received the participant update. Dropped updates, late display
 and a missing second name failed the intended UI assertion. Measure

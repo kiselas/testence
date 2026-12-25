@@ -16,6 +16,7 @@ CASES = {f"banquets.ru.core-{n}" for n in range(442, 466)}
 MODULE = "test_banquet_template.py"
 INVITATION = MODULE + "::test_banquet_invitation"
 TRIALS = ("plain", "observe", "drop", "late", "missing", "repeat")
+ORDER = (1, 2, 2, 1, 2, 1, 1, 2)
 
 
 def inventory(suite):
@@ -33,7 +34,8 @@ def inventory(suite):
     }
 
 
-def prepare(suite, out):
+def prepare(suite, out, workers):
+    start = time.perf_counter_ns()
     import preflight
     from stand.readiness_scope import validate
 
@@ -50,20 +52,22 @@ def prepare(suite, out):
         require(settings.extra["readiness"] == config)
         validate(settings.base_url, tuple(config["checks"]))
         validation = plan.summary()
-        ready = prepare_plan(suite / "specs" / name, suite)
+        ready = prepare_plan(suite / "specs" / name, suite, http_workers=workers)
         save(out / (name + "-validate.json"), validation)
         save(out / (name + "-prepare.json"), ready)
         require(preflight.check_pair(name, {cid}, validation, ready, config) == plan.digest)
+    elapsed = time.perf_counter_ns() - start
+    save(out.parent / "prepare-time.json", dict(workers=workers, ns=elapsed))
 
 
-def replay(suite, output, mode, *, trial=None):
+def replay(suite, output, mode, workers, *, trial=None):
     name = f"{output.name}-{trial or mode}"
     run = suite / "runs" / name
     folder = output / name
     require(not run.exists() and not (suite / ".local/signals" / name).exists())
     folder.mkdir()
     print("phase", name, "prepare", flush=True)
-    prepare(suite, folder / "plans")
+    prepare(suite, folder / "plans", workers)
     env = {**os.environ, "ND058_RUN_ID": name, "S8293_MODE": mode}
     if trial:
         env["S8296_TRIAL"] = trial
@@ -127,9 +131,20 @@ def private_build(root, output, nonce):
     return dist, meta
 
 
-def main(output, dist, mode):
+def benchmark(suite, output):
+    for index, workers in enumerate(ORDER):
+        folder = output / f"period-{index}"
+        folder.mkdir()
+        print("phase", folder.name, workers, flush=True)
+        prepare(suite, folder / "plans", workers)
+    # Independent end-to-end trial, outside the paired measurements.
+    return {"plain": replay(suite, output, "pairedcss", 2, trial="plain")}
+
+
+def main(output, dist, mode, workers):
     presence = mode == "presence"
-    prefix = "s8296" if presence else "s8295"
+    prefix = {"presence": "s8296", "preparation": "s8297"}.get(mode, "s8295")
+    require(mode != "preparation" or workers == 1)
     require(re.fullmatch(prefix + "-[a-z0-9]+", output.name) and __debug__)
     require(not os.environ.get("PYTEST_ADDOPTS") and not os.environ.get("ND_HEAD_TRACE"))
     root = Path(os.environ["ND058_APP_ROOT"])
@@ -143,7 +158,9 @@ def main(output, dist, mode):
     meta = receipt(output, dist, nonce)
     save(output / "bundle.json", meta)
     private, manifest = (
-        private_build(root, output, nonce) if mode == "pairedcss" or presence else (dist, meta)
+        private_build(root, output, nonce)
+        if mode in {"pairedcss", "presence", "preparation"}
+        else (dist, meta)
     )
     os.environ.update(
         S8293_NONCE=nonce,
@@ -154,10 +171,14 @@ def main(output, dist, mode):
     )
     # Each invocation owns a fresh stand, including its login quota.
     with login(root, output, checked(output, dist, nonce, meta)):
-        if presence:
-            statuses = {trial: replay(suite, output, "pairedcss", trial=trial) for trial in TRIALS}
+        if mode == "preparation":
+            statuses = benchmark(suite, output)
+        elif presence:
+            statuses = {
+                trial: replay(suite, output, "pairedcss", workers, trial=trial) for trial in TRIALS
+            }
         else:
-            statuses = {mode: replay(suite, output, mode)}
+            statuses = {mode: replay(suite, output, mode, workers)}
     checked(output, dist, nonce, meta)
     if private != dist:
         checked(output, private, nonce, manifest)
@@ -171,7 +192,10 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--dist", type=Path, required=True)
     parser.add_argument(
-        "--mode", choices=("serial", "paired", "paireddev", "pairedcss", "presence"), required=True
+        "--mode",
+        choices=("serial", "paired", "paireddev", "pairedcss", "presence", "preparation"),
+        required=True,
     )
+    parser.add_argument("--readiness-workers", type=int, choices=(1, 2), default=1)
     args = parser.parse_args()
-    sys.exit(main(args.out.resolve(), args.dist.resolve(), args.mode))
+    sys.exit(main(args.out.resolve(), args.dist.resolve(), args.mode, args.readiness_workers))

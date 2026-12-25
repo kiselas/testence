@@ -178,6 +178,18 @@ def audit(suite, output, plans, mode):
     )
     phases.update(api_start=windows["start"], api_stop=windows["stop"])
     phases["with_build"] = timing["ms"] + build
+    prep = folder / "prepare-time.json"
+    total = output / "stand-ms.txt"
+    if prep.exists() or total.exists():
+        assert prep.exists() and total.exists()
+        clock = load(prep)
+        assert type(clock["workers"]) is int and clock["workers"] in (1, 2)
+        assert type(clock["ns"]) is int and clock["ns"] > 0
+        print("readiness workers", name, clock["workers"])
+        phases["prepare"] = clock["ns"] / 1e6
+        phases["with_preparation"] = phases["with_build"] + phases["prepare"]
+        phases["stand"] = int(total.read_text(encoding="utf-8-sig"))
+        assert phases["stand"] >= phases["with_preparation"]
     count, groups = profile(events)
     links = groups["click", "ok", "banquets"]
     assert count == len(CASES) and len(links) == 25
@@ -238,6 +250,15 @@ def main(suite, outputs):
             (candidate_mode,) = load(paired / "completed.json")
             assert candidate_mode in {"paired", "paireddev", "pairedcss"}
         candidate, y, b, v, actual, measured = audit(suite, paired, plans, candidate_mode)
+        assert x.keys() == y.keys() and (not totals[0] or totals[0].keys() == x.keys())
+        if "prepare" in x:
+            import preflight
+            from preparation_compare import period
+
+            config = preflight.readiness_config(suite)
+            assert period(serial / (serial.name + "-serial"), plans, config) == period(
+                paired / (paired.name + "-" + candidate_mode), plans, config
+            )
         assert w == v, (w - v, v - w)
         changed_steps = different_steps(ops, actual)
         assert not changed_steps, changed_steps[:20]
