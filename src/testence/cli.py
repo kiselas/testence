@@ -647,6 +647,12 @@ def main(argv: list[str] | None = None) -> int:
         help="show assertion changes from a plan-bound baseline to this run",
     )
     comparisons.add_argument(
+        "--compare-all",
+        type=Path,
+        metavar="BASELINE",
+        help="compare pytest variants and bound assertions together (exit 1 for any change)",
+    )
+    comparisons.add_argument(
         "--compare-variants",
         type=Path,
         metavar="BASELINE",
@@ -775,6 +781,7 @@ def main(argv: list[str] | None = None) -> int:
             "testence inspect runs/r-local --json",
             "testence inspect runs/r-after --compare runs/r-before",
             "testence inspect runs/r-after --compare-variants runs/r-before",
+            "testence inspect runs/r-after --compare-all runs/r-before",
         ],
         p_timing: ["testence timing runs/r-local", "testence timing runs/r-before runs/r-after"],
         p_cases: [
@@ -1006,6 +1013,21 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "inspect":
+        if args.compare_all is not None:
+            from .variant_comparison import ComparisonError, compare_all, render_all
+
+            try:
+                combined = compare_all(args.compare_all, args.run_dir)
+            except ComparisonError as exc:
+                print(f"combined comparison failed: {exc}", file=sys.stderr)
+                return 2
+            print(
+                json.dumps(combined, separators=(",", ":"))
+                if args.json_output
+                else render_all(combined)
+            )
+            return int(combined["changed"])
+
         if args.compare_variants is not None:
             from .variant_comparison import ComparisonError, compare_variants, render_variants
 

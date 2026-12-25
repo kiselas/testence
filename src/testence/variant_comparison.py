@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from . import comparison
 from .comparison import ComparisonError as ComparisonError
-from .evidence.reader import read_pytest_shards
+from .evidence.reader import order_run_events, read_pytest_shards
 from .evidence.reconcile import reconcile_events
 from .evidence.sanitize import _clip
 from .identity import EVIDENCE_SCHEMA, UNKNOWN_PROJECT_ID
@@ -68,6 +71,10 @@ def _selection(event: Doc, project: str, mode: str | None, workers: int) -> list
 
 
 def _inventory(events: list[Doc]) -> _Inventory:
+    return _validated(events)[0]
+
+
+def _validated(events: list[Doc]) -> tuple[_Inventory, list[Doc]]:
     project, run_id = events[0]["project_id"], events[0]["run_id"]
     if (
         not isinstance(project, str)
@@ -167,7 +174,8 @@ def _inventory(events: list[Doc]) -> _Inventory:
     if selected != outcomes.keys():
         raise ComparisonError("selection and outcomes differ")
     # Use the shared proof, attempt pairing, retry and ledger integrity rules.
-    final = reconcile_events(events)[-1]
+    normalized = reconcile_events(events)
+    final = normalized[-1]
     failed = any(row["status"] in {"failed", "broken"} for row in outcomes.values())
     expected = "failed" if failed else "passed"
     if (
@@ -179,12 +187,13 @@ def _inventory(events: list[Doc]) -> _Inventory:
         or final["reruns"]
     ):
         raise ComparisonError("inconsistent attempts or final status")
-    return _Inventory(project, each, outcomes)
+    return _Inventory(project, each, outcomes), normalized
 
 
-def _read(path: Path, side: str) -> _Inventory:
+@contextmanager
+def _checking(side: str) -> Iterator[None]:
     try:
-        return _inventory(read_pytest_shards(path))
+        yield
     except ComparisonError as exc:
         raise ComparisonError(f"{side}: {exc}") from None
     except (
@@ -199,8 +208,56 @@ def _read(path: Path, side: str) -> _Inventory:
         raise ComparisonError(f"{side}: invalid or unreadable pytest evidence") from None
 
 
+def _read(path: Path, side: str) -> _Inventory:
+    with _checking(side):
+        return _inventory(read_pytest_shards(path))
+
+
+def _read_both(path: Path, side: str) -> tuple[_Inventory, comparison._Replay]:
+    with _checking(side):
+        raw = read_pytest_shards(path)
+        inventory, normalized = _validated(raw)
+        # Physical shard order is required for the inventory. Assertions use
+        # the ordinary time merge, including its tie breaker. Never reread
+        # files or keep two normalized ledgers when those orders differ.
+        ordered = raw.copy()
+        order_run_events(ordered)
+        if ordered != raw:
+            del normalized
+            normalized = reconcile_events(ordered)
+        return inventory, comparison._snapshot(normalized)
+
+
+def compare_all(baseline: Path, current: Path) -> Doc:
+    """Require both comparisons to succeed on the same captured bytes per side."""
+    old, before = _read_both(baseline, "baseline")
+    new, after = _read_both(current, "current")
+    variants = _compare_inventories(old, new)
+    assertions = comparison._compare_replays(before, after)
+    return dict(
+        diagnostic_only=True,
+        changed=bool(variants["changes"] or assertions["changes"]),
+        variants=variants,
+        assertions=assertions,
+    )
+
+
+def render_all(delta: Doc) -> str:
+    summary = "Review changes." if delta["changed"] else "No changes."
+    return "\n\n".join(
+        (
+            f"Variant and assertion comparison. {summary}",
+            render_variants(delta["variants"]),
+            comparison.render_comparison(delta["assertions"]),
+        )
+    )
+
+
 def compare_variants(baseline: Path, current: Path) -> Doc:
-    before, after = _read(baseline, "baseline"), _read(current, "current")
+    return _compare_inventories(_read(baseline, "baseline"), _read(current, "current"))
+
+
+def _compare_inventories(before: _Inventory, after: _Inventory) -> Doc:
     if before.project != after.project or before.each != after.each:
         raise ComparisonError("different projects or incompatible worker scopes")
     old, new = before.outcomes, after.outcomes

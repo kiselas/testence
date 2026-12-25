@@ -1,5 +1,20 @@
 # Roadmap
 
+[S8-306](../audits/2026-12-23/playwright-diagnostics/scale.md) · Four pairs of 1,000 short synthetic UI variants on
+four workers saved 45.18% with Headless Shell, averaging 48.92 seconds
+per run. All 32 injected failures were detected. Comparing both reports
+together saved 43.82% on the first pair of ledgers.
+
+[S8-305](../audits/2026-12-23/playwright-diagnostics/launch.md) · The supported Chromium Headless Shell channel cut
+total time by 22.16% across eight pairs of three tests. Checked
+CDP, emulation, isolation, traces and video. Removing the debug
+port had mixed effects across the two builds.
+
+[S8-304](../audits/2026-12-23/collection-guard/combined.md) · `inspect --compare-all` reads each ledger once
+to compare variants and bound assertions. Two archived NextDish pairs
+took 46–49% less CLI time with a 0.39–0.41 MiB increase in median
+peak working set.
+
 [S8-303](../audits/2026-12-23/collection-guard/variant-comparison.md) · A single read saved 46.98% and 48.29%
 of input preparation time for two reports on two NextDish pairs.
 All 1,063 observations per run matched. Measure memory and worker

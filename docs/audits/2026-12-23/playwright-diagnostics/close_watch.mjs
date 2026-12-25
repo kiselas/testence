@@ -11,6 +11,7 @@ if (!out || process.argv[2] !== "run-driver" || !["none", "dispatch", "profile"]
 const events = [];
 const channels = process.env.S8301_CHANNELS === "1" ? await import("./close_channels.mjs") : null;
 const streams = [];
+const launches = [];
 const start = process.hrtime.bigint();
 const now = () => Number(process.hrtime.bigint() - start);
 const mark = (name) => events.push([name, now()]);
@@ -19,6 +20,14 @@ cp.spawn = function (file, args, ...rest) {
   const child = spawn.call(this, file, args, ...rest);
   if (!args?.includes("--remote-debugging-pipe")) return child;
   mark("spawn");
+  if (process.env.S8305_ARM) {
+    const executable = path.basename(child.spawnfile).toLowerCase();
+    const allowed = ["chrome.exe", "chrome-headless-shell.exe", "headless_shell.exe"];
+    launches.push({
+      executable: allowed.includes(executable) ? executable : "unknown",
+      ports: args.filter(a => a.startsWith("--remote-debugging-port=")).length
+    });
+  }
   if (channels) streams.push(channels.monitor(child, now));
   child.once("exit", (code, signal) =>
     mark(code === 0 && signal === null ? "exit" : "abnormal"));
@@ -52,6 +61,8 @@ fs.promises.rm = async function (dir, ...args) {
 process.once("exit", (code) => {
   mark(code === 0 ? "driver" : "driver.error");
   fs.writeFileSync(out, JSON.stringify(events), { flag: "wx" });
+  if (process.env.S8305_ARM)
+    fs.writeFileSync(path.join(path.dirname(out), "launches.json"), JSON.stringify(launches), { flag: "wx" });
   if (channels)
     fs.writeFileSync(path.join(path.dirname(out), "channels.json"), JSON.stringify(streams), { flag: "wx" });
 });

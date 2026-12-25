@@ -8,6 +8,7 @@ from testence.assurance import POLICY_DIGEST
 from testence.cli import main
 from testence.comparison import ComparisonError, compare_runs
 from testence.evidence.writer import EvidenceWriter
+from testence.identity import proof_id
 
 DIGEST = "sha256:" + "a" * 64
 CHECKS = {"seed": "custom", "screen": "ui", "record": "api", "keyboard": "custom"}
@@ -42,8 +43,22 @@ def attempt(
     number="1",
     digest=DIGEST,
     order=None,
+    pytest_node=None,
 ):
-    test = f"test_save[{variant}]"
+    test = pytest_node or f"test_save[{variant}]"
+    identity = dict(
+        case_id="save",
+        variant_id=variant,
+        attempt_id=number,
+        proof_id=f"{w.run_id}-{variant}-{number}",
+    )
+    if pytest_node is not None:
+        attempt_id = f"attempt-{w.worker or 'controller'}-{number}"
+        identity.update(
+            nodeid=pytest_node,
+            attempt_id=attempt_id,
+            proof_id=proof_id(w.run_id, "save", variant, attempt_id),
+        )
     specs = [
         dict(id=k, claim_id="save", oracle=v, required=k not in optional) for k, v in checks.items()
     ]
@@ -51,12 +66,7 @@ def attempt(
         specs.append(specs[-1])
     w.bind_test(
         test,
-        identity=dict(
-            case_id="save",
-            variant_id=variant,
-            attempt_id=number,
-            proof_id=f"{w.run_id}-{variant}-{number}",
-        ),
+        identity=identity,
         plan={"digest": digest},
         claims=["save"],
         assertions=specs,

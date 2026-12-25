@@ -11,6 +11,26 @@ records — so a call site cannot forget to report, and there is no second versi
 what happened. The reasoning, the alternatives and the tripwires are in
 [ADR-0013](adr/0013-reporting-as-export.md).
 
+## Comparing variants and assertions together
+
+Run `testence inspect runs/after --compare-all runs/before --json` when
+both runs have bound checks. Each ledger file is read once per side.
+The `variants` and `assertions` objects match the two individual reports
+below. Assertion identifiers are included. Expected and actual values
+stay out of the report.
+
+- Exit 0 means no reported changes, even if both runs contain the same failures.
+- Exit 1 means `changed=true`. Inspect both sections. A passing addition,
+  an improved status or a changed assertion within a still failing test
+  all warrant review.
+- Exit 2 means at least one comparison was refused. There is no partial
+  output. For example, repeated executions of a variant in xdist
+  `--dist=each` can be compared by worker with `--compare-variants`
+  but remain ambiguous for bound assertions.
+
+The three flags are mutually exclusive. None establishes a passing run
+or equivalent performance workload.
+
 ## Checking for missing pytest variants
 
 Run `testence inspect runs/after --compare-variants runs/before --json`.
@@ -39,7 +59,7 @@ Ambiguous names leave separate rows. The comparison uses recorded
 identities and cannot distinguish values hidden behind identical evidence.
 
 This diagnostic does not establish assurance or equivalent workload.
-Use `--compare` separately to check bound assertions. In a
+Use `--compare` or `--compare-all` to check bound assertions. In a
 [24-test example](../audits/2026-12-23/collection-guard/variant-comparison.md)
 two assertion outcomes changed while all test statuses stayed the same.
 

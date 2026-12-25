@@ -217,8 +217,10 @@ def _reasons(old: _Check | None, new: _Check | None) -> list[str]:
 
 def compare_runs(baseline: Path, current: Path) -> Doc:
     """Keep only a compact projection of the first ledger while reading the second."""
-    before = _read(baseline, "baseline")
-    after = _read(current, "current")
+    return _compare_replays(_read(baseline, "baseline"), _read(current, "current"))
+
+
+def _compare_replays(before: _Replay, after: _Replay) -> Doc:
     if before.project_id != after.project_id:
         raise ComparisonError("different projects")
     changes = []

@@ -256,9 +256,14 @@ def read_run_ledgers(run_dir: Path | str) -> list[dict[str, Any]]:
     """Read valid records and attach explicit damage events for recoverable faults."""
 
     events = _read_ledgers(Path(run_dir), serial=False)
+    order_run_events(events)
+    return events
+
+
+def order_run_events(events: list[dict[str, Any]]) -> None:
+    """Merge a captured set of worker events in the standard reader order."""
     # ``seq`` restarts per process and is only a stable within-shard order.
     events.sort(key=lambda document: (str(document.get("ts") or ""), int(document.get("seq") or 0)))
-    return events
 
 
 def read_serial_ledger(run_dir: Path | str) -> list[dict[str, Any]]:
