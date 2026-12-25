@@ -24,7 +24,10 @@ def audit(suite, output, reverse):
 
     config = load(suite / "testence.json")
     branch = "collaboration" if reverse else "first"
-    modes = ("built", "dev") if reverse else ("dev", "built")
+    paired = output.name.startswith("s8294-")
+    modes = ("serial", "paired") if paired else ("dev", "built")
+    if reverse:
+        modes = modes[::-1]
     expected = [f"{output.name}-{mode}-{case}" for case in ("pair", branch) for mode in modes]
     assert load(output / "completed.json") == expected
     assert (
@@ -56,6 +59,11 @@ def audit(suite, output, reverse):
             assert info["assurance"] == ({"violated": 1} if control else {"verified": 2})
             assert timing["code"] == int(control is not None)
             cases, events = compare.serial_cases(suite / "runs" / name, control)
+            if paired:
+                from bundle_processes import verify
+
+                spans = verify(load(folder / "api.json"), mode)
+                print("api", name, {k: round(v, 1) for k, v in spans.items()})
             ids = [key for key, variant in cases]
             assert ids == ([TARGETS[branch][0]] if control else list(plan))
             for (key, variant), result in cases.items():
@@ -97,6 +105,8 @@ def audit(suite, output, reverse):
                     )
                     totals[fixture] = round((timed["setup_ns"] + timed["teardown_ns"]) / 1e6, 1)
                 print("phases", name, totals, "calls", [t for k, t in phases if k == "call"])
+                if paired:
+                    totals.update(spans)
                 results[mode] = dict(cases=cases, ms=timing["ms"], **totals)
             summary = []
             for port in [15166] if case == "first" else [15166, 15167]:
@@ -132,7 +142,9 @@ def main(suite, left, right):
     from stand import compare
 
     series = [audit(suite, left, False), audit(suite, right, True)]
-    old = series[0]["dev"]["cases"]
+    modes = ("serial", "paired") if left.name.startswith("s8294-") else ("dev", "built")
+    assert all(set(entry) == set(modes) for entry in series)
+    old = series[0][modes[0]]["cases"]
     for entry in series:
         for item in entry.values():
             new = item["cases"]
@@ -141,15 +153,17 @@ def main(suite, left, right):
             assert not review["changes"] and review["same_proof"] == sum(
                 len(c.required) for c in old.values()
             )
-    for key in ("ms", "setup", "call", "teardown", "_banquet_processes", "banquet_manager", *old):
-        dev, built = [
+    for key in (*(k for k in series[0][modes[0]] if k != "cases"), *old):
+        baseline, candidate = [
             sum(
                 entry[m][key] if isinstance(key, str) else entry[m]["cases"][key].ms
                 for entry in series
             )
-            for m in ("dev", "built")
+            for m in modes
         ]
-        print(key, round(dev, 1), round(built, 1), round(100 * (1 - built / dev), 2))
+        print(
+            key, round(baseline, 1), round(candidate, 1), round(100 * (1 - candidate / baseline), 2)
+        )
 
 
 if __name__ == "__main__":

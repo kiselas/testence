@@ -106,7 +106,7 @@ def replay(output, mode, case):
 
 
 def main(output, dist, reverse):
-    require(re.fullmatch("s8293-[a-z0-9]+", output.name) and __debug__)
+    require(re.fullmatch("s829[34]-[a-z0-9]+", output.name) and __debug__)
     require(not os.environ.get("PYTEST_ADDOPTS") and not os.environ.get("ND_HEAD_TRACE"))
     root = Path(os.environ["ND058_APP_ROOT"])
     require(Path.cwd() == root / "tests_e2e" / "testence")
@@ -132,7 +132,9 @@ def main(output, dist, reverse):
                 )
                 require(data["valid"] if task == "validate" else data["status"] == "ready")
         print("phase plans", flush=True)
-        modes = ("built", "dev") if reverse else ("dev", "built")
+        modes = ("serial", "paired") if output.name.startswith("s8294-") else ("dev", "built")
+        if reverse:
+            modes = modes[::-1]
         names = []
         for case in ("", "collaboration" if reverse else "first"):
             for mode in modes:

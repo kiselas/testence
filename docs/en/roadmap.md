@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-294](../audits/2026-12-23/playwright-diagnostics/paired-services.md) · Added opt-in `testence.services.paired_services`.
+Overlapping two independent API lifetimes cut fixture costs by 37.13%
+and replay time by 21.28% on two NextDish scenarios. All 72 outcomes
+matched. Next compare both optimizations on the 24-test module.
+
 [S8-293](../audits/2026-12-23/playwright-diagnostics/bundle-replay.md) · Sharing one local build across three
 servers reduced two paired replays of CORE-460 and CORE-444 from
 83.70 to 73.57 s (12.10%). All 72 outcomes matched. Both controls

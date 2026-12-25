@@ -140,6 +140,33 @@ document's light DOM.
 | `testence_control` | the negative control of this run, or `None` |
 | `testence_fingerprints` | the element fingerprint store |
 
+### Two independent services
+
+If two independent services dominate setup and cleanup, try
+`testence.services.paired_services` inside the fixture. The example uses
+a project helper `backend(port)` that starts a local process on entry,
+waits for readiness, yields its PID and stops it on exit.
+
+```python
+import pytest
+from testence.services import paired_services
+
+@pytest.fixture(scope="module")
+def servers():
+    with paired_services(backend(18066), backend(18067)) as (first, second):
+        assert first != second
+        yield first, second
+```
+
+Each manager enters and exits on its own thread. Both must implement
+bounded startup, cleanup after partial startup and bounded shutdown.
+The caller waits for both workers to finish, including on failure.
+Use distinct ports per worker. Pass back thread-safe values. Keep browser
+actions, pytest requests and edits to process-wide settings outside the
+service managers. The body runs on the caller's thread. Its exceptions
+do not enter either manager, so avoid transactional contexts. Concurrent
+failures are grouped. Compare whole runs as well as fixture timings.
+
 ## Marker
 
 `@pytest.mark.testence(...)`: `plan`, `claims`, `case_id` (a PlanSpec case);
