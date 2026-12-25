@@ -1,0 +1,268 @@
+"""Directional execution diagnostics for complete single-attempt pytest runs."""
+
+from __future__ import annotations
+
+import re
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any, NamedTuple
+
+from .comparison import ComparisonError as ComparisonError
+from .evidence.reader import read_pytest_shards
+from .evidence.reconcile import reconcile_events
+from .evidence.sanitize import _clip
+from .identity import EVIDENCE_SCHEMA, UNKNOWN_PROJECT_ID
+
+Doc = dict[str, Any]
+_WORKER = re.compile(r"controller|gw(?:0|[1-9][0-9]{0,5})")
+
+
+class _Key(NamedTuple):
+    scope: str
+    case: str
+    nodeid: str
+    variant: str
+
+
+class _Inventory(NamedTuple):
+    project: str
+    each: bool
+    outcomes: dict[_Key, Doc]
+
+
+def _masked(value: str) -> bool:
+    return "<redacted>" in value or "<truncated:" in value
+
+
+def _key(row: Doc, project: str, scope: str) -> _Key:
+    case, nodeid, variant = row["case_id"], row["nodeid"], row["variant_id"]
+    if (
+        row["project_id"] != project
+        or not all(isinstance(s, str) and s.strip() for s in (case, nodeid, variant))
+        or _masked(case)
+        or _masked(variant)
+        or "<truncated:" in nodeid
+    ):
+        raise ComparisonError("incomplete or ambiguous identity")
+    return _Key(scope, case, nodeid, variant)
+
+
+def _selection(event: Doc, project: str, mode: str | None, workers: int) -> list[_Key]:
+    cases = event["cases"]
+    if (
+        not isinstance(cases, list)
+        or not cases
+        or type(event["selected"]) is not int
+        or event["selected"] != len(cases)
+        or event["errors"] != 0
+        or event["deselected"] != 0
+        or event.get("xdist_dist") != mode
+        or type(event.get("xdist_workers", 0)) is not int
+        or event.get("xdist_workers", 0) != workers
+    ):
+        raise ComparisonError("invalid or partial collection")
+    keys = [_key(row, project, "") for row in cases]
+    if len(set(keys)) != len(keys) or event["nodeids"] != [key.nodeid for key in keys]:
+        raise ComparisonError("ambiguous collection or mismatched node IDs")
+    return keys
+
+
+def _inventory(events: list[Doc]) -> _Inventory:
+    project, run_id = events[0]["project_id"], events[0]["run_id"]
+    if (
+        not isinstance(project, str)
+        or not project.strip()
+        or project == UNKNOWN_PROJECT_ID
+        or _masked(project)
+        or not isinstance(run_id, str)
+        or not run_id.strip()
+    ):
+        raise ComparisonError("requires a configured project and run ID")
+    shards: dict[str, list[Doc]] = defaultdict(list)
+    for event in events:
+        worker, seq, kind = event["worker"], event["seq"], event["kind"]
+        if kind in {
+            "collection.error",
+            "collection.skip",
+            "collection.deselected",
+            "testplan.unresolved",
+        }:
+            raise ComparisonError("incomplete collection or unresolved test plan")
+        if (
+            not _WORKER.fullmatch(worker)
+            or type(seq) is not int
+            or seq != len(shards[worker]) + 1
+            or event["event_id"] != f"{worker}:{seq}"
+            or event["v"] != EVIDENCE_SCHEMA
+            or "source_schema" in event
+            or event["run_id"] != run_id
+            or event["project_id"] != project
+            or not isinstance(kind, str)
+            or not kind
+            or kind in {"ledger.damage", "worker.crash"}
+            or event.get("synthetic")
+            or event.get("rerun")
+        ):
+            raise ComparisonError("damaged, synthetic or repeated execution")
+        shards[worker].append(event)
+
+    mode = shards["controller"][0].get("xdist_dist")
+    workers = len(shards) - 1
+    if mode not in (
+        {"load", "loadscope", "loadfile", "loadgroup", "worksteal", "each"} if workers else {None}
+    ):
+        raise ComparisonError("invalid worker layout")
+    each = mode == "each"
+    outcomes: dict[_Key, Doc] = {}
+    selected: set[_Key] = set()
+    reference: list[_Key] = []
+    for worker, shard in shards.items():
+        first, last = shard[0], shard[-1]
+        if (
+            first["kind"] != "run.start"
+            or first.get("control") is not None
+            or first.get("xdist_dist") != mode
+            or last["kind"] != "run.end"
+            or last["collection_errors"] != 0
+            or last["deselected"] != 0
+            or last["reruns"] != 0
+            or type(last["exit_code"]) is not int
+            or last["exit_code"] not in (0, 1)
+            or last["run_status"] != ("failed" if last["exit_code"] else "passed")
+        ):
+            raise ComparisonError("incomplete worker or unsupported exit")
+        executor = worker != "controller" or not workers
+        scope = worker if each else ""
+        collected = False
+        for e in shard[1:-1]:
+            kind = e["kind"]
+            if kind in {"run.start", "run.end"}:
+                raise ComparisonError("duplicate run boundary")
+            if kind == "collection.end":
+                if collected or not executor:
+                    raise ComparisonError("unexpected collection")
+                keys = _selection(e, project, mode, workers)
+                if reference and reference != keys:
+                    raise ComparisonError("workers disagree on selection")
+                reference = keys
+                selected.update((k._replace(scope=scope) for k in keys) if each else keys)
+                collected = True
+            elif kind in {"test.start", "test.end"}:
+                key = _key(e, project, scope)
+                if (
+                    not collected
+                    or key not in selected
+                    or e["test"] != _clip(key.nodeid, 500)
+                    or not re.fullmatch(rf"attempt-{worker}-[1-9][0-9]*", e["attempt_id"])
+                    or not e["proof_id"]
+                ):
+                    raise ComparisonError("invalid attempt or selection")
+                if kind == "test.end":
+                    status = e["status"]
+                    if key in outcomes or status not in {"passed", "failed", "broken", "skipped"}:
+                        raise ComparisonError("duplicate or incomplete outcome")
+                    outcomes[key] = {"event_id": e["event_id"], "status": status}
+        if executor != collected:
+            raise ComparisonError("missing worker collection")
+    if selected != outcomes.keys():
+        raise ComparisonError("selection and outcomes differ")
+    # Use the shared proof, attempt pairing, retry and ledger integrity rules.
+    final = reconcile_events(events)[-1]
+    failed = any(row["status"] in {"failed", "broken"} for row in outcomes.values())
+    expected = "failed" if failed else "passed"
+    if (
+        final.get("integrity_errors")
+        or final["run_status"] != expected
+        or shards["controller"][-1]["run_status"] != expected
+        or final["aborted"]
+        or final["not_run"]
+        or final["reruns"]
+    ):
+        raise ComparisonError("inconsistent attempts or final status")
+    return _Inventory(project, each, outcomes)
+
+
+def _read(path: Path, side: str) -> _Inventory:
+    try:
+        return _inventory(read_pytest_shards(path))
+    except ComparisonError as exc:
+        raise ComparisonError(f"{side}: {exc}") from None
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        LookupError,
+        OverflowError,
+        RecursionError,
+    ):
+        raise ComparisonError(f"{side}: invalid or unreadable pytest evidence") from None
+
+
+def compare_variants(baseline: Path, current: Path) -> Doc:
+    before, after = _read(baseline, "baseline"), _read(current, "current")
+    if before.project != after.project or before.each != after.each:
+        raise ComparisonError("different projects or incompatible worker scopes")
+    old, new = before.outcomes, after.outcomes
+    removed = old.keys() - new.keys()
+    added = new.keys() - old.keys()
+    old_counts = Counter(k[:3] for k in old)
+    new_counts = Counter(k[:3] for k in new)
+    # A unique, unmasked name can explain a missing identity. It never restores it.
+    candidates = {k[:3]: k for k in added if new_counts[k[:3]] == 1 and not _masked(k.nodeid)}
+    paired: set[_Key] = set()
+    changes: list[Doc] = []
+    changed = 0
+    for key, row in old.items():
+        if key in removed:
+            other = candidates.get(key[:3]) if old_counts[key[:3]] == 1 else None
+            if other is None:
+                changes.append(dict(kind="removed", baseline=row))
+            else:
+                paired.add(other)
+                changes.append(dict(kind="variant_id_changed", baseline=row, current=new[other]))
+        elif row["status"] != new[key]["status"]:
+            changed += 1
+            changes.append(dict(kind="status_changed", baseline=row, current=new[key]))
+    changes.extend(
+        dict(kind="added", current=row) for k, row in new.items() if k in added and k not in paired
+    )
+    return dict(
+        diagnostic_only=True,
+        preserved=not removed and not changed and all(new[k]["status"] == "passed" for k in added),
+        baseline=len(old),
+        current=len(new),
+        current_outcomes=dict(Counter(row["status"] for row in new.values())),
+        retained=len(old) - len(removed),
+        removed=len(removed),
+        added=len(added),
+        variant_id_changed=len(paired),
+        status_changed=changed,
+        changes=changes,
+    )
+
+
+def render_variants(delta: Doc) -> str:
+    fields = (
+        "baseline",
+        "current",
+        "retained",
+        "removed",
+        "added",
+        "variant_id_changed",
+        "status_changed",
+    )
+    lines = [
+        "Execution diagnostic only. " + ("Preserved." if delta["preserved"] else "Review changes."),
+        "  ".join(f"{key}={delta[key]}" for key in fields),
+        "Current execution "
+        + "  ".join(f"{key}={value}" for key, value in delta["current_outcomes"].items()),
+    ]
+    for change in delta["changes"]:
+        refs = [
+            f"{side} {change[side]['event_id']} {change[side]['status']}"
+            for side in ("baseline", "current")
+            if side in change
+        ]
+        lines.append(f"{change['kind']} " + " -> ".join(refs))
+    return "\n".join(lines)

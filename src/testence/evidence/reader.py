@@ -287,7 +287,12 @@ def read_serial_ledger(run_dir: Path | str) -> list[dict[str, Any]]:
     return events
 
 
-def _read_ledgers(root: Path, *, serial: bool) -> list[dict[str, Any]]:
+def read_pytest_shards(run_dir: Path) -> list[dict[str, Any]]:
+    """Keep physical order for per-worker checks and bind addresses to shard files."""
+    return _read_ledgers(run_dir, serial=False, pytest_shards=True)
+
+
+def _read_ledgers(root: Path, *, serial: bool, pytest_shards: bool = False) -> list[dict[str, Any]]:
     paths = ledger_paths(root)
     if serial and (len(paths) != 1 or paths[0].name != "run.jsonl"):
         raise LedgerIntegrityError("expected only the serial controller ledger run.jsonl")
@@ -301,7 +306,14 @@ def _read_ledgers(root: Path, *, serial: bool) -> list[dict[str, Any]]:
     snapshots = {}
     for path in paths:
         try:
+            offset = len(events)
             snapshots[path.name] = _read_shard(path, events, issues, serial=serial)
+            if pytest_shards:
+                worker = "controller" if path.name == "run.jsonl" else path.stem[4:]
+                if path.name == "run-controller.jsonl" or any(
+                    events[i].get("worker") != worker for i in range(offset, len(events))
+                ):
+                    raise LedgerIntegrityError("worker does not match ledger")
         except FileNotFoundError:
             # The inventory was already captured. Preserve the remaining
             # shards for diagnosis and mark the run incomplete below.

@@ -1,5 +1,15 @@
 # Roadmap
 
+[S8-303](../audits/2026-12-23/collection-guard/variant-comparison.md) · A single read saved 46.98% and 48.29%
+of input preparation time for two reports on two NextDish pairs.
+All 1,063 observations per run matched. Measure memory and worker
+ordering before adopting this prototype.
+
+[S8-302](../audits/2026-12-23/collection-guard/variant-comparison.md) · `inspect --compare-variants` identified two
+replaced variants despite nine more passing tests. After the fix,
+all 3,532 baseline identities remained. Use the separate assertion
+comparison to find changes within a test.
+
 [S8-301](../audits/2026-12-23/playwright-diagnostics/channels.md) · All 12 guest browsers closed their output streams
 before exit. All six managers closed them afterwards. Both streams
 closed together in the 294 ms tail. The previous 15-second delay

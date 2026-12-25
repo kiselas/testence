@@ -11,6 +11,38 @@ records — so a call site cannot forget to report, and there is no second versi
 what happened. The reasoning, the alternatives and the tripwires are in
 [ADR-0013](adr/0013-reporting-as-export.md).
 
+## Checking for missing pytest variants
+
+Run `testence inspect runs/after --compare-variants runs/before --json`.
+This also works for tests without a plan. The baseline is **before**.
+Read `current_outcomes` even when `preserved` is true. Unchanged failures
+and skips still count as preserved.
+
+- Exit 0 means every earlier identity kept its execution status and all
+  additions passed. Exit 1 requests review for any removal, status change
+  (including a fix), or new non-pass.
+- Exit 2 means the comparison was refused. Use complete single-attempt
+  pytest runs in the same configured project, with current evidence,
+  no injected control,
+  no deselections, collection skips or unresolved test plan entries,
+  and matching collections across workers. An incomplete
+  run cannot establish which variants were removed.
+- Identity includes the case, variant and full recorded node ID. Load
+  balancing can move an item. With `--dist=each` the worker is part of
+  identity and both runs must use that mode.
+
+Look up each `event_id` at `test.end` in the indicated run. For example,
+`gw3:37` is sequence 37 in `run-gw3.jsonl`. A `variant_id_changed` row
+explains one removal and one addition already counted in the totals.
+Only a unique unmasked node ID within that case and scope can link them.
+Ambiguous names leave separate rows. The comparison uses recorded
+identities and cannot distinguish values hidden behind identical evidence.
+
+This diagnostic does not establish assurance or equivalent workload.
+Use `--compare` separately to check bound assertions. In a
+[24-test example](../audits/2026-12-23/collection-guard/variant-comparison.md)
+two assertion outcomes changed while all test statuses stayed the same.
+
 ## Comparing assertions
 
 Run `testence inspect runs/after --compare runs/before --json` when two runs

@@ -639,11 +639,18 @@ def main(argv: list[str] | None = None) -> int:
 
     p_inspect = sub.add_parser("inspect", help="inspect one explicit run directory")
     p_inspect.add_argument("run_dir", type=Path, help="run directory, for example runs/r-123")
-    p_inspect.add_argument(
+    comparisons = p_inspect.add_mutually_exclusive_group()
+    comparisons.add_argument(
         "--compare",
         type=Path,
         metavar="BASELINE",
         help="show assertion changes from a plan-bound baseline to this run",
+    )
+    comparisons.add_argument(
+        "--compare-variants",
+        type=Path,
+        metavar="BASELINE",
+        help="check pytest variant identities and execution outcomes against a baseline",
     )
     p_inspect.add_argument("--json", dest="json_output", action="store_true")
 
@@ -767,6 +774,7 @@ def main(argv: list[str] | None = None) -> int:
             "testence inspect runs/r-local",
             "testence inspect runs/r-local --json",
             "testence inspect runs/r-after --compare runs/r-before",
+            "testence inspect runs/r-after --compare-variants runs/r-before",
         ],
         p_timing: ["testence timing runs/r-local", "testence timing runs/r-before runs/r-after"],
         p_cases: [
@@ -998,6 +1006,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "inspect":
+        if args.compare_variants is not None:
+            from .variant_comparison import ComparisonError, compare_variants, render_variants
+
+            try:
+                delta = compare_variants(args.compare_variants, args.run_dir)
+            except ComparisonError as exc:
+                print(f"variant comparison failed: {exc}", file=sys.stderr)
+                return 2
+            print(json.dumps(delta) if args.json_output else render_variants(delta))
+            return 0 if delta["preserved"] else 1
+
         if args.compare is not None:
             from .comparison import ComparisonError, compare_runs, render_comparison
 
