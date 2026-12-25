@@ -5,7 +5,7 @@ from copy import deepcopy
 
 import pytest
 
-from testence import ci
+from testence import _outcome_labels, ci
 from testence.contracts import load_plan
 from testence.export import LoadedRun
 from testence.ui_policy import ui_plan_errors, ui_plan_errors_batch
@@ -218,3 +218,58 @@ def test_synthetic_outcome_never_points_to_a_real_event(monkeypatch, cut):
     assert f"non-passing execution: {NAME}" in errors
     assert f"unverified proof: {NAME} [gw0:4], {NAME}" in errors
     assert "reconcile:" not in repr(errors)
+
+
+@pytest.mark.parametrize("plan_first", [False, True])
+def test_reviewed_plan_can_request_verified_neighbours_once(tmp_path, monkeypatch, plan_first):
+    view = fixture()
+    view.tests[1].assurance = view.events[4]["assurance"] = "verified"
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan()), encoding="utf-8")
+    calls = []
+    original = _outcome_labels._reference
+
+    def track(start, end, test, run_id):
+        calls.append(end["event_id"])
+        return original(start, end, test, run_id)
+
+    monkeypatch.setattr(_outcome_labels, "_reference", track)
+    labels = _outcome_labels.OutcomeLabels(view)
+    first, second = view.tests
+    if plan_first:
+        assert labels(second) == f"{NAME} [gw0:5]"
+    assert labels(first) == labels(first) == f"{NAME} [gw3:3]"
+    if not plan_first:
+        assert calls == ["gw3:3"]
+    assert labels(second) == labels(second) == f"{NAME} [gw0:5]"
+    assert sorted(calls) == ["gw0:5", "gw3:3"]
+    calls.clear()
+    result = review(monkeypatch, view, ui_plan=path)
+    assert result["final_exit"] == ci.QUALITY_FAILURE_EXIT
+    assert result["quality"]["errors"] == [
+        f"unverified proof: {NAME} [gw3:3]",
+        f"{NAME} [gw3:3]: missing or changed approved UI plan",
+        f"{NAME} [gw0:5]: missing or changed approved UI plan",
+    ]
+    assert sorted(calls) == ["gw0:5", "gw3:3"]
+
+
+@pytest.mark.parametrize("before", [False, True])
+@pytest.mark.parametrize(
+    ("note", "keep"),
+    [
+        ({"worker": "gw3", "seq": 2, "event_id": "unknown"}, False),
+        ({"worker": [], "seq": 9, "event_id": "gw3:2"}, False),
+        ({"worker": "gw3", "seq": 3, "event_id": {}}, False),
+        ({"worker": [], "seq": [], "event_id": "gw3:3"}, False),
+        ({"worker": "gw0", "seq": 2, "event_id": "gw0:2"}, True),
+        ({"worker": "gw3", "seq": 3.0, "event_id": []}, True),
+        ({"worker": {}, "seq": 2, "event_id": []}, True),
+    ],
+)
+def test_collisions_check_both_coordinates_even_outside_attempt(monkeypatch, before, note, keep):
+    view = fixture()
+    view.tests[1].assurance = view.events[4]["assurance"] = "verified"
+    view.events.insert(0 if before else len(view.events), dict(kind="note", **note))
+    suffix = " [gw3:3]" if keep else ""
+    assert review(monkeypatch, view)["quality"]["errors"] == [f"unverified proof: {NAME}{suffix}"]

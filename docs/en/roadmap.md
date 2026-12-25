@@ -1,5 +1,13 @@
 # Roadmap
 
+[S8-288](../audits/2026-12-23/collection-guard/label-speed.md) · Reviewing 1,000 outcomes against a plan with two
+missing checks took 78 ms at the median, down from 104 ms. A different
+plan required a second lookup, adding 12.6 ms per pair at the median.
+Collect both sets of requests before looking up addresses.
+A [Playwright trial](../audits/2026-12-23/playwright-diagnostics/late-link.md)
+saved 23% through the visible result for late links. Measure actual link
+arrival before considering a change to menu navigation.
+
 [S8-287](../audits/2026-12-23/collection-guard/locations.md) · Quality errors now point to the exact terminal
 event when sanitized names collide. Both bogus checks among 48 results
 were located. With two missing observations among 1,000 copies the extra

@@ -52,74 +52,110 @@ def _reference(start: dict[str, Any], event: dict[str, Any], test: Test, run_id:
 
 
 class OutcomeLabels:
-    """One mutable run, one review. Build the index only on the first diagnostic."""
+    """Resolve ambiguous names on demand in at most two batches per review."""
 
     def __init__(self, run: LoadedRun) -> None:
         self.run = run
-        self._labels: dict[str, str] | None = None
+        self._labels: dict[str, str] = {}
+        self._pending: dict[str, Test] | None = None
 
     def __call__(self, test: Test) -> str:
-        if self._labels is None:
-            self._labels = self._build()
+        if self._pending is None:
+            self._pending = self._ambiguous()
+        if test.proof_id in self._pending:
+            # A large inventory may share a single masked name. Resolve ordinary
+            # failures together, without formatting every successful neighbour.
+            if _problem(test):
+                targets = {p: t for p, t in self._pending.items() if _problem(t)}
+                for proof in targets:
+                    del self._pending[proof]
+            else:
+                # A reviewed plan can reject locally verified results.
+                targets, self._pending = self._pending, {}
+            self._labels.update(self._build(targets))
         return self._labels.get(test.proof_id, test.nodeid)
 
-    def _build(self) -> dict[str, str]:
+    def _ambiguous(self) -> dict[str, Test]:
         names = Counter(test.nodeid for test in self.run.tests)
         if not any(n > 1 for n in names.values()):
             return {}
         proofs = Counter(test.proof_id for test in self.run.tests)
-        targets = {
+        return {
             test.proof_id: test
             for test in self.run.tests
             if names[test.nodeid] > 1
             and test.proof_id not in ("", "unknown")
             and proofs[test.proof_id] == 1
         }
-        if not targets:
-            return {}
+
+    def _build(self, targets: dict[str, Test]) -> dict[str, str]:
         attempts = {
             (t.project_id, t.case_id, t.variant_id, t.attempt_id): proof
             for proof, t in targets.items()
         }
+        attempt_ids = {t.attempt_id for t in targets.values()}
         starts: dict[str, dict[str, Any]] = {}
         ends: dict[str, dict[str, Any]] = {}
         disputed: set[str] = set()
-        # An unrelated event can reuse the same event_id, or the same pair
-        # with a different event_id. Either makes the link ambiguous.
-        frequency: Counter[str] = Counter()
         for event in self.run.events:
-            worker, seq = event.get("worker"), event.get("seq")
-            ref = event.get("event_id")
-            if isinstance(ref, str):
-                frequency[ref] += 1
-            if isinstance(worker, str) and type(seq) is int and 1 <= seq < 2**63:
-                pair = f"{worker}:{seq}"
-                if pair != ref:
-                    frequency[pair] += 1
             kind = event.get("kind")
             if kind not in ("test.start", "test.end"):
                 continue
             proof = event.get("proof_id")
-            key = (
-                event.get("project_id", ""),
-                event.get("case_id", ""),
-                event.get("variant_id", ""),
-                event.get("attempt_id", ""),
-            )
-            if all(isinstance(part, str) for part in key):
-                expected = attempts.get(key)
-                if expected and proof != expected:
-                    disputed.add(expected)
+            attempt_id = event.get("attempt_id", "")
             if isinstance(proof, str) and proof in targets:
                 records = starts if kind == "test.start" else ends
                 if proof in records:
                     disputed.add(proof)
                 records[proof] = event
-        labels = {}
+            if not isinstance(attempt_id, str) or attempt_id not in attempt_ids:
+                continue
+            key = (
+                event.get("project_id", ""),
+                event.get("case_id", ""),
+                event.get("variant_id", ""),
+                attempt_id,
+            )
+            if all(isinstance(part, str) for part in key):
+                expected = attempts.get(key)
+                if expected and proof != expected:
+                    disputed.add(expected)
+        references: dict[str, str] = {}
+        numbers: set[int] = set()
+        frequency: dict[str, int] = {}
         for proof, test in targets.items():
             if proof in disputed or proof not in starts or proof not in ends:
                 continue
             ref = _reference(starts[proof], ends[proof], test, self.run.run_id)
-            if ref and frequency[ref] == frequency[starts[proof]["event_id"]] == 1:
-                labels[proof] = f"{test.nodeid} [{ref}]"
-        return labels
+            if ref:
+                references[proof] = ref
+                for row in (starts[proof], ends[proof]):
+                    frequency[row["event_id"]] = 0
+                    numbers.add(row["seq"])
+        if not references:
+            return {}
+        self._count_addresses(numbers, frequency)
+        return {
+            proof: f"{targets[proof].nodeid} [{ref}]"
+            for proof, ref in references.items()
+            if frequency[ref] == frequency[starts[proof]["event_id"]] == 1
+        }
+
+    def _count_addresses(self, numbers: set[int], frequency: dict[str, int]) -> None:
+        # Every event can reuse a selected address, including notes preceding
+        # the attempt. Check both encodings and count a matching pair only once.
+        for event in self.run.events:
+            address = event.get("event_id")
+            if isinstance(address, str) and address in frequency:
+                frequency[address] += 1
+            seq = event.get("seq")
+            if type(seq) is int and seq in numbers:
+                worker = event.get("worker")
+                if isinstance(worker, str):
+                    pair = f"{worker}:{seq}"
+                    if pair != address and pair in frequency:
+                        frequency[pair] += 1
+
+
+def _problem(test: Test) -> bool:
+    return test.assurance != "verified" or test.flaky or test.status not in {"passed", "skipped"}
