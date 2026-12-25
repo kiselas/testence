@@ -1133,8 +1133,14 @@ def _new_lifecycle(config: pytest.Config) -> _LifecycleState:
         from testence.export.stream import AllureStream
 
         writer.add_listener(AllureStream(Path(stream_dir), writer.run_dir).consume)
-    # Only a run with a control carries the field; an ordinary ledger is unchanged.
-    control_field: dict[str, Any] = {"control": control.to_json()} if control else {}
+    run_fields: dict[str, Any] = {"control": control.to_json()} if control else {}
+    # xdist resets the local option on workers. Keep the controller's choice
+    # independently of the worker inventories, including on an empty shard.
+    dist = (getattr(config, "workerinput", None) or {}).get("testence_dist") or getattr(
+        config.option, "dist", "no"
+    )
+    if dist and dist != "no" and not config.option.collectonly:
+        run_fields["xdist_dist"] = dist
     writer.emit(
         "run.start",
         testence=__version__,
@@ -1143,7 +1149,7 @@ def _new_lifecycle(config: pytest.Config) -> _LifecycleState:
         redaction=redaction_policy.to_json(),
         allure_naming=_allure_naming(settings),
         allure_parameters=_allure_parameters(settings),
-        **control_field,
+        **run_fields,
         fingerprint={
             "os": host.os_name(),
             "python": platform.python_version(),
@@ -1303,8 +1309,15 @@ def pytest_collection_finish(session: pytest.Session) -> None:
         if metadata is not None and metadata.allure_id:
             identity["allure_id"] = metadata.allure_id
         cases.append(identity)
+    distribution: dict[str, Any] = {}
+    if worker.get("testence_dist"):
+        distribution = {
+            "xdist_dist": worker["testence_dist"],
+            "xdist_workers": worker.get("workercount"),
+        }
     state.writer.emit(
         "collection.end",
+        **distribution,
         selected=len(session.items),
         deselected=state.deselected,
         errors=state.collection_errors,

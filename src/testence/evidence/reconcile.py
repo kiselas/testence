@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from typing import Any
 
@@ -155,7 +155,11 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     run_ends: list[dict[str, Any]] = []
     selected: dict[str, str] = {}
     selected_details: dict[str, dict[str, Any]] = {}
-    required: Counter[_Selection] = Counter()
+    # The empty scope is shared by serial, historical and load-balanced runs.
+    required: dict[str, Counter[_Selection]] = {}
+    each_counts: list[int] = []
+    each = False
+    shared_mode = False
     details: dict[_Selection, dict[str, Any]] = {}
     history = _AttemptHistory(details)
     attempt_events: dict[str, list[dict[str, Any]]] = {}
@@ -171,6 +175,11 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if kind == "run.end":
             run_ends.append(event)
             continue
+        if kind == "run.start" and event.get("xdist_dist"):
+            if event["xdist_dist"] == "each":
+                each = True
+            else:
+                shared_mode = True
         if kind == "collection.end":
             inventory: Counter[_Selection] = Counter()
             for nodeid in event.get("nodeids") or ():
@@ -187,9 +196,32 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     details[item] = case
                 else:
                     selected_details[locator] = case
-            # xdist repeats the full inventory per worker. Preserve duplicates
-            # within one inventory without multiplying them by the worker count.
-            required |= inventory
+            if event.get("xdist_dist") == "each":
+                each = True
+                owner = event.get("worker")
+                total = event.get("xdist_workers")
+                if (
+                    not isinstance(owner, str)
+                    or not owner
+                    or owner == "controller"
+                    or owner in required
+                ):
+                    history.error("each_worker", "missing or duplicate xdist each worker identity")
+                else:
+                    required[owner] = inventory
+                if type(total) is not int or total < 1:
+                    history.error("each_count", "invalid xdist each worker count")
+                else:
+                    each_counts.append(total)
+                if sum(inventory.values()) != event.get("selected") or len(
+                    event.get("nodeids") or ()
+                ) != event.get("selected"):
+                    history.error("each_selection", "incomplete xdist each worker selection")
+            elif "" not in required:
+                required[""] = inventory
+            else:
+                # Repeated load inventories share a single obligation.
+                required[""] |= inventory
         if kind == "worker.crash":
             crashes.append(event)
         if kind == "ledger.damage":
@@ -237,6 +269,14 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             attempt_events.setdefault(key or _case_key(event), []).append(event)
         normalized.append(event)
 
+    if each:
+        if shared_mode or "" in required:
+            history.error("each_mode", "inconsistent xdist each distribution mode")
+        if not each_counts or any(total != len(required) for total in each_counts):
+            history.error(
+                "each_count", "xdist each worker inventories do not match the worker count"
+            )
+
     template = next((event for event in normalized if event.get("kind") == "run.start"), events[0])
     run_id = str(template.get("run_id") or template.get("run") or "")
     version = template.get("v")
@@ -258,6 +298,7 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         status: str,
         reason: str,
         identity: dict[str, Any] | None = None,
+        worker: str = "",
     ) -> dict[str, Any]:
         seq = next_sequence()
         identity = identity or {}
@@ -294,13 +335,15 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "error": reason,
             "synthetic": True,
         }
+        if worker:
+            event["worker"] = worker
         case_key = _case_key(event)
         terminal[case_key] = event
         attempt_events.setdefault(case_key, []).append(event)
         return event
 
     crash_reason = "; ".join(str(event.get("error") or "worker crashed") for event in crashes)
-    observed_nodeids = {item[3] for item in required} | {
+    observed_nodeids = {item[3] for item in details} | {
         str(event.get("nodeid") or event.get("test") or "")
         for event in (*started.values(), *terminal.values())
     }
@@ -329,23 +372,36 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "aborted",
                     crash_reason or "test started but no terminal event was recorded",
                     start_event,
+                    worker=str(start_event.get("worker") or "") if each else "",
                 )
             )
 
-    observed: Counter[_Selection] = Counter()
+    observed: dict[str, Counter[_Selection]] = defaultdict(Counter)
     for event in terminal.values():
         if event.get("rerun") is not True and (item := _selection(event, details)):
-            observed[item] += 1
+            scope = str(event.get("worker") or "") if each else ""
+            observed[scope][item] += 1
     for worker, (pending_item, _) in history.pending.items():
         history.error("incomplete_retry", "pytest retry has no final outcome")
         # An interrupted retry already contributed its synthetic aborted end.
         if worker not in history.active or history.active[worker][0] != pending_item:
-            observed[pending_item] += 1
+            observed[worker if each else ""][pending_item] += 1
+    if each and any(
+        scope not in required or not counts <= required[scope] for scope, counts in observed.items()
+    ):
+        history.error("each_unexpected", "unexpected outcome in xdist each worker selection")
     damage.extend(history.errors)
-    for missing in (required - observed).elements():
-        normalized.append(
-            synthetic(missing[3], "not_run", "selected test was not started", details[missing])
-        )
+    for scope, expected in required.items():
+        for missing in (expected - observed[scope]).elements():
+            normalized.append(
+                synthetic(
+                    missing[3],
+                    "not_run",
+                    "selected test was not started",
+                    details[missing],
+                    worker=scope,
+                )
+            )
 
     for case_key, terminal_event in terminal.items():
         terminal_event.update(evaluate_attempt(attempt_events.get(case_key, []), terminal_event))

@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-286](../audits/2026-12-23/collection-guard/each.md) · Detected all 48 missing worker copies under xdist
+each and all 12 missing variants under load. The assurance gate rejected
+both bogus UI checks despite 48 pytest passes. Locate each failure in
+the report even when every sanitized label is identical.
+
 [S8-285](../audits/2026-12-23/collection-guard/parallel.md) · Reconciliation detected 48 of 48 mutations of
 a four-worker Chromium run and accepted all 24 shard orders. Exported
 failures follow the next matching final attempt. The faster report
