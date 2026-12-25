@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-292](../audits/2026-12-23/playwright-diagnostics/late-preview.md) · The RU build cut first-visit time through the
+NextDish banquet button checks by 49.56%. A pre-click wait on that
+build added 10.06%. Next verify current-run build handoff to both
+private servers, client routing and shared-edit outcomes.
+
 [S8-291](../audits/2026-12-23/playwright-diagnostics/late-field.md) · On the first visit to NextDish banquets,
 waiting for attachment saved 6.34% through two button checks. Median
 click time grew on repeat visits. Compare the private Vite server with

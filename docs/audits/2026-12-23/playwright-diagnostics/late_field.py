@@ -7,6 +7,7 @@ import os
 import sys
 import time
 from collections import defaultdict
+from contextlib import nullcontext
 from pathlib import Path
 from statistics import median
 from unittest.mock import patch
@@ -22,6 +23,7 @@ from testence.engine.playwright_cdp import PlaywrightCdpEngine
 from testence.evidence import EvidenceWriter
 
 PRIMARY = "http://127.0.0.1:15166"
+PREVIEW = "http://127.0.0.1:15167"
 LINK = Target("css", 'a[href="/banquets"]')
 CREATE = Target("role", "button", name="Новый шаблон", exact=True)
 PROBE = """
@@ -56,7 +58,7 @@ def sample(engine, writer, page, pair, side, kind):
     def click(locator, **options):
         assert not options.get("force") and "timeout" not in options and not calls
         left = budget
-        if side:
+        if side % 2:
             deadline = time.monotonic() + budget / 1000
             try:
                 locator.wait_for(state="attached", timeout=min(2450, budget // 2))
@@ -66,12 +68,12 @@ def sample(engine, writer, page, pair, side, kind):
             if left <= 0:
                 raise PlaywrightTimeout("no time for click")
         calls.append(left)
-        if side:
+        if side % 2:
             options["timeout"] = left
         return original(locator, **options)
 
     start = time.perf_counter()
-    ex.goto(PRIMARY + "/dashboard")
+    ex.goto(engine.base_url + "/dashboard")
     with patch.object(Locator, "click", click):
         begin = time.perf_counter()
         ex.click(LINK)
@@ -79,9 +81,13 @@ def sample(engine, writer, page, pair, side, kind):
     ex.expect_visible(CREATE, claim_id="menu", assertion_id="visible")
     ex.expect_enabled(CREATE, claim_id="menu", assertion_id="enabled")
     end = time.perf_counter()
-    assert page.url == PRIMARY + "/banquets"
+    assert page.url == engine.base_url + "/banquets"
     data = page.evaluate("""() => ({...window.__s8291,
+      dev: !!document.querySelector('script[src="/@vite/client"]'),
+      built: !!document.querySelector('script[type="module"][src^="/assets/"]'),
+      scripts: performance.getEntriesByType('resource').filter(r => r.initiatorType==='script').length,
       ready: performance.getEntriesByType('navigation')[0].domContentLoadedEventEnd})""")
+    assert data["dev"] is (side < 2) and data["built"] is (side >= 2)
     assert len(calls) == data["count"] == data["trusted"] == 1
     assert 0 < calls[0] <= budget
     assert data["ready"] > 0 and data["event"] >= data["mount"] > 0
@@ -101,6 +107,8 @@ def sample(engine, writer, page, pair, side, kind):
         afterdom=data["mount"] - data["ready"],
         lag=data["event"] - data["mount"],
         trusted=data["trusted"],
+        scripts=data["scripts"],
+        built=data["built"],
     )
 
 
@@ -114,7 +122,8 @@ def validate(path, rows):
         events = groups[row["case"]]
         steps = [e for e in events if e["kind"] == "step.end"]
         starts = [e for e in events if e["kind"] == "step.start"]
-        assert starts[0]["intent"] == f"open {PRIMARY}/dashboard"
+        origin = PREVIEW if row["side"] >= 2 else PRIMARY
+        assert starts[0]["intent"] == f"open {origin}/dashboard"
         assert [e["step"] for e in starts] == [e["step"] for e in steps]
         assert [e["operation"]["method"] for e in steps[1:]] == [
             "click",
@@ -128,7 +137,7 @@ def validate(path, rows):
         assert all(e["outcome"] == "passed" and e["claim_id"] == "menu" for e in checks)
 
 
-def series(root, actor, pairs, reverse):
+def series(root, actor, pairs, reverse, compare):
     from owner import login_response
 
     login = PlaywrightCdpEngine(PRIMARY, headed=False, debug_port=0)
@@ -152,13 +161,19 @@ def series(root, actor, pairs, reverse):
             with EvidenceWriter(root, run_id="steps", worker="", project_id="synthetic") as writer:
                 for pair in range(pairs):
                     first = pair % 2 ^ int(reverse)
-                    for side in (first, 1 - first):
-                        engine = PlaywrightCdpEngine(PRIMARY, headed=False, debug_port=0)
+                    order = (first, 1 - first)
+                    if compare:
+                        order = tuple((pair + n) % 4 for n in (0, 1, 3, 2))
+                        if reverse:
+                            order = order[::-1]
+                    for side in order:
+                        origin = PREVIEW if side >= 2 else PRIMARY
+                        engine = PlaywrightCdpEngine(origin, headed=False, debug_port=0)
                         try:
                             engine.start()
                             target = engine._require_page()
                             target.context.add_cookies(cookies)
-                            target.add_init_script(PROBE)
+                            target.add_init_script(PROBE.replace(PRIMARY, origin))
                             for kind in ("fresh", "repeat"):
                                 rows.append(sample(engine, writer, target, pair, side, kind))
                         finally:
@@ -189,7 +204,7 @@ def report(rows):
             )
 
 
-def run(root, pairs, reverse):
+def run(root, pairs, reverse, dist):
     if not __debug__ or Path.cwd() != Path(os.environ["ND058_APP_ROOT"]) / "tests_e2e" / "testence":
         raise RuntimeError("Run from the isolated stand with assertions enabled")
     sys.path.append(str(Path.cwd()))
@@ -200,14 +215,20 @@ def run(root, pairs, reverse):
     assert stand.PRIMARY == PRIMARY
     root.mkdir(exist_ok=False)
     print("phase stand")
-    with stand.processes(), stand.manager() as actor:
+    preview = nullcontext()
+    if dist:
+        from late_preview import serve
+
+        preview = serve(dist, root.parent)
+    with stand.processes(), preview, stand.manager() as actor:
         before = actor.read()
         assert all(before[key] == [] for key in ("templates", "docs", "items"))
-        rows = series(root, actor, pairs, reverse)
+        rows = series(root, actor, pairs, reverse, bool(dist))
         assert actor.read() == before
-    assert len(rows) == pairs * 4
+    assert len(rows) == pairs * (8 if dist else 4)
     print("verified", len(rows))
-    report(rows)
+    if not dist:
+        report(rows)
 
 
 if __name__ == "__main__":
@@ -215,6 +236,7 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--pairs", type=int, default=6)
     parser.add_argument("--reverse", action="store_true")
+    parser.add_argument("--dist", type=Path)
     args = parser.parse_args()
     assert args.pairs >= 1
-    run(args.out.resolve(), args.pairs, args.reverse)
+    run(args.out.resolve(), args.pairs, args.reverse, args.dist)

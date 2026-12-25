@@ -1,6 +1,7 @@
 # Fresh pwsh, isolated ND058 worktree, existing local fixture files and dependencies.
 param([Parameter(Mandatory)][string]$Suite,[Parameter(Mandatory)][string]$RunnerPython,
-      [Parameter(Mandatory)][string]$Out,[ValidateRange(1,48)][int]$Pairs=6,[switch]$Reverse)
+      [Parameter(Mandatory)][string]$Out,[ValidateRange(1,48)][int]$Pairs=6,[switch]$Reverse,
+      [switch]$CompareFrontend)
 $ErrorActionPreference='Stop'
 $tv=(Resolve-Path $RunnerPython).Path
 $s=(Resolve-Path $Suite).Path
@@ -44,6 +45,17 @@ asyncio.run(setup())
 '@ | uv run --no-project --python $env:ND058_APP_PYTHON python - *> "$output/reader.log"
     if($LASTEXITCODE){throw 'Reader setup'}
     $extra=@(if($Reverse){'--reverse'})
+    if($CompareFrontend){
+        . "$s/stand/frontend.ps1"
+        $Local=$output
+        $build=[Diagnostics.Stopwatch]::StartNew()
+        $uiArgs=Get-Nd058FrontendArguments -BuiltFrontend
+        $build.Stop()
+        $dist=$uiArgs[3].Trim('"')
+        if(!(Test-Path "$dist/index.html") -or (Split-Path $dist -Parent) -ne $output){throw 'Build path'}
+        $build.ElapsedMilliseconds | Set-Content "$output/build-ms.txt"
+        $extra+=@('--dist',$dist)
+    }
     Set-Location $s
     & $tv -u "$PSScriptRoot/late_field.py" "$output/field" --pairs $Pairs @extra *> "$output/local.log"
     $rc=$LASTEXITCODE
