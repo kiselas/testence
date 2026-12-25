@@ -267,6 +267,29 @@ split for the run and each worker. Incomplete runs or inconsistent
 breakdowns give null. These times overlap the existing waits and can
 span concurrent workers. Do not subtract them from wall time.
 
+Successful Playwright checks that consume at least 90% of their timeout
+appear in the wait summary. In a single run, `--top` also lists the tests
+with the smallest fraction of time left. Inspect these checks for slow
+application updates or a tight deadline. A warning does not change the
+verdict, the timeout or the number of attempts.
+
+In JSON, `wait_outcomes.deadlines` groups measurements by operation in
+the run and in each `by_test` row. It covers visibility, hidden state,
+text (including unique text), count, value, enabled, disabled, checked,
+unchecked, attribute and URL checks with a positive integer timeout.
+The engine samples the reply before post-check work. A slow step alone
+cannot trigger a warning.
+
+- `near` counts checks with at most 10% remaining among `measured`
+  successes. `unmeasured` counts other known successes of that operation.
+- `confirmation_ms`, `timeout_ms` and `remaining_ms` describe one
+  confirmation with the smallest remaining fraction. Ties use the smaller
+  absolute margin. The margin is rounded to microseconds before grouping.
+
+No values are inferred from the five slowest samples, failed calls,
+grouped reads or old runs without measurements. Inconsistent deadline
+data suppresses this breakdown. An incomplete run has no wait summary.
+
 Use `--aggregate` on a single existing run to share a numeric breakdown without
 test names, target URLs, worker names, paths, IDs or error text. It writes JSON
 with durations in milliseconds. Review the numbers before sharing.

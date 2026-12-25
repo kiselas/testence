@@ -52,6 +52,10 @@ def test_state_verdict_includes_driver_time(monkeypatch, op, native, args, kwarg
     call.assert_called_once()
     assert len(engine._waits) == 1
     assert engine._waits[0]["ok"] is (delay_ms <= 250)
+    if delay_ms == 250:
+        assert engine._waits[0]["confirmation"] == (250, 0)
+    else:
+        assert "confirmation" not in engine._waits[0]
 
 
 def test_late_driver_error_is_not_rewritten_as_a_timeout(monkeypatch):

@@ -63,6 +63,7 @@ def test_one_exact_filter_and_one_observation(monkeypatch, ready):
     assert p.filters[0].fullmatch("  4 ") and not p.filters[0].fullmatch("48")
     assert len(p.engine._waits) == 1
     assert p.engine._waits[0]["ok"] and p.engine._waits[0]["ms"] == ready
+    assert p.engine._waits[0]["confirmation"] == (1000, (1000 - ready) * 1000)
 
 
 @pytest.mark.parametrize("kind", ["text", "visible"])

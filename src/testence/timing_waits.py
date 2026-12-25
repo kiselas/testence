@@ -6,6 +6,7 @@ from collections import Counter
 from collections.abc import Iterable
 from typing import Any
 
+from . import timing_deadlines
 from .profiling import OP_HINTS
 from .timing_polling import measured_ms
 
@@ -42,6 +43,9 @@ def summarize_operations(ledger: list[dict[str, Any]]) -> dict[str, dict[str, An
         outcome = "ok" if ok is True else "failed" if ok is False else "unknown"
         part = group["outcomes"].setdefault(outcome, {"n": 0, "ms": 0.0})
         rows = [group, part]
+        if "confirmation" in entry and (sample := timing_deadlines.confirmation(entry)):
+            limit, left = sample
+            timing_deadlines.merge(group, "deadlines", limit, left, 1, int(left <= limit * 100))
         if entry["op"] in _GROUPED and ok is True:
             condition = entry.get("condition")
             if condition not in _CONDITIONS:
@@ -74,6 +78,7 @@ class WaitOutcomes:
         self.tenths: Counter[tuple[str, str]] = Counter()
         self.conditions: Counter[str] = Counter()
         self.condition_tenths: Counter[str] = Counter()
+        self.deadlines: dict[str, timing_deadlines.Summary] | None = {}
         self.invalid = False
 
     def _read_conditions(self, group: dict[str, Any], ok: Any) -> bool:
@@ -129,6 +134,11 @@ class WaitOutcomes:
             if _sample(group) != (n, duration):
                 self.invalid = True
                 return
+            if "deadlines" in group and self.deadlines is not None:
+                if not timing_deadlines.read(
+                    self.deadlines, op, group["deadlines"], _sample(parts.get("ok"))
+                ):
+                    self.deadlines = None
             total_n += n
             total_time += duration
         if _sample({"n": event.get("ops"), "ms": event.get("waited_ms")}) != (total_n, total_time):
@@ -142,6 +152,7 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
     tenths: Counter[tuple[str, str]] = Counter()
     conditions: Counter[str] = Counter()
     condition_tenths: Counter[str] = Counter()
+    deadlines: dict[str, timing_deadlines.Summary] | None = {}
     for sample in samples:
         if sample.invalid:
             return None
@@ -149,6 +160,11 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
         tenths.update(sample.tenths)
         conditions.update(sample.conditions)
         condition_tenths.update(sample.condition_tenths)
+        if sample.deadlines is None:
+            deadlines = None
+        elif deadlines is not None:
+            for op, row in sample.deadlines.items():
+                timing_deadlines.merge(deadlines, op, **row)
     if not counts:
         return None
     by_op = {}
@@ -164,6 +180,18 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
         for key in _OUTCOMES
     }
     result: dict[str, Any] = {**totals, "by_op": by_op}
+    if deadlines:
+        result["deadlines"] = {
+            op: {
+                "near": row["near"],
+                "measured": row["measured"],
+                "unmeasured": counts[op, "ok"] - row["measured"],
+                "timeout_ms": row["timeout_ms"],
+                "remaining_ms": row["remaining_us"] / 1000,
+                "confirmation_ms": (row["timeout_ms"] * 1000 - row["remaining_us"]) / 1000,
+            }
+            for op, row in sorted(deadlines.items())
+        }
     if conditions:
         result["together_conditions"] = {
             key: {"n": conditions[key], "ms": condition_tenths[key] / 10} for key in _CONDITIONS
@@ -187,6 +215,9 @@ def render_waits(row: dict[str, Any] | None, *, label: str = "engine operations"
                 f"{key} {bucket['ms']:.1f} ms x{bucket['n']} (largest: {largest} {cost:.1f} ms)"
             )
     lines = [f"  {label}: " + ", ".join(parts)]
+    for op, margin in row.get("deadlines", {}).items():
+        if margin["near"]:
+            lines.append("    " + timing_deadlines.describe(op, margin))
     if split := row.get("together_conditions"):
         parts = [
             f"{k} {split[k]['ms']:.1f} ms x{split[k]['n']}" for k in _CONDITIONS if split[k]["n"]

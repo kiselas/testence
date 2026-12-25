@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-298](../audits/2026-12-23/playwright-diagnostics/deadlines.md) · Testence reports successful checks that consumed
+at least 90% of the timeout. CORE-443 had 202–414 ms left in three
+runs. Investigate Chromium shutdown after a 15.18 s outlier in
+one of 12 runs.
+
 [S8-297](../audits/2026-12-23/playwright-diagnostics/preparation.md) · Two concurrent reviewed GET requests cut time
 to prepare 24 plans by 34.12% over four pairs. With S8-295 in a
 separate pair the full cycle took 341.169 → 296.143 s (−13.20%).

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .timing_attempts import AttemptTimes, attempt_row, render_attempts
+from .timing_deadlines import ranked as ranked_deadlines
 from .timing_fixtures import fixture_report, render_fixtures
 from .timing_navigation import RouterProbes, probe_row
 from .timing_polling import Polling, measured_ms, polling_row
@@ -280,6 +281,8 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
     )
     lines.append(f"  api: {_api_line(document)}, waiting for the page: {_s(document['waited_ms'])}")
     lines.extend(render_waits(document.get("wait_outcomes")))
+    if (document.get("wait_outcomes") or {}).get("deadlines"):
+        lines.extend(ranked_deadlines(document["by_test"], top))
     probes = document.get("router_probes")
     if probes and probes["fallback"]["n"]:
         lines.append(

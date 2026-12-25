@@ -416,6 +416,17 @@ def _check_emulation(value: Any) -> dict[str, Any]:
     return dict(value)
 
 
+def _late_confirmation(
+    record: dict[str, Any], budget_ms: int, deadline: float, received: float
+) -> bool:
+    """Keep the original verdict clock, before cleanup or diagnostic work."""
+    if received > deadline:
+        return True
+    if type(budget_ms) is int and 0 < budget_ms < 10**12:
+        record["confirmation"] = (budget_ms, round((deadline - received) * 1_000_000))
+    return False
+
+
 class PlaywrightCdpEngine(Engine):
     def __init__(
         self,
@@ -1142,6 +1153,8 @@ class PlaywrightCdpEngine(Engine):
         finally:
             record["ms"] = round((time.monotonic() - started) * 1000, 1)
             record["ok"] = ok
+            if not ok:
+                record.pop("confirmation", None)
             self._record_wait(record)
 
     def _record_wait(self, entry: dict[str, Any]) -> None:
@@ -1869,7 +1882,9 @@ class PlaywrightCdpEngine(Engine):
         # counter shows 4" held against 48, 45 and 14 alike, and a benchmark run
         # caught it racing a transient value on its way to the right one. Pass
         # exact=False where the element genuinely carries surrounding text.
-        with self._timed("expect_text", f"{target.describe()} {'==' if exact else '~'} {text!r}"):
+        with self._timed(
+            "expect_text", f"{target.describe()} {'==' if exact else '~'} {text!r}"
+        ) as record:
             budget = timeout_ms or self.timeout_ms
             deadline = time.monotonic() + budget / 1000
             try:
@@ -1879,7 +1894,7 @@ class PlaywrightCdpEngine(Engine):
                 if combined is not None:
                     remaining = self._remaining_read_budget(deadline, budget, "rendered text")
                     self._wait_for_visibility(combined, remaining, text=True)
-                    if budget and time.monotonic() > deadline:
+                    if budget and _late_confirmation(record, budget, deadline, time.monotonic()):
                         raise PlaywrightTimeoutError("late rendered text")
                     return
                 # Wrappers and raw frame transitions keep the two-stage read.
@@ -1899,7 +1914,7 @@ class PlaywrightCdpEngine(Engine):
                     rendered.get_attribute("", timeout=remaining)
                 else:
                     self._wait_for_visibility(rendered, remaining, state="attached")
-                if budget and time.monotonic() > deadline:
+                if budget and _late_confirmation(record, budget, deadline, time.monotonic()):
                     raise PlaywrightTimeoutError("late rendered text")
             except PlaywrightTimeoutError as exc:
                 # A completed wait for text that never appeared is the product
@@ -1972,7 +1987,7 @@ class PlaywrightCdpEngine(Engine):
         """Check rendered text and every unfiltered address in the same selector query."""
         with self._timed(
             "expect_text", f"unique {target.describe()} {'==' if exact else '~'} {text!r}"
-        ):
+        ) as record:
             budget = timeout_ms or self.timeout_ms
             deadline = time.monotonic() + budget / 1000
             try:
@@ -1989,7 +2004,7 @@ class PlaywrightCdpEngine(Engine):
                     result.get_attribute("", timeout=remaining)
                 else:
                     self._wait_for_visibility(result, remaining, text=True)
-                if budget and time.monotonic() > deadline:
+                if budget and _late_confirmation(record, budget, deadline, time.monotonic()):
                     raise PlaywrightTimeoutError("late unique text")
             except PlaywrightTimeoutError as exc:
                 raise AssertionError(
@@ -1998,7 +2013,7 @@ class PlaywrightCdpEngine(Engine):
                 ) from exc
 
     def expect_visible(self, target: Target, timeout_ms: int | None = None) -> None:
-        with self._timed("expect_visible", target.describe()):
+        with self._timed("expect_visible", target.describe()) as record:
             budget = timeout_ms or self.timeout_ms
             deadline = time.monotonic() + budget / 1000
             try:
@@ -2009,7 +2024,7 @@ class PlaywrightCdpEngine(Engine):
             except PlaywrightTimeoutError as exc:
                 raise AssertionError(f"target did not become visible: {target.describe()}") from exc
             # The driver may deliver its first match after the requested timeout.
-            if budget > 0 and time.monotonic() > deadline:
+            if budget > 0 and _late_confirmation(record, budget, deadline, time.monotonic()):
                 raise AssertionError(
                     f"expect_visible {target.describe()}: no confirmation within {budget} ms"
                 ) from PlaywrightTimeoutError("late visibility confirmation")
@@ -2060,7 +2075,7 @@ class PlaywrightCdpEngine(Engine):
     def _assert_state(
         self, op: str, detail: str, timeout_ms: int, check: Callable[[], None]
     ) -> None:
-        with self._timed(op, detail):
+        with self._timed(op, detail) as record:
             deadline = time.monotonic() + timeout_ms / 1000
             try:
                 check()
@@ -2071,7 +2086,9 @@ class PlaywrightCdpEngine(Engine):
                 raise AssertionError(f"{op} {detail}: {summary}") from exc
             # A native expectation can finish its first read on an occupied
             # renderer after the requested timeout. Only timely replies count.
-            if timeout_ms > 0 and time.monotonic() > deadline:
+            if timeout_ms > 0 and _late_confirmation(
+                record, timeout_ms, deadline, time.monotonic()
+            ):
                 raise AssertionError(f"{op} {detail}: no confirmation within {timeout_ms} ms")
 
     def expect_hidden(self, target: Target, timeout_ms: int | None = None) -> None:
