@@ -137,6 +137,10 @@ def pytest_collection_finish(session):
         require(os.environ.get("S8301_CHANNELS") == "1")
         require(os.environ.get("S8305_ARM") in {"full-port", "shell-port"})
         watch_module(session, folder)
+        if os.environ.get("S8310_CLICK") == "1":
+            from click_probe import install as watch_clicks
+
+            watch_clicks(session, folder)
     if output.name.startswith("s8296-"):
         from presence_probe import instrument
 

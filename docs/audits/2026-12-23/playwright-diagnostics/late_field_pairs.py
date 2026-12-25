@@ -67,7 +67,10 @@ def read(root, reverse, *, compare=False):
             for kind in ("fresh", "repeat")
         ]
     assert [(r["pair"], r["side"], r["kind"]) for r in rows] == expected
+    frames = any("read" in row for row in rows)
     for r in rows:
+        if frames:
+            assert r["read"] == ("frame" if r["side"] % 2 else "none")
         assert r["case"] == f"{r['pair']}-{r['side']}-{r['kind']}"
         assert r["trusted"] == 1 and 0 < r["remaining"] <= 10000
         if compare:

@@ -55,7 +55,7 @@ if(Number(mode)) setTimeout(mount,Number(mode)); else mount();
 </script>"""
 
 
-def measure(engine, writer, page, url, mode, index, preflight):
+def measure(engine, writer, page, url, mode, index, preflight, *, probe=None):
     case = f"{mode}-{index}-{int(preflight)}"
     actions = Actions(engine, writer, case)
     actions.goto(f"{url}?mode={mode}")
@@ -73,7 +73,11 @@ def measure(engine, writer, page, url, mode, index, preflight):
             # One read before the only real click. A probe timeout is not
             # an action failure. The action still has the remaining time.
             try:
-                locator.wait_for(state="attached", timeout=min(2450, budget // 2))
+                limit = min(2450, budget // 2)
+                if probe is None:
+                    locator.wait_for(state="attached", timeout=limit)
+                else:
+                    probe(locator, LINK.value, limit)
             except PlaywrightTimeout:
                 pass
             remaining = math.floor((deadline - time.monotonic()) * 1000)

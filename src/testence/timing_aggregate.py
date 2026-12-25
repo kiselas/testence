@@ -15,6 +15,7 @@ from .evidence.reconcile import reconcile_events
 from .profiling import PREPARATION
 from .timing import PHASES
 from .timing_attempts import AttemptTimes, attempt_row
+from .timing_browser import BrowserReads, browser_row
 from .timing_fixtures import fixture_report
 from .timing_navigation import RouterProbes, probe_row
 from .timing_polling import Polling, measured_ms, polling_row
@@ -194,6 +195,7 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
     closes: dict[str, _BrowserCloses] = defaultdict(_BrowserCloses)
     all_closes = _BrowserCloses()
     polls: dict[str, Polling] = defaultdict(Polling)
+    browser: dict[str, BrowserReads] = defaultdict(BrowserReads)
     probes: dict[str, RouterProbes] = defaultdict(RouterProbes)
     waits = WaitOutcomes()
     starts: Counter[str] = Counter()
@@ -251,6 +253,8 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
                 workers[worker].phase_samples[phase] += 1
             else:
                 issues["invalid_phase"] += 1
+        elif kind == "net":
+            browser[worker].observe(event)
         elif kind == "test.waits":
             probes[worker].observe(event)
             waits.observe(event)
@@ -318,6 +322,7 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
         row["attempt_timing"] = attempt_row([w.times], complete=not issues)
         row["fixture_timing"] = fixture_report([fixtures.get(name)], complete=not issues)
         row["polling"] = polling_row([polls[name]], complete=not issues)
+        row["browser_reads"] = browser_row([browser[name]], complete=not issues)
         row["router_probes"] = probe_row([probes[name]], complete=not issues)
         if name in closes:
             row["browser_close"] = closes[name].row()
@@ -355,6 +360,7 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
         "router_probes": probe_row(probes.values(), complete=not issues),
         "api": breakdown("api"),
         "polling": polling_row(list(polls.values()), complete=not issues),
+        "browser_reads": browser_row(browser.values(), complete=not issues),
         "lifecycle": breakdown("lifecycle"),
         "browser_close": all_closes.row(),
     }

@@ -261,6 +261,17 @@ still count recorded events. Use `polling.api_calls` for the count
 including intermediate calls. Comparison JSON includes the two totals in
 `before.polling` and `after.polling`.
 
+`browser_reads` summarizes browser GETs in existing `net` events separately
+from the test's API client. Check the run, individual `by_test` rows, the
+two comparison totals or the anonymous aggregate and its workers.
+`additional_gets` counts GETs after the first in each recorded path group
+within one digest. Query strings, origins and templated IDs can differ.
+Check the browser trace before treating requests as duplicates. No latency
+or individual response status can be inferred. `at_limit` counts digests
+at the 30-group limit across GET, HEAD and OPTIONS. Some traffic may be
+missing. No digest gives null. An invalid digest or an incomplete run
+withholds the affected GET totals.
+
 Use `testence timing RUN --top 5` to find tests spending the most time
 waiting for a router before loading a document. Review `ex.goto` only for
 setup that needs a fresh document. Keep actions and checks on the UI.

@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-310–314](../audits/2026-12-23/playwright-diagnostics/click-cost.md) · `testence timing` now separates recorded browser
+GET groups from test API calls. Motion caused no actionability retries
+in 1,236 NextDish clicks. Waiting for a 570 ms synthetic transform saved
+33.56–37.15% but slowed the 120 ms case. Keep normal clicks. Next,
+measure fresh fingerprint capture on field steps.
+
 [S8-309](../audits/2026-12-23/playwright-diagnostics/channel-module.md) · Reproduced a locked port file and partial port
 publication in the NextDish guest harness. A readiness prototype
 passed 12 Chromium launches with real tab visibility changes.

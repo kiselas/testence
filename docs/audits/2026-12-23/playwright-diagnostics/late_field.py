@@ -54,6 +54,9 @@ def sample(engine, writer, page, pair, side, kind):
     budget = engine.timeout_ms
     original = Locator.click
     calls = []
+    frames = os.environ.get("S8311_RAF") == "1"
+    if frames:
+        from frame_link import wait_link
 
     def click(locator, **options):
         assert not options.get("force") and "timeout" not in options and not calls
@@ -61,7 +64,11 @@ def sample(engine, writer, page, pair, side, kind):
         if side % 2:
             deadline = time.monotonic() + budget / 1000
             try:
-                locator.wait_for(state="attached", timeout=min(2450, budget // 2))
+                limit = min(2450, budget // 2)
+                if frames:
+                    wait_link(locator, LINK.value, limit)
+                else:
+                    locator.wait_for(state="attached", timeout=limit)
             except PlaywrightTimeout:
                 pass
             left = math.floor((deadline - time.monotonic()) * 1000)
@@ -109,6 +116,7 @@ def sample(engine, writer, page, pair, side, kind):
         trusted=data["trusted"],
         scripts=data["scripts"],
         built=data["built"],
+        **({"read": "frame" if side % 2 else "none"} if frames else {}),
     )
 
 
@@ -174,8 +182,23 @@ def series(root, actor, pairs, reverse, compare):
                             target = engine._require_page()
                             target.context.add_cookies(cookies)
                             target.add_init_script(PROBE.replace(PRIMARY, origin))
+                            network = os.environ.get("S8312_READS") == "1"
+                            if network:
+                                from menu_reads import measure
+
+                                target.add_init_script(
+                                    "performance.setResourceTimingBufferSize(2000)"
+                                )
                             for kind in ("fresh", "repeat"):
-                                rows.append(sample(engine, writer, target, pair, side, kind))
+                                if network:
+                                    from functools import partial
+
+                                    action = partial(
+                                        sample, engine, writer, target, pair, side, kind
+                                    )
+                                    rows.append(measure(target, origin, action))
+                                else:
+                                    rows.append(sample(engine, writer, target, pair, side, kind))
                         finally:
                             engine.stop()
                     print("phase pair", pair)

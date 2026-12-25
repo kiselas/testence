@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .timing_attempts import AttemptTimes, attempt_row, render_attempts
+from .timing_browser import BrowserReads, browser_row, render_browser
 from .timing_deadlines import ranked as ranked_deadlines
 from .timing_fixtures import fixture_report, render_fixtures
 from .timing_navigation import RouterProbes, probe_row
@@ -63,6 +64,7 @@ def load(
         workload = describe(raw, events)
     del raw
     tests: dict[str, TestTiming] = {}
+    browser: dict[str, BrowserReads] = {}
     attempts = AttemptTimes()
     wall_ms: float | None = None
     run_id = ""
@@ -100,6 +102,11 @@ def load(
                 timing.phases[phase] = timing.phases.get(phase, 0.0) + float(
                     event.get("duration_ms") or 0.0
                 )
+        elif kind == "net":
+            name = str(event.get("nodeid") or event.get("test") or "")
+            if name not in browser:
+                browser[name] = BrowserReads()
+            browser[name].observe(event)
         elif kind == "api.request":
             timing = of(event)
             if timing is not None:
@@ -147,6 +154,7 @@ def load(
             "ms": round(sum(t.api_ms for t in rows), 1),
         },
         "polling": polling,
+        "browser_reads": browser_row(browser.values(), complete=complete),
         "router_probes": probe_row((t.probes for t in rows), complete=complete),
         "waited_ms": round(sum(t.waited_ms for t in rows), 1),
         "wait_outcomes": wait_row((t.waits for t in rows), complete=complete),
@@ -159,6 +167,9 @@ def load(
                 "attempt_timing": attempt_row([t.attempts], complete=complete),
                 **{phase: round(t.phases.get(phase, 0.0), 1) for phase in PHASES},
                 "api_calls": t.api_calls,
+                "browser_reads": browser_row([browser[t.test]], complete=complete)
+                if t.test in browser
+                else None,
                 "polling": polling_row([t.polling], complete=complete),
                 "router_probes": probe_row([t.probes], complete=complete),
                 "api_ms": round(t.api_ms, 1),
@@ -198,6 +209,7 @@ def compare(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
         "waited_ms",
         "wait_outcomes",
         "polling",
+        "browser_reads",
         "router_probes",
     )
     return {
@@ -251,6 +263,11 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
                 f"  {phase:<9} {_s(before['phases_ms'][phase])} -> {_s(after['phases_ms'][phase])}"
             )
         lines.append(f"  api       {_api_line(before)} -> {_api_line(after)}")
+        if before.get("browser_reads") or after.get("browser_reads"):
+            lines.append(
+                f"  browser   {render_browser(before.get('browser_reads'))} -> "
+                f"{render_browser(after.get('browser_reads'))}"
+            )
         lines.append(f"  waits     {_s(before['waited_ms'])} -> {_s(after['waited_ms'])}")
         lines.extend(render_waits(before.get("wait_outcomes"), label="before operations"))
         lines.extend(render_waits(after.get("wait_outcomes"), label="after operations"))
@@ -280,6 +297,8 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
         )
     )
     lines.append(f"  api: {_api_line(document)}, waiting for the page: {_s(document['waited_ms'])}")
+    if browser := document.get("browser_reads"):
+        lines.append(f"  browser   {render_browser(browser)}")
     lines.extend(render_waits(document.get("wait_outcomes")))
     if (document.get("wait_outcomes") or {}).get("deadlines"):
         lines.extend(ranked_deadlines(document["by_test"], top))

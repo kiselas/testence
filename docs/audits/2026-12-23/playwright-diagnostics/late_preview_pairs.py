@@ -15,6 +15,9 @@ def compare(left, right):
         for reverse, folder in enumerate((left, right))
     ]
     assert len(series[0]) == len(series[1])
+    assert len({("read" in row) for rows in series for row in rows}) == 1
+    if "read" in series[0][0]:
+        print("preflight frame")
     costs = []
     for folder in (left, right):
         build, preview = [
