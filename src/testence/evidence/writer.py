@@ -42,7 +42,7 @@ from .sanitize import (
     DEFAULT_POLICY,
     FULL_SECTION_CHAR_LIMIT,
     RedactionPolicy,
-    _PreparedSecrets,
+    _SecretHistory,
     redact_document_text,
     sanitize,
     sanitize_text,
@@ -156,7 +156,8 @@ class EvidenceWriter:
         self._pending: list[tuple[str, str, Event, dict[str, Any]]] = []
         self._lock = threading.Lock()
         self._seq = 0
-        self._redact_values = _PreparedSecrets(value for value in redact_values if value)
+        self._secret_history = _SecretHistory()
+        self._redact_values = self._secret_history.extend(value for value in redact_values if value)
         self._policy = redaction_policy
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
         self._timing_sink: Callable[[dict[str, Any]], None] | None = None
@@ -531,7 +532,7 @@ class EvidenceWriter:
         """
         with self._lock:
             if value and value not in self._redact_values.values:
-                self._redact_values = _PreparedSecrets((*self._redact_values.values, value))
+                self._redact_values = self._secret_history.extend((value,))
                 self._masked_bindings.clear()
 
     @property

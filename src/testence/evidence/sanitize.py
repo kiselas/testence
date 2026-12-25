@@ -342,10 +342,10 @@ def _redact_assignments(text: str, policy: RedactionPolicy) -> str:
     return "".join(pieces)
 
 
-def _known_forms(secrets: Iterable[str]) -> set[str]:
+def _known_forms(secrets: Iterable[str], *, into: set[str] | None = None) -> set[str]:
     """Each known secret as text can carry it: verbatim, URL-encoded, JSON-, repr- and
     pytest-id-escaped. `SYNTH-S&Y#N` reached network.jsonl as `SYNTH-S%26Y%23N`."""
-    forms: set[str] = set()
+    forms: set[str] = set() if into is None else into
     for secret in secrets:
         if len(secret) < 4:
             continue
@@ -366,14 +366,32 @@ def _known_forms(secrets: Iterable[str]) -> set[str]:
     return {form for form in forms if len(form) >= 4}
 
 
+class _SecretHistory:
+    """Accumulate spellings under one writer's lock. Readers only see frozen snapshots."""
+
+    def __init__(self) -> None:
+        self._forms: set[str] = set()
+        self._values: tuple[str, ...] = ()
+
+    def extend(self, values: Iterable[str]) -> _PreparedSecrets:
+        # Keep the same sequence of set updates, including equal-length
+        # overlaps. Merging sorted snapshots would change the substitution order.
+        batch = tuple(values)
+        forms = _known_forms(batch, into=self._forms)
+        self._values += batch
+        return _PreparedSecrets(self._values, forms=forms)
+
+
 class _PreparedSecrets:
     """One writer's snapshot. Never retain credentials in a process-wide cache."""
 
     __slots__ = ("values", "forms", "prefixes")
 
-    def __init__(self, values: Iterable[str]) -> None:
+    def __init__(self, values: Iterable[str], *, forms: set[str] | None = None) -> None:
         self.values = tuple(values)
-        self.forms = tuple(sorted(_known_forms(self.values), key=len, reverse=True))
+        if forms is None:
+            forms = _known_forms(self.values)
+        self.forms = tuple(sorted(forms, key=len, reverse=True))
         self.prefixes = (
             frozenset(form[:4] for form in self.forms) if len(self.forms) >= 32 else None
         )

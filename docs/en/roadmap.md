@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-283](../audits/2026-12-23/collection-guard/sessions.md) · Rotating a secret per test, evidence recording took
+12.84% less time than S8-282 and 19.26% less than 66a0a54. All 12 pairs
+improved in both comparisons. Check identities behind identical masked
+labels in the full regression next.
+
 [S8-282](../audits/2026-12-23/collection-guard/reporting.md) · Finishing collection of 166 NextDish cases took
 48.44% less time without the inventory and 50.63% less with it.
 The entire collection process took 18.08% and 14.65% less time

@@ -125,9 +125,9 @@ def test_preparation_is_per_writer_and_per_change(tmp_path, monkeypatch):
     original = module._known_forms
     calls = []
 
-    def spy(values):
+    def spy(values, **kwargs):
         calls.append(len(values))
-        return original(values)
+        return original(values, **kwargs)
 
     monkeypatch.setattr(module, "_known_forms", spy)
     first, second = "session-value-1", "other/值&2"
@@ -140,6 +140,7 @@ def test_preparation_is_per_writer_and_per_change(tmp_path, monkeypatch):
     writer.remember_secret(second)
     writer.remember_secret("")
     assert len(calls) == before + 1
+    assert calls[-1] == 1
     assert writer.redact_values == (first, second)
     assert writer.mask_text(f"{first} + {second}") == f"{REDACTED} + {REDACTED}"
     writer.emit("note", text=quote(second, safe=""))
