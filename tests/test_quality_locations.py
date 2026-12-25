@@ -273,3 +273,87 @@ def test_collisions_check_both_coordinates_even_outside_attempt(monkeypatch, bef
     view.events.insert(0 if before else len(view.events), dict(kind="note", **note))
     suffix = " [gw3:3]" if keep else ""
     assert review(monkeypatch, view)["quality"]["errors"] == [f"unverified proof: {NAME}{suffix}"]
+
+
+@pytest.mark.parametrize("plan_only", [True, False])
+@pytest.mark.parametrize("conflict", [True, False])
+def test_one_address_lookup_for_local_and_reviewed_failures(
+    tmp_path, monkeypatch, plan_only, conflict
+):
+    view = fixture()
+    view.tests[1].assurance = view.events[4]["assurance"] = "verified"
+    if conflict:
+        # A note claims one coordinate by ID and the other by worker/sequence.
+        view.events.append(dict(kind="note", event_id="gw0:5", worker="gw3", seq=2))
+    suffix = ["", ""] if conflict else [" [gw3:3]", " [gw0:5]"]
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan()), encoding="utf-8")
+    errors = [f"{NAME}{s}: missing or changed approved UI plan" for s in suffix]
+    calls = []
+    original = _outcome_labels.OutcomeLabels._count_addresses
+
+    def track(self, numbers, frequency):
+        calls.append(set(frequency))
+        return original(self, numbers, frequency)
+
+    monkeypatch.setattr(_outcome_labels.OutcomeLabels, "_count_addresses", track)
+    if plan_only:
+        assert ui_plan_errors_batch(view, [load_plan(path)] * 4) == [errors] * 4
+    else:
+        result = review(monkeypatch, view, ui_plan=path)
+        assert result["final_exit"] == ci.QUALITY_FAILURE_EXIT
+        assert result["quality"]["errors"] == [f"unverified proof: {NAME}{suffix[0]}", *errors]
+    assert calls == [{"gw3:2", "gw3:3", "gw0:4", "gw0:5"}]
+
+
+def test_review_does_not_resolve_verified_neighbours_outside_the_plan(tmp_path, monkeypatch):
+    view = fixture()
+    for test, event in zip(view.tests, view.events[2:5:2], strict=True):
+        test.assurance = event["assurance"] = "verified"
+    view.tests[1].plan_id = "other"
+    view.events[3]["plan"]["id"] = "other"
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan()), encoding="utf-8")
+    calls = []
+    original = _outcome_labels._reference
+
+    def track(start, end, test, run_id):
+        calls.append(end["event_id"])
+        return original(start, end, test, run_id)
+
+    monkeypatch.setattr(_outcome_labels, "_reference", track)
+    assert review(monkeypatch, view, ui_plan=path)["quality"]["errors"] == [
+        f"{NAME} [gw3:3]: missing or changed approved UI plan"
+    ]
+    assert calls == ["gw3:3"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("mixed", [False, True])
+def test_distinct_proofs_cannot_share_one_attempt_address(tmp_path, monkeypatch, reverse, mixed):
+    view = fixture(other="gw3")
+    first, second = view.tests
+    assert first.attempt_id == second.attempt_id and first.proof_id != second.proof_id
+    second.variant_id = view.events[3]["variant_id"] = view.events[4]["variant_id"] = (
+        first.variant_id
+    )
+    if mixed:
+        second.assurance = view.events[4]["assurance"] = "verified"
+    if reverse:
+        view.tests.reverse()
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan()), encoding="utf-8")
+    receipt = review(monkeypatch, view, ui_plan=path)
+    assert receipt["final_exit"] == ci.QUALITY_FAILURE_EXIT
+    assert receipt["quality"]["errors"] == [
+        "unverified proof: " + (NAME if mixed else f"{NAME}, {NAME}"),
+        *[f"{NAME}: missing or changed approved UI plan"] * 2,
+    ]
+
+
+def test_same_worker_and_attempt_number_across_variants_remain_distinct(monkeypatch):
+    view = fixture(other="gw3")
+    assert view.tests[0].variant_id != view.tests[1].variant_id
+    assert review(monkeypatch, view)["quality"]["errors"] == [
+        f"unverified proof: {NAME} [gw3:3], {NAME} [gw3:5]"
+    ]

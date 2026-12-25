@@ -52,27 +52,26 @@ def _reference(start: dict[str, Any], event: dict[str, Any], test: Test, run_id:
 
 
 class OutcomeLabels:
-    """Resolve ambiguous names on demand in at most two batches per review."""
+    """Resolve ambiguous names together for one review of a mutable run."""
 
     def __init__(self, run: LoadedRun) -> None:
         self.run = run
         self._labels: dict[str, str] = {}
         self._pending: dict[str, Test] | None = None
 
-    def __call__(self, test: Test) -> str:
+    def prepare(self, requested: set[str]) -> None:
+        """Include reviewed failures even when local assurance succeeded."""
         if self._pending is None:
             self._pending = self._ambiguous()
-        if test.proof_id in self._pending:
-            # A large inventory may share a single masked name. Resolve ordinary
-            # failures together, without formatting every successful neighbour.
-            if _problem(test):
-                targets = {p: t for p, t in self._pending.items() if _problem(t)}
-                for proof in targets:
-                    del self._pending[proof]
-            else:
-                # A reviewed plan can reject locally verified results.
-                targets, self._pending = self._pending, {}
+        targets = {p: t for p, t in self._pending.items() if p in requested or _problem(t)}
+        if targets:
+            for proof in targets:
+                del self._pending[proof]
             self._labels.update(self._build(targets))
+
+    def __call__(self, test: Test) -> str:
+        if self._pending is None or test.proof_id in self._pending:
+            self.prepare({test.proof_id})
         return self._labels.get(test.proof_id, test.nodeid)
 
     def _ambiguous(self) -> dict[str, Test]:
@@ -89,14 +88,17 @@ class OutcomeLabels:
         }
 
     def _build(self, targets: dict[str, Test]) -> dict[str, str]:
-        attempts = {
-            (t.project_id, t.case_id, t.variant_id, t.attempt_id): proof
-            for proof, t in targets.items()
-        }
-        attempt_ids = {t.attempt_id for t in targets.values()}
+        attempts: dict[tuple[str, str, str, str], str] = {}
+        attempt_ids: set[str] = set()
+        disputed: set[str] = set()
+        for target_id, test in targets.items():
+            identity = (test.project_id, test.case_id, test.variant_id, test.attempt_id)
+            previous = attempts.setdefault(identity, target_id)
+            if previous != target_id:
+                disputed.update((previous, target_id))
+            attempt_ids.add(test.attempt_id)
         starts: dict[str, dict[str, Any]] = {}
         ends: dict[str, dict[str, Any]] = {}
-        disputed: set[str] = set()
         for event in self.run.events:
             kind = event.get("kind")
             if kind not in ("test.start", "test.end"):

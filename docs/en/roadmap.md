@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-289](../audits/2026-12-23/collection-guard/one-review.md) · Combining address lookups reduced median review
+time by 26.15% when a new plan rejected 1,000 outcomes after two local
+failures. Results for unchanged plans varied. Next, verify that pytest
+proof IDs belong to the recorded run, case, variant and attempt.
+
 [S8-288](../audits/2026-12-23/collection-guard/label-speed.md) · Reviewing 1,000 outcomes against a plan with two
 missing checks took 78 ms at the median, down from 104 ms. A different
 plan required a second lookup, adding 12.6 ms per pair at the median.

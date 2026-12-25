@@ -296,6 +296,26 @@ def evaluate_ci(
     # A pass after a repeat (--testence-reruns) is reported as flaky, never as a
     # clean pass; `fail` makes it a quality failure.
     labels = OutcomeLabels(run)
+    # Discover reviewed errors before resolving any addresses. Keep their
+    # messages after the local errors in the receipt, as before.
+    reviewed = None
+    plan_errors: list[str] = []
+    if ui_plan is not None:
+        from .contracts import load_plan
+        from .ui_policy import review_ui_plans
+
+        if quality_mode == "execution":
+            raise CIError("--ui-plan requires assurance or proven")
+        try:
+            approved = load_plan(ui_plan)
+            plan_errors = review_ui_plans(run, [approved], labels)[0]
+            reviewed = {
+                "id": approved.id,
+                "digest": approved.digest,
+                "scenarios": len(approved.scenarios),
+            }
+        except (OSError, ValueError) as exc:
+            raise CIError(f"invalid UI plan: {exc}") from exc
     flaky_tests = []
     disallowed = []
     unverified = []
@@ -323,23 +343,7 @@ def evaluate_ci(
                         f"{labels(test)}: {reason}. Bind a browser check such as "
                         "ex.expect_text. A dictionary comparison cannot prove UI state."
                     )
-    reviewed = None
-    if ui_plan is not None:
-        from .contracts import load_plan
-        from .ui_policy import review_ui_plans
-
-        if quality_mode == "execution":
-            raise CIError("--ui-plan requires assurance or proven")
-        try:
-            approved = load_plan(ui_plan)
-            quality_errors.extend(review_ui_plans(run, [approved], labels)[0])
-            reviewed = {
-                "id": approved.id,
-                "digest": approved.digest,
-                "scenarios": len(approved.scenarios),
-            }
-        except (OSError, ValueError) as exc:
-            raise CIError(f"invalid UI plan: {exc}") from exc
+    quality_errors.extend(plan_errors)
     negative_proof: dict[str, Any] | None = None
     if quality_mode == "proven":
         try:

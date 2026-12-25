@@ -2,9 +2,7 @@
 
 import argparse
 import gc
-import importlib.util
 import json
-import sys
 import tracemalloc
 from pathlib import Path
 from statistics import median
@@ -12,19 +10,19 @@ from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 from unittest.mock import patch
 
-from quality_cost import REF, replicated
+from quality_cost import REF, module, replicated
 
-from testence import ci
+from testence import ci, ui_policy
 from testence.export import LoadedRun
 
 
 def baseline(directory):
-    name = "testence.previous_outcome_labels"
-    spec = importlib.util.spec_from_file_location(name, directory / "_outcome_labels.py")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
-    return mod.OutcomeLabels
+    gate = module(directory / "ci.py")
+    policy = module(directory / "ui_policy.py")
+    gate.OutcomeLabels = policy.OutcomeLabels = module(
+        directory / "_outcome_labels.py"
+    ).OutcomeLabels
+    return gate, policy.review_ui_plans
 
 
 def sample(clean, count):
@@ -40,12 +38,13 @@ def sample(clean, count):
     return view, refs
 
 
-def call(labels, run, plan):
+def call(version, run, plan):
+    gate, review = version
     with (
-        patch.object(ci, "OutcomeLabels", labels),
-        patch.object(ci, "_load_run", lambda *a, **kw: run),
+        patch.object(ui_policy, "review_ui_plans", review),
+        patch.object(gate, "_load_run", lambda *a, **kw: run),
     ):
-        return ci.evaluate_ci(
+        return gate.evaluate_ci(
             run_dir=run.run_dir,
             run_id=run.run_id,
             test_exit=0,
@@ -96,8 +95,8 @@ def measure(functions, pairs):
     )
 
 
-def locate(labels, view):
-    index = labels(view)
+def locate(version, view):
+    index = version[0].OutcomeLabels(view)
     return [index(t) for t in view.tests if t.assurance != "verified"]
 
 
@@ -146,10 +145,10 @@ def check_live(roots, versions):
     for root in roots:
         (path,) = (root / "runs").iterdir()
         receipts = []
-        for impl in versions:
-            with patch.object(ci, "OutcomeLabels", impl):
+        for gate, review in versions:
+            with patch.object(ui_policy, "review_ui_plans", review):
                 receipts.append(
-                    ci.evaluate_ci(
+                    gate.evaluate_ci(
                         run_dir=path,
                         run_id=path.name,
                         test_exit=0,
@@ -181,7 +180,7 @@ if __name__ == "__main__":
     parser.add_argument("--mixed", action="store_true")
     parser.add_argument("--counts", nargs="+", type=int, choices=(0, 2, 1000), default=[0, 2, 1000])
     args = parser.parse_args()
-    versions = [baseline(args.baseline), ci.OutcomeLabels]
+    versions = [baseline(args.baseline), (ci, ui_policy.review_ui_plans)]
     check_live(args.negative, versions)
     if args.mixed:
         mixed(args.green, versions, args.pairs)

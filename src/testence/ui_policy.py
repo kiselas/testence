@@ -435,6 +435,22 @@ def review_ui_plans(
 ) -> list[list[str]]:
     if not plans:
         return []
+    issues = _plan_issues(run, plans)
+    # Keep test objects separate from literal messages until all plans have
+    # been checked. User-controlled names must never act as placeholders.
+    requested = {
+        issue[0].proof_id for group in issues for issue in group if isinstance(issue, tuple)
+    }
+    if requested:
+        labels.prepare(requested)
+    return [
+        [issue if isinstance(issue, str) else labels(issue[0]) + issue[1] for issue in group]
+        for group in issues
+    ]
+
+
+def _plan_issues(run: LoadedRun, plans: Sequence[PlanSpec]) -> list[list[str | tuple[Test, str]]]:
+    """Release the full event index before resolving diagnostic addresses."""
     by_proof: dict[str, list[dict[str, Any]]] = defaultdict(list)
     by_case: dict[tuple[str, str], list[Test]] = defaultdict(list)
     recorded: dict[tuple[str, str], set[str]] = defaultdict(set)
@@ -445,9 +461,7 @@ def review_ui_plans(
                 recorded[str(event["plan"].get("id")), str(event.get("case_id"))].add(proof_id)
     for test in run.tests:
         by_case[test.plan_id, test.case_id].append(test)
-    return [
-        _review_plan(run.project_id, plan, by_proof, by_case, recorded, labels) for plan in plans
-    ]
+    return [_review_plan(run.project_id, plan, by_proof, by_case, recorded) for plan in plans]
 
 
 def _review_plan(
@@ -456,11 +470,10 @@ def _review_plan(
     by_proof: Mapping[str, list[dict[str, Any]]],
     by_case: Mapping[tuple[str, str], list[Test]],
     recorded: Mapping[tuple[str, str], set[str]],
-    labels: OutcomeLabels,
-) -> list[str]:
+) -> list[str | tuple[Test, str]]:
     rules = ui_rules(plan)
     persistence = persistence_rules(plan)
-    errors = []
+    errors: list[str | tuple[Test, str]] = []
     if project_id != plan.project_id:
         return ["UI plan belongs to a different project"]
     for cid in sorted(missing_ui_claims(plan)):
@@ -491,7 +504,7 @@ def _review_plan(
             events = by_proof.get(test.proof_id, [])
             starts = [e for e in events if e["kind"] == "test.start"]
             if len(starts) != 1 or starts[0].get("plan_digest") != plan.digest:
-                errors.append(f"{labels(test)}: missing or changed approved UI plan")
+                errors.append((test, ": missing or changed approved UI plan"))
                 continue
             start = starts[0]
             if (
@@ -503,17 +516,17 @@ def _review_plan(
                 or not isinstance(start.get("plan"), dict)
                 or start["plan"].get("id") != plan.id
             ):
-                errors.append(f"{labels(test)}: report does not match the recorded UI attempt")
+                errors.append((test, ": report does not match the recorded UI attempt"))
             declared, problem = assertion_inventory(starts[0])
             if problem:
-                errors.append(f"{labels(test)}: {problem}")
+                errors.append((test, f": {problem}"))
             evidence = index_attempt(events, starts[0], ui=True)
             if evidence.error:
-                errors.append(f"{labels(test)}: {evidence.error}")
+                errors.append((test, f": {evidence.error}"))
             seen = {key: items[-1] for key, items in evidence.observed.items()}
             terminal = next((e for e in reversed(events) if e["kind"] == "test.end"), {})
             if terminal.get("status") in ("skipped", "aborted", "not_run"):
-                errors.append(f"{labels(test)}: approved UI scenario ended as {terminal['status']}")
+                errors.append((test, f": approved UI scenario ended as {terminal['status']}"))
             interrupted: dict[str, dict[str, Any]] = {}
             steps = ui_steps(events, interrupted=interrupted)
             if persistence:
@@ -523,11 +536,9 @@ def _review_plan(
                 if complete:
                     for aid, declaration in complete.items():
                         if declared.get(aid, {}).get("persistence") != declaration:
-                            errors.append(
-                                f"{labels(test)} / {aid}: missing or changed persistence rule"
-                            )
+                            errors.append((test, f" / {aid}: missing or changed persistence rule"))
                     for aid, reason in persistence_errors(events, complete, steps).items():
-                        errors.append(f"{labels(test)} / {aid}: unverified persistence: {reason}")
+                        errors.append((test, f" / {aid}: unverified persistence: {reason}"))
             # Retain chronology for later action windows, never as proof.
             boundaries = steps | interrupted if interrupted else steps
             index = _action_index(events) if needs_actions else None
@@ -539,12 +550,10 @@ def _review_plan(
                     or item.get("claim_id") != spec.claim_id
                     or item.get("oracle") != spec.oracle
                 ):
-                    errors.append(
-                        f"{labels(test)} / {spec.id}: missing or changed approved declaration"
-                    )
+                    errors.append((test, f" / {spec.id}: missing or changed approved declaration"))
                 if spec.id in interrupted:
                     errors.append(
-                        f"{labels(test)} / {spec.id}: unexpected test API request during UI check"
+                        (test, f" / {spec.id}: unexpected test API request during UI check")
                     )
                 matches = (
                     observation.get("claim_id") == spec.claim_id
@@ -552,9 +561,7 @@ def _review_plan(
                 )
                 failed = observation.get("outcome") == "failed"
                 if not matches or observation.get("outcome") != "passed":
-                    errors.append(
-                        f"{labels(test)} / {spec.id}: missing approved {spec.oracle} proof"
-                    )
+                    errors.append((test, f" / {spec.id}: missing approved {spec.oracle} proof"))
                     # Only a bound mismatch can establish an independent action window.
                     if not matches or not failed or not rules.get(spec.id, {}).get("actions"):
                         continue
@@ -564,7 +571,10 @@ def _review_plan(
                 if not step or step["operation"]["engine_type"] not in BUILTIN_ENGINE_TYPES:
                     if not failed:
                         errors.append(
-                            f"{labels(test)} / {spec.id}: no bound UI check from an approved browser engine"
+                            (
+                                test,
+                                f" / {spec.id}: no bound UI check from an approved browser engine",
+                            )
                         )
                     continue
                 rule = rules.get(spec.id)
@@ -579,7 +589,7 @@ def _review_plan(
                     ):
                         continue
                 elif binding:
-                    errors.append(f"{labels(test)} / {spec.id}: {binding}")
+                    errors.append((test, f" / {spec.id}: {binding}"))
                     if "together" in rule:
                         continue
                 if rule["check"] == "expect_text":
@@ -587,26 +597,26 @@ def _review_plan(
                     if expected.get("exact") is not True or (
                         spec.expected is not None and expected.get("text") != spec.expected
                     ):
-                        errors.append(f"{labels(test)} / {spec.id}: expected exact plan text")
+                        errors.append((test, f" / {spec.id}: expected exact plan text"))
                     if rule.get("unique") and expected.get("unique") is not True:
-                        errors.append(f"{labels(test)} / {spec.id}: missing unique text proof")
+                        errors.append((test, f" / {spec.id}: missing unique text proof"))
                 if rule["check"] == "expect_value":
                     if (
                         observation["expected"].get("value_from_plan") is not True
                         or item.get("expected") != spec.expected
                     ):
-                        errors.append(f"{labels(test)} / {spec.id}: expected exact plan value")
+                        errors.append((test, f" / {spec.id}: expected exact plan value"))
                 if not failed and rule["check"] in ("expect_enabled", "expect_disabled"):
                     enabled = rule["check"] == "expect_enabled"
                     if (
                         observation["expected"].get("enabled") is not enabled
                         or observation.get("actual") != observation["expected"]
                     ):
-                        errors.append(f"{labels(test)} / {spec.id}: missing matching enabled state")
+                        errors.append((test, f" / {spec.id}: missing matching enabled state"))
                 if index and (rule.get("actions") or "context_from" in rule):
                     error = _action_error(
                         rule, step, boundaries, seen, *index, events, failed_check=failed
                     )
                     if error:
-                        errors.append(f"{labels(test)} / {spec.id}: {error}")
+                        errors.append((test, f" / {spec.id}: {error}"))
     return errors
