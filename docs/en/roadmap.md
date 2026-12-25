@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-282](../audits/2026-12-23/collection-guard/reporting.md) · Finishing collection of 166 NextDish cases took
+48.44% less time without the inventory and 50.63% less with it.
+The entire collection process took 18.08% and 14.65% less time
+respectively. Measure repeated encoding when sessions change next.
+
 [S8-281](../audits/2026-12-23/collection-guard/nextdish.md) · Collecting 166 NextDish cases from 97 plans took
 2.96% less time without the inventory and 3.20% less with it enabled.
 A hidden width substitution and three missing variants were caught.

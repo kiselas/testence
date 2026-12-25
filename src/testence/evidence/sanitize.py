@@ -87,6 +87,7 @@ _NAME_SLOTS = frozenset({"name", "field", "key", "header", "param", "parameter"}
 _VALUE_SLOTS = frozenset({"value", "ui", "api", "expected", "actual", "old", "new"})
 
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_WHITESPACE = re.compile(r"\s")
 _AUTH_VALUE = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+")
 # Any scheme: `Authorization: Token x`, `ApiKey x`, `Digest username=..., response=...`.
 _AUTHORIZATION_HEADER = re.compile(
@@ -252,6 +253,8 @@ _ORDINARY_FIELDS = frozenset(
         " assertions plan_digest test_digest policy_digest id digest claim_id oracle required"
         " step intent target kind status duration_ms nodeid phase test name source_line depth"
         " operation producer engine_type method dispatch children ok detail text"
+        " expected scenario_title display_name statement claim_statements path schema"
+        " capabilities requirements risk owner url"
     ).split()
     if not _sensitive_key(key, DEFAULT_POLICY)
 )
@@ -422,18 +425,29 @@ def sanitize_text(
 ) -> str:
     """Redact credential forms, caller-known values and opted-in PII from free text."""
     safe = _prepare(secrets).mask(text)
-    safe = _PEM_PRIVATE_KEY.sub(REDACTED, safe)
-    safe = _URL_USERINFO.sub(lambda match: f"{match.group(1)}{REDACTED}@", safe)
-    safe = _AUTHORIZATION_HEADER.sub(lambda match: f"{match.group(1)}{REDACTED}", safe)
-    safe = _JWT.sub(REDACTED, safe)
+    # Test each mandatory literal on the current text, in substitution order.
+    # Use builtin string semantics even for a caller's str subclass.
+    if type(safe) is not str:
+        safe = str.__str__(safe)
+    if "-----BEGIN " in safe:
+        safe = _PEM_PRIVATE_KEY.sub(REDACTED, safe)
+    if "@" in safe:
+        safe = _URL_USERINFO.sub(lambda match: f"{match.group(1)}{REDACTED}@", safe)
+    if ":" in safe:
+        safe = _AUTHORIZATION_HEADER.sub(lambda match: f"{match.group(1)}{REDACTED}", safe)
+    if "eyJ" in safe:
+        safe = _JWT.sub(REDACTED, safe)
     safe = _TOKEN_PREFIX.sub(REDACTED, safe)
-    safe = _AUTH_VALUE.sub(lambda match: f"{match.group(1)} {REDACTED}", safe)
-    safe = _COOKIE_HEADER.sub(lambda match: f"{match.group(1)}{REDACTED}", safe)
+    if _WHITESPACE.search(safe):
+        safe = _AUTH_VALUE.sub(lambda match: f"{match.group(1)} {REDACTED}", safe)
+    if ":" in safe:
+        safe = _COOKIE_HEADER.sub(lambda match: f"{match.group(1)}{REDACTED}", safe)
     safe = _redact_url_params(safe, policy)
     if ":" in safe or "=" in safe:
         safe = _redact_assignments(safe, policy)
-    safe = _CARD.sub(_card, safe)
-    if "email" in policy.pii:
+    if len(safe) >= 13:
+        safe = _CARD.sub(_card, safe)
+    if "email" in policy.pii and "@" in safe:
         safe = _EMAIL.sub(REDACTED, safe)
     if "phone" in policy.pii:
         safe = _PHONE.sub(_phone, safe)
