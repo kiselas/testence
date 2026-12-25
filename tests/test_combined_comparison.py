@@ -15,6 +15,46 @@ from tests.test_comparison import CHECKS, attempt, replay
 from tests.test_variant_comparison import run as unbound
 
 
+@pytest.mark.parametrize("mode", [None, "load"])
+def test_step_before_cleanup_is_context_only(tmp_path, capsys, mode):
+    baseline = bound(tmp_path, "baseline", mode=mode)
+    after = bound(
+        tmp_path,
+        "after",
+        [("red", dict(omit=("record",), mutation="earlier")), ("green", dict(failed=()))],
+        mode=mode,
+    )
+    result = compare_all(baseline, after)
+    assert not result["variants"]["changes"]
+    assert result["assertions"] == compare_runs(baseline, after)
+    assert result["assertions"]["counts"] == {"lost_required": 1}
+    (row,) = result["assertions"]["changes"]
+    worker = "gw0" if mode else "controller"
+    assert row["failed_steps"] == {
+        "before": None,
+        "after": dict(first=f"{worker}:6", last=f"{worker}:7"),
+    }
+    assert main(["inspect", str(after), "--compare-all", str(baseline), "--json"]) == 1
+    data = capsys.readouterr().out
+    assert "private" not in data and json.loads(data) == result
+
+
+def test_missing_cleanup_keeps_same_first_failure_and_later_failed_step(tmp_path):
+    base = dict(failed=("screen",))
+    a = bound(tmp_path, "a", [("x", base)])
+    b = bound(tmp_path, "b", [("x", dict(**base, omit=("keyboard",), mutation="late"))])
+    result = compare_all(a, b)
+    assert result["variants"]["preserved"] and result["changed"]
+    assert result["assertions"]["counts"] == {"lost_required": 1}
+    (row,) = result["assertions"]["changes"]
+    assert "first_failure" not in row
+    assert row["failed_steps"] == {
+        "before": {"first": "controller:7", "last": "controller:7"},
+        "after": {"first": "controller:7", "last": "controller:10"},
+    }
+    assert "private" not in json.dumps(result)
+
+
 def bound(root, name, rows=None, *, mode=None, project="shop", fault=None):
     rows = rows or [("red", {}), ("green", dict(failed=()))]
     dist = dict(xdist_dist=mode) if mode else {}

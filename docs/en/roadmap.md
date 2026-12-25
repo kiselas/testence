@@ -1,5 +1,16 @@
 # Roadmap
 
+[S8-309](../audits/2026-12-23/playwright-diagnostics/channel-module.md) · Reproduced a locked port file and partial port
+publication in the NextDish guest harness. A readiness prototype
+passed 12 Chromium launches with real tab visibility changes.
+Application integration and full scenario replay remain open.
+
+[S8-307 and S8-308](../audits/2026-12-23/playwright-diagnostics/channel-module.md) · Across two complete pairs of 24 NextDish
+scenarios, Headless Shell saved 24.27 seconds per replay and 7.71%
+per stand cycle. Two of seven runs missed checks, one per build.
+Changed variants now include pointers to the first and last failed
+steps in each attempt.
+
 [S8-306](../audits/2026-12-23/playwright-diagnostics/scale.md) · Four pairs of 1,000 short synthetic UI variants on
 four workers saved 45.18% with Headless Shell, averaging 48.92 seconds
 per run. All 32 injected failures were detected. Comparing both reports

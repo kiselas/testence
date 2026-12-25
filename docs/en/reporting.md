@@ -70,6 +70,13 @@ have the same failure count. The baseline is **before**. Follow the
 `first_failure` event IDs within each ledger to see which bound assertion
 failed first. An earlier failure can prevent later checks from running.
 
+For a changed variant, `failed_steps` gives the first and last failed
+`step.end` event IDs per attempt, when available. They may point to a
+failed browser launch before a cleanup assertion, or a later failed
+action that prevented cleanup. Inspect each ID in its own ledger. These
+are chronological hints only. Labels, errors and targets stay out of
+the report. Step IDs alone never trigger a change.
+
 The summary counts required observations, including failed ones. Within a
 shared case and variant, `lost_required` and `restored_required` refer to
 the same claim and assertion required on both sides. A check missing in

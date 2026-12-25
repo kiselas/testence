@@ -14,4 +14,9 @@ subscribe("http.client.response.finish", ({request, response}) => {
     else if (request.path === "/api/auth/login") kind = "login";
   }
   appendFileSync(file, JSON.stringify([port, kind, response.statusCode]) + "\n");
+  if (process.env.S8307_CHANNEL === "1") {
+    const methods = ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"];
+    const method = methods.includes(request.method) ? request.method : "other";
+    appendFileSync(file + ".methods", JSON.stringify([port, method, response.statusCode]) + "\n");
+  }
 });

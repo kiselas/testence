@@ -37,6 +37,7 @@ class _Variant:
     digests: dict[str, str]
     checks: dict[Key, _Check]
     first: Key | None = None
+    failed_steps: dict[str, str] | None = None
 
     def failure(self) -> Doc | None:
         if self.first is None:
@@ -124,6 +125,27 @@ def _variant(start: Doc, observations: list[Doc], end: Doc) -> _Variant:
     return result
 
 
+def _remember_step(
+    event: Doc, pending: dict[Key, tuple[Doc, list[Doc]]], steps: dict[Key, tuple[int, int]]
+) -> None:
+    case, variant = event.get("case_id"), event.get("variant_id")
+    if not isinstance(case, str) or not isinstance(variant, str):
+        return
+    key = case, variant
+    if key not in pending:
+        return
+    start = pending[key][0]
+    seq = event.get("seq")
+    if (
+        type(seq) is int
+        and start["seq"] < seq
+        and all(event.get(k) == start.get(k) for k in ("project_id", "run_id", *_BINDING))
+        and event.get("event_id") == f"{start['worker']}:{seq}"
+    ):
+        first, last = steps.get(key, (seq, seq))
+        steps[key] = (min(first, seq), max(last, seq))
+
+
 def _snapshot(events: list[Doc]) -> _Replay:
     end = events[-1]
     if (
@@ -134,9 +156,15 @@ def _snapshot(events: list[Doc]) -> _Replay:
         raise ComparisonError("incomplete or damaged run, deselection or reruns")
     run = _Replay(_id(end, "run_id"), _id(end, "project_id"), {})
     pending: dict[Key, tuple[Doc, list[Doc]]] = {}
+    steps: dict[Key, tuple[int, int]] = {}
     workers: set[str] = set()
     for event in events:
         kind = event["kind"]
+        if kind == "step.end":
+            # Only a pointer for triage. No error, label or target from the step.
+            if event.get("status") == "fail":
+                _remember_step(event, pending, steps)
+            continue
         if kind in (
             "collection.error",
             "collection.skip",
@@ -165,7 +193,15 @@ def _snapshot(events: list[Doc]) -> _Replay:
         elif kind == "assertion":
             pending[key][1].append(event)
         else:
-            run.variants[key] = _variant(*pending.pop(key), event)
+            result = _variant(*pending.pop(key), event)
+            bounds = steps.pop(key, None)
+            if bounds and bounds[1] < event["seq"]:
+                worker = event["worker"]
+                result.failed_steps = {
+                    "first": f"{worker}:{bounds[0]}",
+                    "last": f"{worker}:{bounds[1]}",
+                }
+            run.variants[key] = result
     if pending or not run.variants or "controller" not in workers:
         raise ComparisonError("empty or incomplete replay")
     if (end["run_status"] == "failed") != any(
@@ -259,6 +295,11 @@ def _compare_replays(before: _Replay, after: _Replay) -> Doc:
             if checks:
                 row["assertions"] = checks
         if reasons or "assertions" in row:
+            if (old and old.failed_steps) or (new and new.failed_steps):
+                row["failed_steps"] = {
+                    "before": old.failed_steps if old else None,
+                    "after": new.failed_steps if new else None,
+                }
             counts.update(reasons)
             changes.append({**row, "reasons": reasons})
     return dict(
@@ -300,6 +341,11 @@ def render_comparison(report: Doc) -> str:
             lines.append(
                 f"  first failed assertion: {_failure(first['before'])} -> {_failure(first['after'])}"
             )
+        for side, steps in row.get("failed_steps", {}).items():
+            if steps:
+                first_id, last_id = steps["first"], steps["last"]
+                label = first_id if first_id == last_id else f"first {first_id}, last {last_id}"
+                lines.append(f"  {side} failed steps ({label})")
         for item in row.get("assertions", []):
             lines.append(
                 f"  {item['claim_id']} / {item['assertion_id']} "

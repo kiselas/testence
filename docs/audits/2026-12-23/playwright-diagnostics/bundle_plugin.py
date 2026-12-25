@@ -130,6 +130,13 @@ def pytest_collection_finish(session):
     require(folder.resolve().parent == output.resolve() and folder.is_dir())
     mode = os.environ["S8293_MODE"]
     manifest = "bundle.json"
+    if os.environ.get("S8307_CHANNEL") == "1":
+        from close_probe import install as watch_module
+
+        require(output.name.startswith("s8295-ch") and mode == "pairedcss")
+        require(os.environ.get("S8301_CHANNELS") == "1")
+        require(os.environ.get("S8305_ARM") in {"full-port", "shell-port"})
+        watch_module(session, folder)
     if output.name.startswith("s8296-"):
         from presence_probe import instrument
 

@@ -75,6 +75,12 @@ def attempt(
         policy_digest=POLICY_DIGEST,
     )
     w.emit("test.start", test)
+    if mutation.startswith("earlier"):
+        for step in ("private-inner", "private-outer"):
+            w.emit("step.start", test, step=step, target="private-target")
+        for step in ("private-outer", "private-inner"):
+            extra = {"proof_id": "private-proof"} if mutation == "earlier foreign" else {}
+            w.emit("step.end", test, step=step, status="fail", error="private-error", **extra)
     for aid in order or checks:
         if aid in omit:
             continue
@@ -119,6 +125,9 @@ def attempt(
                 status="fail" if bad else "ok",
                 operation={**op, "dispatch": "raised" if bad else "returned"},
             )
+    if mutation == "late":
+        w.emit("step.start", test, step="private-revoke", target="private-button")
+        w.emit("step.end", test, step="private-revoke", status="fail", error="private-timeout")
     w.emit("test.end", test, status="failed" if failed else "passed", rerun=mutation == "rerun")
     return bool(failed)
 
@@ -154,6 +163,41 @@ def test_same_red_variants_are_compared_independently(tmp_path, capsys):
     assert "keyboard (custom, gw0:" in text and "seed (custom, controller:" in text
     assert "lost_required=3" in text and "save / screen" in text
     assert "private" not in text + json.dumps(data)
+
+
+@pytest.mark.parametrize("workers", [False, True])
+def test_failed_step_precedes_cleanup_assertion(tmp_path, capsys, workers):
+    a = replay(tmp_path, "a", [("x", {})])
+    opts = dict(omit=("screen", "record"), mutation="earlier")
+    b = replay(tmp_path, "b", [("x", opts)], workers=workers)
+    worker = "gw0" if workers else "controller"
+    steps = dict(first=f"{worker}:5", last=f"{worker}:6")
+    delta = compare_runs(a, b)
+    assert delta["counts"] == {"lost_required": 2}
+    (row,) = delta["changes"]
+    assert "first_failure" not in row
+    assert row["failed_steps"] == dict(before=None, after=steps)
+    assert compare_runs(b, a)["changes"][0]["failed_steps"] == dict(before=steps, after=None)
+    assert main(["inspect", str(b), "--compare", str(a)]) == 0
+    text = capsys.readouterr().out
+    assert f"after failed steps (first {worker}:5, last {worker}:6)" in text
+    assert "private" not in text + json.dumps(delta)
+    assert not compare_runs(b, b)["changes"]
+
+
+def test_steps_after_failed_assertions_and_foreign_proofs(tmp_path):
+    a = replay(tmp_path, "a", [("x", {})])
+    b = replay(tmp_path, "b", [("x", dict(failed=("screen",)))])
+    (change,) = compare_runs(a, b)["changes"]
+    assert change["first_failure"]["after"]["event_id"] == "controller:5"
+    assert change["failed_steps"] == dict(
+        before=None, after=dict(first="controller:6", last="controller:6")
+    )
+    c = replay(tmp_path, "c", [("x", dict(mutation="earlier foreign", omit=("record",)))])
+    with pytest.raises(ComparisonError, match="requires verified passes or violated failures"):
+        compare_runs(a, c)
+    d = replay(tmp_path, "d", [("x", dict(mutation="earlier"))])
+    assert compare_runs(a, d)["changes"] == []
 
 
 def test_optional_loss_and_status_are_independent(tmp_path):
