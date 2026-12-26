@@ -13,8 +13,7 @@ from .assurance import (
     UI_READ_METHODS,
     assertion_inventory,
     attempt_scope,
-    index_attempt,
-    ui_steps,
+    index_ui_attempt,
 )
 from .contracts._validation import known_fields, mapping, text
 from .contracts.plan import AssertionSpec, PlanSpec, Scenario
@@ -735,15 +734,14 @@ def _review_plan(
             declared, problem = assertion_inventory(starts[0])
             if problem:
                 errors.append((test, f": {problem}"))
-            evidence = index_attempt(events, starts[0], ui=True)
+            interrupted: dict[str, dict[str, Any]] = {}
+            evidence, steps = index_ui_attempt(events, starts[0], interrupted=interrupted)
             if evidence.error:
                 errors.append((test, f": {evidence.error}"))
             seen = {key: items[-1] for key, items in evidence.observed.items()}
             terminal = next((e for e in reversed(events) if e["kind"] == "test.end"), {})
             if terminal.get("status") in ("skipped", "aborted", "not_run"):
                 errors.append((test, f": approved UI scenario ended as {terminal['status']}"))
-            interrupted: dict[str, dict[str, Any]] = {}
-            steps = ui_steps(events, interrupted=interrupted)
             if persistence:
                 complete = {
                     a.id: persistence[a.id].declaration() for a in specs if a.id in persistence

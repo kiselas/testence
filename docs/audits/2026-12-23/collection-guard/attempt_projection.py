@@ -33,7 +33,30 @@ def validate(run):
     assert len({t.variant_id for t in run.tests}) == 1000
 
 
-def measure(label, functions, rounds):
+def validate_banquets(run):
+    assert len(run.tests) == 24 and not run.integrity_errors
+    assert Counter((t.status, t.assurance) for t in run.tests) == {
+        ("passed", "verified"): 20,
+        ("failed", "violated"): 4,
+    }
+
+
+def compare(left, right, path):
+    """Compare outside timed regions, including JSON numbers vs flags."""
+    assert type(left) is type(right), (path, type(left).__name__, type(right).__name__)
+    if isinstance(left, dict):
+        assert left.keys() == right.keys(), path
+        for key, value in left.items():
+            compare(value, right[key], f"{path}.{key}")
+    elif isinstance(left, (list, tuple)):
+        assert len(left) == len(right), path
+        for i, (a, b) in enumerate(zip(left, right, strict=True)):
+            compare(a, b, f"{path}[{i}]")
+    else:
+        assert left == right, path
+
+
+def measure(label, functions, rounds, check=validate):
     times = [[], []]
     for i in range(rounds):
         for index in (0, 1) if i % 2 == 0 else (1, 0):
@@ -41,7 +64,7 @@ def measure(label, functions, rounds):
             start = perf_counter_ns()
             result = functions[index]()
             duration = (perf_counter_ns() - start) / 1e6
-            validate(result)
+            check(result)
             times[index].append(duration)
             del result
     before, after = map(median, times)
@@ -64,30 +87,38 @@ def measure(label, functions, rounds):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("series", type=Path)
+    parser.add_argument("--banquets", type=Path, help="Local NextDish 24-case run directory")
     parser.add_argument(
-        "--base", choices=(BASE, "5b0ff28", "bf2ac07", "52e124c", "a1e435e"), default=BASE
+        "--base",
+        choices=(BASE, "5b0ff28", "bf2ac07", "52e124c", "a1e435e", "9b933bb"),
+        default=BASE,
     )
     args = parser.parse_args()
     print("baseline", args.base, flush=True)
     base = prior("export/_model", args.base)
-    base.reconcile_events = prior("evidence/reconcile", args.base).reconcile_events
+    reconcile = prior("evidence/reconcile", args.base)
+    # Otherwise the historical projection also uses today's assurance logic.
+    reconcile.evaluate_attempt = prior("assurance", args.base).evaluate_attempt
+    base.reconcile_events = reconcile.reconcile_events
     # from_directory imports the installed reader, including for a historic
     # model. Compare both reader versions explicitly for the post-S8-365 runs.
     baseline_reader = prior("evidence/reader", args.base) if args.base != BASE else None
+    runs = [(args.banquets, validate_banquets)] if args.banquets else []
     for channel in ("0-full", "0-shell"):
         (root,) = (args.series / channel / "runs").iterdir()
+        runs.append((root, validate))
+    for root, check in runs:
         rows = read_raw_run(root)
-        if baseline_reader:
-            assert baseline_reader.read_run_ledgers(root) == rows
+        old_rows = baseline_reader.read_run_ledgers(root) if baseline_reader else read_raw_run(root)
+        compare(old_rows, rows, "ledger")
         print(root.name, len(rows), flush=True)
-        a = base.LoadedRun.from_events(rows, root)
+        a = base.LoadedRun.from_events(old_rows, root)
         b = LoadedRun.from_events(rows, root)
-        validate(a)
-        validate(b)
-        assert a.events == b.events
-        assert asdict(a) == asdict(b)
+        check(a)
+        check(b)
+        compare(asdict(a), asdict(b), "model")
         print("all fields match", flush=True)
-        del a, b
+        del a, b, old_rows
 
         def project(reader, raw=rows, directory=root):
             return lambda: reader.from_events(raw, directory)
@@ -95,8 +126,8 @@ def main():
         def read(reader, directory=root):
             return lambda: reader.from_directory(directory)
 
-        measure("projection", [project(cls) for cls in (base.LoadedRun, LoadedRun)], 8)
-        measure("from_directory", [read(cls) for cls in (base.LoadedRun, LoadedRun)], 6)
+        measure("projection", [project(cls) for cls in (base.LoadedRun, LoadedRun)], 8, check)
+        measure("from_directory", [read(cls) for cls in (base.LoadedRun, LoadedRun)], 6, check)
         if baseline_reader:
 
             def combined(model, load, directory=root):
@@ -109,6 +140,7 @@ def main():
                     combined(LoadedRun, read_run_ledgers),
                 ],
                 8,
+                check,
             )
 
 

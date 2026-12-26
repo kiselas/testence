@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-374](../audits/2026-12-23/collection-guard/typed-scope.md) · Strict UI review reuses
+attempt membership within one pass. Each 1,000-variant archive
+suggests 3,000 redundant scope lookups. Malformed parameter maps
+now invalidate bound observations. Report parity and timings are pending.
+
 [S8-372 and S8-373](../audits/2026-12-23/collection-guard/attempt-parameters.md) · Export now materializes
 parameters once per attempt. Each archived 1,000-variant run previously
 required 27,004 conversions. Events missing a node ID now use the matching

@@ -61,25 +61,46 @@ _DIGEST_FIELDS = (
     "test_digest",
     "policy_digest",
 )
-_IDENTITY = (*_ATTEMPT_IDENTITY, *_DIGEST_FIELDS, "parameters")
+_STRING_IDENTITY = (*_ATTEMPT_IDENTITY, *_DIGEST_FIELDS)
+_IDENTITY = (*_STRING_IDENTITY, "parameters")
 _UI_IDENTITY = ("step", "attempt", *_IDENTITY)
 _identity_values = itemgetter(*_IDENTITY)
+_MISSING = object()
+
+
+def _scope_error(event: dict[str, Any]) -> str | None:
+    # Validate the anchor once. Equal JSON values can otherwise have different
+    # types, e.g. worker=1 and worker=true or {"n": 1} and {"n": true}.
+    for key in _STRING_IDENTITY:
+        if not isinstance(event.get(key, ""), str):
+            return f"invalid attempt identity: {key}"
+    if "attempt" in event and type(event["attempt"]) not in (int, str):
+        return "invalid attempt identity: attempt"
+    # Old standalone writers omitted this field. Explicit null is not omission.
+    parameters = event.get("parameters", _MISSING)
+    if parameters is _MISSING:
+        return None
+    if not isinstance(parameters, dict) or (
+        parameters
+        and any(not isinstance(k, str) or not isinstance(v, str) for k, v in parameters.items())
+    ):
+        return "invalid attempt parameters"
+    return None
 
 
 def attempt_scope(event: dict[str, Any]) -> tuple[Any, ...]:
     """Return all identity fields shared by a check and its linked observations."""
     # Current writers emit all fields. Sparse historical rows still compare
     # field by field, including absent values.
+    attempt = None
+    if "attempt" in event:
+        # Legacy ordinal or name, without Python's int/bool/float aliases.
+        value = event["attempt"]
+        attempt = type(value), value
     try:
-        return event.get("attempt"), _identity_values(event)
+        return attempt, _identity_values(event)
     except KeyError:
-        return event.get("attempt"), tuple(event.get(k) for k in _IDENTITY)
-
-
-def _same_check(first: dict[str, Any], check: dict[str, Any], last: dict[str, Any]) -> bool:
-    return first.get("step") == check.get("step") == last.get("step") and attempt_scope(
-        first
-    ) == attempt_scope(check) == attempt_scope(last)
+        return attempt, tuple(event.get(k, _MISSING) for k in _IDENTITY)
 
 
 def clock_steps(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -173,6 +194,8 @@ def _row_proof(
     end: dict[str, Any],
     checks: list[dict[str, Any]],
     declarations: dict[str, dict[str, Any]],
+    *,
+    single_attempt: bool,
 ) -> bool:
     from .together import document_root, expected_ui, observed_ui
 
@@ -190,11 +213,16 @@ def _row_proof(
         or not isinstance(op.get("engine_type"), str)
         or not op["engine_type"]
         or start.get("operation") != {**op, "dispatch": "not_called"}
-        or not start.get("step")
+        or not isinstance(start.get("step"), str)
+        or not start["step"]
         or end.get("children") != 0
-        or any(start.get(k) != e.get(k) for e in (*checks, end) for k in _UI_IDENTITY)
+        or any(e.get("step") != start["step"] for e in (*checks, end))
     ):
         return False
+    if not single_attempt:
+        scope = attempt_scope(start)
+        if _scope_error(start) or any(attempt_scope(e) != scope for e in (*checks, end)):
+            return False
     fields = [
         a
         for a in declarations.values()
@@ -267,6 +295,15 @@ def ui_steps(
 
     The reviewer can keep the other boundaries for independent diagnostics.
     """
+    return _ui_steps(events, interrupted=interrupted, single_attempt=False)
+
+
+def _ui_steps(
+    events: list[dict[str, Any]],
+    *,
+    interrupted: dict[str, dict[str, Any]] | None,
+    single_attempt: bool,
+) -> dict[str, dict[str, Any]]:
     steps: dict[str, dict[str, Any]] = {}
     grouped: dict[str, dict[str, Any]] = {}
     tables: dict[str, dict[str, Any]] = {}
@@ -315,7 +352,7 @@ def ui_steps(
                 continue
             operation = event.get("operation")
             if isinstance(operation, dict) and operation.get("method") == "expect_together":
-                if _row_proof(start, event, observations, grouped):
+                if _row_proof(start, event, observations, grouped, single_attempt=single_attempt):
                     for observation in observations:
                         destination[observation["assertion_id"]] = start
                 continue
@@ -330,15 +367,25 @@ def ui_steps(
             method = op["method"]
             if (
                 method not in UI_CHECKS
-                or not start.get("step")
+                or not isinstance(start.get("step"), str)
+                or not start["step"]
                 or check.get("oracle_kind") != "ui"
-                or not _same_check(start, check, event)
+                or start["step"] != check.get("step")
+                or start["step"] != event.get("step")
                 or op.get("producer") != f"testence.dsl.steps.Actions.{method}"
                 or not isinstance(op.get("engine_type"), str)
                 or not op["engine_type"]
                 or start.get("operation") != {**op, "dispatch": "not_called"}
             ):
                 continue
+            if not single_attempt:
+                scope = attempt_scope(start)
+                if (
+                    _scope_error(start)
+                    or attempt_scope(check) != scope
+                    or attempt_scope(event) != scope
+                ):
+                    continue
             outcome = check.get("outcome")
             if outcome not in ("passed", "failed", "inconclusive"):
                 continue
@@ -517,7 +564,11 @@ def index_attempt(
             issue = "evidence belongs to a different attempt"
         if kind == "test.end":
             active, ended = False, True
-            if terminal is not None and terminal is not event and terminal != event:
+            if (
+                terminal is not None
+                and terminal is not event
+                and (terminal != event or attempt_scope(terminal) != identity)
+            ):
                 issue = "different terminal event"
         elif kind == "assertion":
             aid = event.get("assertion_id")
@@ -530,7 +581,23 @@ def index_attempt(
             if issue:
                 invalid.add(key)
         error = error or issue
+    if scope_error := _scope_error(start):
+        error = error or scope_error
+        invalid.update(observed)
     return AttemptEvidence(observed, invalid, error if ended else "missing attempt end")
+
+
+def index_ui_attempt(
+    events: list[dict[str, Any]],
+    start: dict[str, Any],
+    *,
+    interrupted: dict[str, dict[str, Any]],
+    terminal: dict[str, Any] | None = None,
+) -> tuple[AttemptEvidence, dict[str, dict[str, Any]]]:
+    """Reuse strict membership only for the same, fully indexed event stream."""
+    evidence = index_attempt(events, start, ui=True, terminal=terminal)
+    steps = _ui_steps(events, interrupted=interrupted, single_attempt=evidence.error is None)
+    return evidence, steps
 
 
 def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> dict[str, Any]:
@@ -541,8 +608,15 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
     declared, inventory_error = assertion_inventory(start)
     inventory = {key: item for key, item in declared.items() if item.get("required") is not False}
     ui = {key for key, spec in declared.items() if spec.get("oracle") == "ui"}
-    if declared:
-        observed, invalid, integrity = index_attempt(events, start, ui=bool(ui), terminal=terminal)
+    interrupted: dict[str, dict[str, Any]] = {}
+    steps: dict[str, dict[str, Any]] = {}
+    if ui:
+        evidence, steps = index_ui_attempt(
+            events, start, interrupted=interrupted, terminal=terminal
+        )
+        observed, invalid, integrity = evidence
+    elif declared:
+        observed, invalid, integrity = index_attempt(events, start, ui=False, terminal=terminal)
     else:
         # Unbound recordings have no assurance contract. Preserve their diagnostics.
         observed, invalid, integrity = {}, set(), None
@@ -563,8 +637,6 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
             for event in assertion_events
         )
     )
-    interrupted: dict[str, dict[str, Any]] = {}
-    steps = ui_steps(events, interrupted=interrupted) if ui else {}
     unsupported = sorted((ui & observed.keys()) - steps.keys())
     persistence = {
         key: spec["persistence"] for key, spec in inventory.items() if "persistence" in spec

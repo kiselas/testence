@@ -103,6 +103,16 @@ pytest-xdist adds under `--dist loadgroup`, remains the source locator. A
 PlanSpec scenario ID is the explicit logical case ID; without a PlanSpec, Testence uses
 a deterministic source-derived fallback that does not promise stability across rename.
 
+For bound assertions the reader checks that parameter names and digests are
+strings and that the map matches the attempt start. A malformed start map
+earns no assertion credit. Legacy standalone events can omit the map
+consistently. An explicit JSON null differs from omission. UI proof also
+requires the same nonempty string step ID on the start, observations and end.
+Independent API observations do not need a UI step ID.
+Attempt identifiers and digests, when present, must be strings. The legacy
+extra field `attempt` can hold a string or integer. Its type must agree
+across the attempt, including the terminal event.
+
 For pytest attempts in a `testence/2` run, the reader checks the start against
 `testence.identity.proof_id(run_id, case_id, variant_id, attempt_id)` using the
 run's own ID. It recognizes collected pytest attempts by their worker-specific
