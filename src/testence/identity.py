@@ -145,12 +145,20 @@ def adapt_event(document: dict[str, Any]) -> dict[str, Any]:
     they are never inferred as verified evidence.
     """
 
-    event = dict(document)
+    return _adapt_parsed_event(document, copy=True)
+
+
+def _adapt_parsed_event(event: dict[str, Any], *, copy: bool = False) -> dict[str, Any]:
+    """Reuse the decoder's envelope unless it belongs to a caller."""
+    if not isinstance(event, dict):
+        raise ValueError("ledger event must be a JSON object")
+    if copy:
+        event = dict(event)
     schema = event.get("v")
     if schema == EVIDENCE_SCHEMA:
-        required = ("project_id", "run_id", "event_id")
-        missing = [field for field in required if not event.get(field)]
-        if missing:
+        if not (event.get("project_id") and event.get("run_id") and event.get("event_id")):
+            required = ("project_id", "run_id", "event_id")
+            missing = [field for field in required if not event.get(field)]
             raise ValueError("invalid testence/2 event; missing " + ", ".join(missing))
         event.setdefault("run", event["run_id"])
         return event

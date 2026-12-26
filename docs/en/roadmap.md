@@ -1,5 +1,17 @@
 # Roadmap
 
+[S8-365](../audits/2026-12-23/collection-guard/envelope-cost.md) · Reading two 1,000-variant reports
+took 8.33% and 3.42% less time. Arrays of pairs are rejected as ledger
+events. [S8-363](../audits/2026-12-23/collection-guard/retry-workers.md) · Corrected missing copy attribution
+after interrupted retries, duration samples and JUnit session time.
+A real xdist worker crash during a retry is covered.
+
+[S8-364](../audits/2026-12-23/playwright-diagnostics/reader-schedule.md) · Starting the reader early on the first
+case reduced mean CLI time for two cases by 5.66% on one worker.
+The result on two workers was inconclusive. [S8-362](../audits/2026-12-23/playwright-diagnostics/guest-cleanup.md)
+kept both the launch timeout and the profile cleanup error under a Windows
+file lock. Both experiments remain local.
+
 [S8-358](../audits/2026-12-23/collection-guard/fixture-wake.md) · Short HTTP fixtures can use
 [`serving_port`](reference.md). Setup and teardown for 13 servers
 took 77 ms instead of 768 ms. Total module time was inconclusive.

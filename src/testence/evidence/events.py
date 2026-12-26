@@ -18,7 +18,7 @@ from typing import Any
 
 from testence import SCHEMA_VERSION
 from testence.assurance import assertion_errors
-from testence.identity import adapt_event
+from testence.identity import _adapt_parsed_event
 
 # Per-section token budgets for a single evidence pack (normative; the pack
 # assembler enforces them by truncating with a ref to the full file).
@@ -132,7 +132,4 @@ class Event:
 
     @staticmethod
     def parse(line: str) -> dict[str, Any]:
-        doc = json.loads(line)
-        if not isinstance(doc, dict):
-            raise ValueError("ledger event must be a JSON object")
-        return adapt_event(doc)
+        return _adapt_parsed_event(json.loads(line))

@@ -39,10 +39,13 @@ def prepare(suite, folder, items):
         save(folder / (kind + "-plan.json"), doc)
 
 
-def run(output, dist, mode, control, reverse):
+def run(output, dist, mode, control, reverse, workers):
     suite = Path.cwd()
     root = Path(os.environ["ND058_APP_ROOT"])
     require(suite == root / "tests_e2e/testence" and __debug__)
+    require(bool(workers) == output.name.startswith("s8364-"))
+    require(mode in ({"strict", "first", "ahead"} if workers else {"raw", "strict", "early"}))
+    require(workers != 2 or (not control and mode != "ahead"))
     require(not os.environ.get("PYTEST_ADDOPTS") and not os.environ.get("ND_HEAD_TRACE"))
     sys.path.append(str(suite))
     from stand.service_environment import require_local_services
@@ -65,6 +68,7 @@ def run(output, dist, mode, control, reverse):
         "S8361_ITEMS": ",".join(nodes),
         "S8361_MODE": mode,
         "S8361_OUT": str(output),
+        "S8364_WORKERS": str(workers),
     }
     args = [CLI, "run", "--project", ".", "--run-id", name]
     if control:
@@ -75,6 +79,7 @@ def run(output, dist, mode, control, reverse):
             *[node + ".py" for node in nodes],
             "-p",
             "loyalty_plugin",
+            *(["-n", "2", "--dist=loadfile", "--max-worker-restart=0"] if workers == 2 else []),
             "--testence-headless",
             "--testence-browser-reuse",
             "--testence-fixture-timing",
@@ -97,7 +102,14 @@ def run(output, dist, mode, control, reverse):
     routes(output / "15158.jsonl", 15158)
     save(
         output / "completed.json",
-        dict(name=name, code=result.returncode, mode=mode, control=control, reverse=reverse),
+        dict(
+            name=name,
+            code=result.returncode,
+            mode=mode,
+            control=control,
+            reverse=reverse,
+            workers=workers,
+        ),
     )
     return result.returncode
 
@@ -106,8 +118,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--dist", type=Path, required=True)
-    parser.add_argument("--mode", choices=("raw", "strict", "early"), required=True)
+    parser.add_argument(
+        "--mode", choices=("raw", "strict", "early", "first", "ahead"), required=True
+    )
+    parser.add_argument("--workers", choices=(1, 2), type=int, default=0)
     parser.add_argument("--control", choices=tuple(FAULTS))
     parser.add_argument("--reverse", action="store_true")
     args = parser.parse_args()
-    sys.exit(run(args.out, args.dist, args.mode, args.control, args.reverse))
+    sys.exit(run(args.out, args.dist, args.mode, args.control, args.reverse, args.workers))

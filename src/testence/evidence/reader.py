@@ -13,7 +13,7 @@ from typing import Any
 from testence import kernels
 from testence.assurance import assertion_errors
 from testence.contracts.versions import RUN_MANIFEST_SCHEMA
-from testence.identity import EVIDENCE_SCHEMA, adapt_event
+from testence.identity import EVIDENCE_SCHEMA, _adapt_parsed_event
 
 from .writer import ledger_paths
 
@@ -85,23 +85,29 @@ def _read_shard(
     issues.extend(path_issues)
     for index, document in enumerate(parsed, start=1):
         try:
-            events.append(adapt_event(document))
+            events.append(_adapt_parsed_event(document))
         except (TypeError, ValueError) as exc:
             raise LedgerIntegrityError(f"{path.name}: event {index}: {exc}") from exc
     return snapshot
 
 
+@dataclass(frozen=True)
+class _LedgerIds:
+    runs: set[str]
+    projects: set[str]
+    current_schema: bool
+
+
 def _manifest_issues(
     run_dir: Path,
     snapshots: dict[str, _Snapshot],
-    events: list[dict[str, Any]],
+    ids: _LedgerIds,
 ) -> list[IntegrityIssue]:
     manifest_path = run_dir / "manifest.json"
-    current_schema = any(event.get("source_schema") is None for event in events)
     if not manifest_path.is_file():
         return (
             [IntegrityIssue("missing_manifest", "testence/2 run has no run manifest")]
-            if current_schema
+            if ids.current_schema
             else []
         )
     try:
@@ -123,11 +129,9 @@ def _manifest_issues(
     if status != "complete":
         issues.append(IntegrityIssue("run_not_complete", f"manifest status is {status!r}"))
 
-    run_ids = {str(event.get("run_id")) for event in events if event.get("run_id")}
-    project_ids = {str(event.get("project_id")) for event in events if event.get("project_id")}
-    if run_ids and document.get("run_id") not in run_ids:
+    if ids.runs and document.get("run_id") not in ids.runs:
         issues.append(IntegrityIssue("manifest_run_id", "manifest run_id does not match ledgers"))
-    if project_ids and document.get("project_id") not in project_ids:
+    if ids.projects and document.get("project_id") not in ids.projects:
         issues.append(
             IntegrityIssue("manifest_project_id", "manifest project_id does not match ledgers")
         )
@@ -162,21 +166,19 @@ def _manifest_issues(
     return issues
 
 
-def _event_issues(events: list[dict[str, Any]]) -> list[IntegrityIssue]:
+def _event_issues(events: list[dict[str, Any]]) -> tuple[list[IntegrityIssue], _LedgerIds]:
     issues: list[IntegrityIssue] = []
-    run_ids = {str(event.get("run_id")) for event in events if event.get("run_id")}
-    project_ids = {str(event.get("project_id")) for event in events if event.get("project_id")}
-    if len(run_ids) > 1:
-        issues.append(IntegrityIssue("mixed_run_ids", f"multiple run IDs: {sorted(run_ids)}"))
-    if len(project_ids) > 1:
-        issues.append(
-            IntegrityIssue("mixed_project_ids", f"multiple project IDs: {sorted(project_ids)}")
-        )
-
+    run_ids: set[str] = set()
+    project_ids: set[str] = set()
+    current_schema = False
     seen_event_ids: set[str] = set()
     terminal_attempts: set[tuple[str, str, str, str]] = set()
     for event in events:
-        event_id = str(event.get("event_id") or "")
+        # Both supported schemas have these fields after normalization.
+        run_ids.add(str(event["run_id"]))
+        project_ids.add(str(event["project_id"]))
+        current_schema = current_schema or event.get("source_schema") is None
+        event_id = str(event["event_id"])
         if event_id in seen_event_ids:
             issues.append(IntegrityIssue("duplicate_event_id", f"duplicate event_id: {event_id}"))
         seen_event_ids.add(event_id)
@@ -204,7 +206,14 @@ def _event_issues(events: list[dict[str, Any]]) -> list[IntegrityIssue]:
                     )
                 )
             terminal_attempts.add(identity)
-    return issues
+    # Keep the existing diagnostic order even if duplicates were found first.
+    if len(project_ids) > 1:
+        issues.insert(
+            0, IntegrityIssue("mixed_project_ids", f"multiple project IDs: {sorted(project_ids)}")
+        )
+    if len(run_ids) > 1:
+        issues.insert(0, IntegrityIssue("mixed_run_ids", f"multiple run IDs: {sorted(run_ids)}"))
+    return issues, _LedgerIds(run_ids, project_ids, current_schema)
 
 
 def _damage_events(
@@ -323,8 +332,9 @@ def _read_ledgers(root: Path, *, serial: bool, pytest_shards: bool = False) -> l
             # The inventory was already captured. Preserve the remaining
             # shards for diagnosis and mark the run incomplete below.
             continue
-    issues.extend(_event_issues(events))
-    issues.extend(_manifest_issues(root, snapshots, events))
+    event_issues, ids = _event_issues(events)
+    issues.extend(event_issues)
+    issues.extend(_manifest_issues(root, snapshots, ids))
     # Metadata is a concurrent-change guard only. It never replaces a digest.
     try:
         stable = (

@@ -41,6 +41,8 @@ class Sink:
             data = {"retired": 1}
         if op == "open" and self.fault == "existing":
             data = {"absent": False}
+        if op == "open" and self.fault == "late_clock":
+            data["ready_at"] = time.perf_counter_ns() + 10**12
         sys.stdout.buffer.write(encode([key, n, op, data]))
         if (self.fault == "duplicate" and n == 2) or (self.fault == "trailing" and op == "retire"):
             sys.stdout.buffer.write(raw)
@@ -52,7 +54,9 @@ class Sink:
 def child(action, fault):
     if fault == "startup":
         sys.exit(9)
-    endpoint = Endpoint(sys.stdin.buffer, Sink(fault), action)
+    endpoint = Endpoint(
+        sys.stdin.buffer, Sink(fault), action, timed=fault in {"clock", "late_clock"}
+    )
     try:
         first = endpoint.readline()
     except Unused:

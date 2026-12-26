@@ -55,7 +55,7 @@ class Unused(Exception):
 class Endpoint:
     """Adapt only the pipe of the original stand coroutine. SQL is unchanged."""
 
-    def __init__(self, source, sink, action):
+    def __init__(self, source, sink, action, *, timed=False):
         check(action in ACTIONS)
         self.source = source
         self.sink = sink
@@ -64,9 +64,12 @@ class Endpoint:
         self.current = None
         self.number = 0
         self.closed = False
+        self.timed = timed
 
     def readline(self):
         check(not self.closed and self.current is None)
+        if self.number == 0 and self.timed:
+            self.ready_at = time.perf_counter_ns()
         raw = self.source.readline(LIMIT + 1)
         if not raw:
             # Let the stand execute its cleanup. No acknowledgement is owed.
@@ -98,6 +101,8 @@ class Endpoint:
         check(operation is not None and isinstance(data, dict))
         if operation == "open":
             check(data.keys() == {"absent"} and data["absent"] is True)
+            if self.timed:
+                data = dict(data, ready_at=self.ready_at)
         elif operation == "retire":
             check(data.keys() == {"retired"} and data["retired"] is True)
             self.closed = True
@@ -114,9 +119,14 @@ def serve():
 
     require_local_services()
     check(Path.cwd() == Path(os.environ["ND058_APP_ROOT"]) and not Path(".env").exists())
-    (mode,) = sys.argv[1:]
-    check(mode in ("spend", "reward"))
-    endpoint = Endpoint(sys.stdin.buffer, sys.stdout.buffer, "spend" if mode == "spend" else "read")
+    mode, *options = sys.argv[1:]
+    check(mode in ("spend", "reward") and options in ([], ["--clock"]))
+    endpoint = Endpoint(
+        sys.stdin.buffer,
+        sys.stdout.buffer,
+        "spend" if mode == "spend" else "read",
+        timed=bool(options),
+    )
     loyalty_db.sys = SimpleNamespace(
         stdin=endpoint, argv=["loyalty_db", *(["--reward"] if mode == "reward" else [])]
     )
@@ -129,7 +139,7 @@ def serve():
 
 
 @contextmanager
-def channel(root, argv, action, stats, timeout=20):
+def channel(root, argv, action, stats, timeout=20, *, timed=False):
     from owned_decoder import owned
 
     check(action in ACTIONS)
@@ -141,6 +151,8 @@ def channel(root, argv, action, stats, timeout=20):
         owned(argv, os.environ.copy(), cwd=root) as process,
     ):
         stats["launch_ns"] = time.perf_counter_ns() - begin
+        if timed:
+            stats["launched_at"] = begin
         state = "new"
         number = 0
 
@@ -159,6 +171,10 @@ def channel(root, argv, action, stats, timeout=20):
             key, index, op, result = decode(raw)
             check((key, index, op) == (owner, number, operation) and isinstance(result, dict))
             if operation == "open":
+                if timed:
+                    ready = result.pop("ready_at", None)
+                    check(type(ready) is int and begin <= ready <= time.perf_counter_ns())
+                    stats["ready_at"] = ready
                 check(result.keys() == {"absent"} and result["absent"] is True)
             elif operation == "retire":
                 check(result.keys() == {"retired"} and result["retired"] is True)

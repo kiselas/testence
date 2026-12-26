@@ -109,7 +109,7 @@ def aggregate(run_dirs: list[Path], *, series_manifest: Path | None = None) -> d
             elif kind == "test.end":
                 # A case reconciled as never run, or cut off by a crash, has no
                 # measured duration; it still counts for outcome and assurance.
-                if isinstance(doc.get("duration_ms"), (int, float)):
+                if not doc.get("synthetic") and isinstance(doc.get("duration_ms"), (int, float)):
                     case_s.append(doc["duration_ms"] / 1000)
                 assurance_status = str(doc.get("assurance") or "unverified")
                 assurance[assurance_status] = assurance.get(assurance_status, 0) + 1

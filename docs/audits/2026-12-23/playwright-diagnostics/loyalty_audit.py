@@ -14,8 +14,10 @@ from loyalty_replay import CASES, FAULTS
 from testence.config import Settings
 from testence.contracts import load_plan
 from testence.controls import declared_controls, evaluate_negative_proof
+from testence.evidence.reader import order_run_events, read_pytest_shards
 from testence.export import LoadedRun
 from testence.ui_policy import ui_plan_errors_batch
+from testence.variant_comparison import compare_all
 
 FAIL = {
     "spend-amount": "loyalty.ru.core-297.guest.amount",
@@ -77,6 +79,64 @@ def clock(root, mode, kinds):
     return [sum(col) / 1e6 for col in zip(*totals, strict=True)]
 
 
+def parallel_cases(path):
+    from stand import compare
+
+    physical = read_pytest_shards(path)
+    assert {e["worker"] for e in physical} == {"controller", "gw0", "gw1"}
+    assert all(
+        e["run_id"] == path.name and "source_schema" not in e and e["kind"] != "ledger.damage"
+        for e in physical
+    )
+    cases = {}
+    for worker in ("controller", "gw0", "gw1"):
+        shard = [e for e in physical if e["worker"] == worker]
+        assert all(type(e["seq"]) is int and e["seq"] == i for i, e in enumerate(shard, 1))
+        assert shard[0]["kind"] == "run.start" and shard[0]["xdist_dist"] == "loadfile"
+        assert shard[-1]["kind"] == "run.end" and shard[-1]["run_status"] == "passed"
+        if worker == "controller":
+            assert not any(e["kind"] in {"test.start", "test.end", "assertion"} for e in shard)
+            continue
+        local = compare.cases_from_events(iter(shard))
+        assert len(local) == 1 and cases.keys().isdisjoint(local)
+        cases.update(local)
+    order_run_events(physical)
+    return cases, physical
+
+
+def verify_schedule(root, mode, workers, kinds, events):
+    records = [load(root / (kind + ".json")) for kind in kinds]
+    assert workers in {1, 2} and mode in {"first", "strict", "ahead"}
+    assert {r["worker"] for r in records} == ({"main"} if workers == 1 else {"gw0", "gw1"})
+    assert workers == 1 or (mode != "ahead" and len(records) == 2)
+    for i, (kind, r) in enumerate(zip(kinds, records, strict=True)):
+        position = i if workers == 1 else 0
+        assert r["position"] == position
+        owner = "controller" if workers == 1 else r["worker"]
+        assert {e["worker"] for e in events if e.get("case_id") == CASES[kind]} == {owner}
+        begin = r["start_at"]
+        guest = begin + r["before_ns"]
+        start = r["launched_at"]
+        ready = r["ready_at"]
+        engine = r["engine_at"]
+        assert begin <= engine - r["engine_ns"] < engine <= guest
+        assert start < ready <= guest + r["open_ns"] < begin + r["total_ns"]
+        if mode == "strict" or (mode == "first" and position):
+            assert guest <= start
+        elif position == 0:
+            assert begin <= start < engine - r["engine_ns"]
+        else:
+            prior = records[i - 1]
+            assert prior["start_at"] + prior["before_ns"] + prior["open_ns"] < start
+            assert start + r["launch_ns"] <= prior["start_at"] + prior["total_ns"] <= begin
+            assert prior["stage_ns"] >= r["launch_ns"]
+        assert ("stage_ns" in r) == (mode == "ahead" and i + 1 < len(records))
+    if workers == 2:
+        assert max(r["start_at"] for r in records) < min(
+            r["start_at"] + r["total_ns"] for r in records
+        )
+
+
 def verify(suite, root):
     from stand import compare
 
@@ -84,7 +144,10 @@ def verify(suite, root):
     mode = meta["mode"]
     control = meta["control"]
     name = meta["name"]
-    assert name == root.name + "-" + mode and mode in {"raw", "early", "strict"}
+    workers = meta.get("workers", 0)
+    assert root.name.startswith("s8364-" if workers else "s8361-")
+    assert name == root.name + "-" + mode
+    assert mode in ({"strict", "first", "ahead"} if workers else {"raw", "early", "strict"})
     timing = load(root / "timing.json")
     assert timing["code"] == meta["code"] == int(bool(control))
     active = declared_controls(Settings.load(suite).extra)[control] if control else None
@@ -92,10 +155,19 @@ def verify(suite, root):
     if meta.get("reverse", False):
         assert not control
         kinds.reverse()
-    cases, events = compare.serial_cases(suite / "runs" / name, control=active)
+    if workers == 2:
+        assert not control
+        cases, events = parallel_cases(suite / "runs" / name)
+    else:
+        cases, events = compare.serial_cases(suite / "runs" / name, control=active)
     run = LoadedRun.from_events(events)
     assert not run.integrity_errors and run.run_id == name
-    assert [(t.case_id, t.variant_id) for t in run.tests] == [(CASES[k], "default") for k in kinds]
+    actual = [(t.case_id, t.variant_id) for t in run.tests]
+    expected = [(CASES[k], "default") for k in kinds]
+    if workers == 2:
+        assert Counter(actual) == Counter(expected)
+    else:
+        assert actual == expected
     assert set(cases) == {(CASES[k], "default") for k in kinds}
     assert all(not t.rerun and not t.reruns for t in run.tests)
     plans = []
@@ -136,6 +208,8 @@ def verify(suite, root):
     values = capture(events)
     assert len(values) == sum(len(p.assertions) for p in plans)
     flow = trace(events)
+    if workers != 2:
+        assert flow == [row for kind in kinds for row in flow if row["case_id"] == CASES[kind]]
     path = root / "15158.jsonl"
     methods = [
         json.loads(line)
@@ -145,6 +219,8 @@ def verify(suite, root):
     writes = Counter({k: v for k, v in traffic.items() if k[1] not in {"GET", "HEAD", "OPTIONS"}})
     assert writes
     costs = clock(root, mode, kinds)
+    if workers:
+        verify_schedule(root, mode, workers, kinds, events)
     total = timing["ns"] / 1e6
     stand = int((root / "stand-ms.txt").read_text(encoding="utf-8-sig"))
     print(
@@ -165,6 +241,7 @@ def main():
     parser.add_argument("suite", type=Path)
     parser.add_argument("folder", type=Path)
     parser.add_argument("tags", nargs="+")
+    parser.add_argument("--series", choices=("s8361", "s8364"), default="s8361")
     args = parser.parse_args()
     sys.path.append(str(args.suite))
     from stand import compare
@@ -172,7 +249,7 @@ def main():
     normal = []
     negatives = []
     for tag in args.tags:
-        sample = verify(args.suite, args.folder / ("s8361-" + tag))
+        sample = verify(args.suite, args.folder / (args.series + "-" + tag))
         if sample[0].run_status == "failed":
             negatives.append(sample)
         else:
@@ -186,12 +263,16 @@ def main():
         review = compare.expectations(base[1], subject[1])
         assert review["same_proof"] == 64 and not review["changes"]
         assert base[3] == subject[3]
-        # Compare whole event sequences in the declared order for each run.
-        ordered = [
-            row for test in subject[0].tests for row in base[2] if row["case_id"] == test.case_id
-        ]
-        assert len(ordered) == len(base[2]) and ordered == subject[2]
+        # Concurrent workers can interleave. Preserve every event within each case.
+        for case in CASES.values():
+            assert [r for r in base[2] if r["case_id"] == case] == [
+                r for r in subject[2] if r["case_id"] == case
+            ]
         assert base[4] == subject[4]
+        comparison = compare_all(
+            args.suite / "runs" / base[0].run_id, args.suite / "runs" / subject[0].run_id
+        )
+        assert not comparison["changed"] and comparison["variants"]["retained"] == 2
     if negatives:
         assert len(negatives) == 2
         for ordinary in normal:

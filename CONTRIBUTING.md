@@ -45,6 +45,11 @@ uv run --no-sync pytest -q
 
 ## Required checks
 
+The [frozen R1 registry](corpus/r1-correctness-v2.json) pins entire source
+files by digest. When a test module appears as a `source` there, put new
+regressions in a separate module. A quick check before a long browser run is
+`uv run pytest -q tests/test_release_corpus.py`.
+
 ```bash
 uv run ruff format --check src tests bench scripts examples
 uv run ruff check src tests bench scripts examples

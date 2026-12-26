@@ -4,15 +4,20 @@ param([Parameter(Mandatory)][string]$Suite,[Parameter(Mandatory)][string]$Runner
       [switch]$CompareFrontend,[switch]$Replay,
       [ValidateSet('serial','paired','paireddev','pairedcss','presence','preparation')][string]$ModuleMode,
       [ValidateSet(1,2)][int]$ReadinessWorkers=1,
-      [ValidateSet('raw','strict','early')][string]$Loyalty,
+      [ValidateSet('raw','strict','early','first','ahead')][string]$Loyalty,
+      [ValidateSet(1,2)][int]$LoyaltyWorkers=1,
       [ValidateSet('spend-amount','reward-again')][string]$LoyaltyControl)
 $ErrorActionPreference='Stop'
 $standTimer=[Diagnostics.Stopwatch]::StartNew()
 $tv=(Resolve-Path $RunnerPython).Path
 $s=(Resolve-Path $Suite).Path
 if($LoyaltyControl -and !$Loyalty){throw 'Use a loyalty mode for loyalty controls'}
+$trial=(Split-Path $Out -Leaf) -cmatch '^s8364-[a-z0-9]+$'
+if($trial -and $Loyalty -notin 'strict','first','ahead'){throw 'Use an instrumented loyalty mode'}
+if(!$trial -and ($LoyaltyWorkers -ne 1 -or $Loyalty -in 'first','ahead')){throw 'Use s8364 for reader timing'}
+if($LoyaltyWorkers -eq 2 -and ($LoyaltyControl -or $Loyalty -eq 'ahead')){throw 'Use two independent cases'}
 if($Loyalty -and (!$Replay -or $ModuleMode -or ($Reverse -and $LoyaltyControl) -or $CompareFrontend -or
-    (Split-Path $Out -Leaf) -cnotmatch '^s8361-[a-z0-9]+$')){throw 'Use one loyalty mode on a fresh stand'}
+    (!$trial -and (Split-Path $Out -Leaf) -cnotmatch '^s8361-[a-z0-9]+$'))){throw 'Use one loyalty mode on a fresh stand'}
 $pattern=switch($ModuleMode){
     'presence' {'^s8296-[a-z0-9]+$'}
     'preparation' {'^s8297-[a-z0-9]+$'}
@@ -103,6 +108,7 @@ asyncio.run(setup())
         if($Loyalty){
             $runner='loyalty_replay.py'
             $extra+=@('--mode',$Loyalty)
+            if($trial){$extra+=@('--workers',"$LoyaltyWorkers")}
             if($LoyaltyControl){$extra+=@('--control',$LoyaltyControl)}
         }
         if($ModuleMode){

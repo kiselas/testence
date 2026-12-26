@@ -31,6 +31,17 @@ reconciles collection inventory with terminal events and exposes one logical
 `run.end`. A started case without a terminal becomes `aborted`; a selected case that
 was never started becomes `not_run`.
 
+In xdist `each` mode, check the selected copies by worker and variant.
+A matching total can hide a missing copy on one worker and an extra copy
+on another. An interrupted retry keeps its own evidence. A later success
+after a different test started cannot inherit that retry. Synthetic
+`aborted` and `not_run` results count toward outcomes and are excluded
+from `case_duration_s`. Only a unique controller end can supply the total
+duration of a parallel run. A worker failure still affects the final status.
+
+Each complete line must be a JSON object. Readers reject an array of
+key-value pairs even when the file matches the manifest.
+
 The controller also maintains `runs/<run>/manifest.json` with schema
 `testence/run-manifest/2`. It is replaced atomically after `run.start`,
 `collection.end`, and `run.end`; the complete checkpoint binds project/run identity,

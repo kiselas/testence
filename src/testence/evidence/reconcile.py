@@ -115,6 +115,15 @@ class _AttemptHistory:
         if event["kind"] == "test.start":
             if worker in self.active:
                 self.error("overlapping_attempt", "pytest worker already has an open attempt")
+                # The open attempt will be counted by its synthetic abort.
+                # Count a pending chain separately only if it represents
+                # a different selection on this worker.
+                pending = self.pending.pop(worker, None)
+                if pending is not None:
+                    self.error("incomplete_retry", "pytest retry interrupted by an open attempt")
+                    previous, _, started = pending
+                    if started and self.active[worker][0] != previous:
+                        self.interrupted.append((worker, previous))
             self.active[worker] = identity
             return
         paired = self.active.pop(worker, None) == identity
@@ -444,8 +453,16 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # controller measures the entire xdist session, including its tail.
         if any(end.get("worker") not in (None, "", "controller") for end in run_ends):
             controllers = [end for end in run_ends if end.get("worker") == "controller"]
-            if len(controllers) == 1 and "duration_ms" in controllers[0]:
-                final["duration_ms"] = controllers[0]["duration_ms"]
+            if len(controllers) == 1:
+                # Keep the worst outcome (including its error and exit code),
+                # but use the controller's boundary. Otherwise a second read
+                # sees a lone worker end and discards the session duration.
+                controller = controllers[0]
+                for field in ("worker", "event_id", "seq", "ts", "duration_ms"):
+                    if field in controller:
+                        final[field] = controller[field]
+                    else:
+                        final.pop(field, None)
             else:
                 final.pop("duration_ms", None)
     else:
