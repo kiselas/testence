@@ -538,6 +538,26 @@ def test_only_measured_row_uses_one_initial_window(monkeypatch, target, native, 
     assert p.now == 60
 
 
+@pytest.mark.parametrize(
+    "ready,windows",
+    [
+        (150, [99, 240]),
+        (350, [99, 240, 245]),
+        (570, [99, 240, 245]),
+        (600, [99, 240, 245, 250]),
+    ],
+)
+def test_row_update_keeps_fast_polls_then_returns_to_normal(monkeypatch, ready, windows):
+    p = Probe(monkeypatch, ready=ready)
+    p.target = ROW
+    monkeypatch.setattr(playwright_cdp, "is_scan_css", lambda *_: True)
+    monkeypatch.setattr(playwright_cdp, "text_collection", lambda *args: p)
+    p.check()
+    assert p.budgets == windows
+    assert len(p.filters) == len(p.engine._waits) == 1
+    assert p.now == ready
+
+
 def test_row_window_keeps_original_deadline_and_strict_errors(monkeypatch):
     p = Probe(monkeypatch, overhead=10)
     p.target = ROW
@@ -545,8 +565,8 @@ def test_row_window_keeps_original_deadline_and_strict_errors(monkeypatch):
     monkeypatch.setattr(playwright_cdp, "text_collection", lambda *args: p)
     with pytest.raises(AssertionError, match="expected text"):
         p.check(600)
-    assert p.budgets[:-1] == [99, 200, 250]
-    assert p.budgets[-1] in (21, 22)
+    assert p.budgets[:-1] == [99, 240]
+    assert p.budgets[-1] in (241, 242)
     assert 600 <= p.now <= 611
     p.budgets.clear()
     p.failure = Error("strict mode violation")

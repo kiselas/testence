@@ -90,7 +90,9 @@ _LONG_VISIBILITY_WINDOWS = (_LONG_VISIBILITY_MS,) * 3
 _FIXED_BACKOFF_WINDOWS = (375,) * 21
 # Playwright 1.62 introduces a 20 ms pause when a probe reaches
 # 100 ms. Keep fast polling while giving an expensive row time to resolve.
-_ROW_TEXT_WINDOWS = (99, 200)
+# The next two windows stay below the 250 ms threshold for a 50 ms
+# pause. This keeps 20 ms polls through a debounced row replacement.
+_ROW_TEXT_WINDOWS = (99, 240, 245)
 #: Any scheme means the caller addressed a document directly: http(s), file, data,
 #: about. Matching only "http"/"file:" prefixed base_url onto everything else.
 _URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -1824,13 +1826,14 @@ class PlaywrightCdpEngine(Engine):
         # A text update often lands just after the first selector lookup.
         # Split the first window so a fresh read can begin before backoff.
         # A row search can itself exceed 15 ms even when already ready.
-        early: tuple[int, ...] = (15, 85, 100, 100) if text else (100, 100, 100)
+        early: tuple[int, ...]
         if text and row_text:
             early = _ROW_TEXT_WINDOWS
-        # Playwright 1.62 backs off to 50 ms for a 250 ms budget.
-        # Keep one more window at 20 ms polls for delayed outcomes,
-        # then return to the cheaper cadence for long waits.
-        first_late = 245 if outcome else 250
+        else:
+            # Keep one more window at 20 ms polls for delayed outcomes,
+            # then return to the cheaper cadence for long waits.
+            first_late = 245 if outcome else 250
+            early = (15, 85, 100, 100, first_late) if text else (100, 100, 100, first_late)
         tail: tuple[int, ...] = ()
         if state == "visible" and not outcome:
             tail = (
@@ -1838,7 +1841,7 @@ class PlaywrightCdpEngine(Engine):
                 if has_fixed_visibility_backoff(locator)
                 else _LONG_VISIBILITY_WINDOWS
             )
-        for window in (*early, first_late, 250, 250, 250, 250, 250, *tail):
+        for window in (*early, 250, 250, 250, 250, 250, *tail):
             if remaining <= window or (window == _LONG_VISIBILITY_MS and remaining < 2500):
                 break
             try:
