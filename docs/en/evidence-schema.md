@@ -113,6 +113,15 @@ Attempt identifiers and digests, when present, must be strings. The legacy
 extra field `attempt` can hold a string or integer. Its type must agree
 across the attempt, including the terminal event.
 
+For ordinary bound UI checks, a successful dispatch needs a consistent
+`actual` observation on the same target. Text requires `matched: true`,
+visibility requires `visible: true`, and a value requires both. Button state
+requires the boolean `enabled` specified by the method. Numbers cannot stand
+in for booleans. A failed or inconclusive check records a string `error`
+instead. A conflicting observation loses credit and cannot establish a
+product violation. The raw execution status remains available. Grouped
+assertions and screenshot comparisons have separate result formats.
+
 For pytest attempts in a `testence/2` run, the reader checks the start against
 `testence.identity.proof_id(run_id, case_id, variant_id, attempt_id)` using the
 run's own ID. It recognizes collected pytest attempts by their worker-specific

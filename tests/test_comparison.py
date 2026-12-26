@@ -112,6 +112,9 @@ def attempt(
         )
         if ui:
             data["step"] = "visible"
+            data["actual"] = (
+                {"error": "private-actual"} if bad else {"target": "message", "matched": True}
+            )
         if aid == "seed" and mutation == "identity":
             data["proof_id"] = "another"
         w.emit("assertion", test, **data)

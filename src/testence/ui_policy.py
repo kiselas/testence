@@ -735,7 +735,10 @@ def _review_plan(
             if problem:
                 errors.append((test, f": {problem}"))
             interrupted: dict[str, dict[str, Any]] = {}
-            evidence, steps = index_ui_attempt(events, starts[0], interrupted=interrupted)
+            rejected: dict[str, str] = {}
+            evidence, steps = index_ui_attempt(
+                events, starts[0], interrupted=interrupted, rejected=rejected
+            )
             if evidence.error:
                 errors.append((test, f": {evidence.error}"))
             seen = {key: items[-1] for key, items in evidence.observed.items()}
@@ -773,6 +776,9 @@ def _review_plan(
                     errors.append(
                         (test, f" / {spec.id}: unexpected test API request during UI check")
                     )
+                if spec.id in rejected:
+                    errors.append((test, f" / {spec.id}: {rejected[spec.id]}"))
+                    continue
                 matches = (
                     observation.get("claim_id") == spec.claim_id
                     and observation.get("oracle_kind") == spec.oracle

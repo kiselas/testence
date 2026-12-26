@@ -286,6 +286,66 @@ def _same_row_values(data: Any, reference: dict[str, Any]) -> bool:
     )
 
 
+def _result_error(
+    method: str, expected: dict[str, Any], actual: Any, passed: bool, *, planned: bool
+) -> str | None:
+    """Validate the observation itself independently of dispatch and pytest status."""
+    if not passed:
+        if (
+            not isinstance(actual, dict)
+            or len(actual) != 1
+            or not isinstance(actual.get("error"), str)
+        ):
+            return "missing UI error observation"
+    elif (
+        not isinstance(actual, dict)
+        or actual.get("target") != expected["target"]
+        or "error" in actual
+    ):
+        return "missing or conflicting UI observation"
+    elif ("visible" in actual and actual["visible"] is not True) or (
+        "matched" in actual and actual["matched"] is not True
+    ):
+        return "conflicting UI observation"
+
+    # Legacy standalone writers could declare only the target. Neither a
+    # legacy declaration nor an omitted plan can stand in for the actual result.
+    if method == "expect_text":
+        if (planned or len(expected) != 1) and (
+            not isinstance(expected.get("text"), str) or type(expected.get("exact")) is not bool
+        ):
+            return "invalid text expectation"
+        unique = "unique" in expected
+        if unique and expected["unique"] is not True:
+            return "invalid unique text expectation"
+        if passed and (
+            "matched" not in actual
+            or unique != ("unique" in actual)
+            or (unique and actual["unique"] is not True)
+        ):
+            return "missing matching text observation"
+    elif method == "expect_visible":
+        if ((planned or len(expected) != 1) and expected.get("visible") is not True) or (
+            passed and "visible" not in actual
+        ):
+            return "missing visible observation"
+    elif method in ("expect_enabled", "expect_disabled"):
+        enabled = method == "expect_enabled"
+        if expected.get("enabled") is not enabled or (
+            passed and actual.get("enabled") is not enabled
+        ):
+            return "missing matching enabled state"
+    elif method == "expect_value":
+        if (
+            expected.get("exact") is not True
+            or expected.get("visible") is not True
+            or not isinstance(expected.get("value_from_plan"), bool)
+            or (passed and ("matched" not in actual or "visible" not in actual))
+        ):
+            return "missing matching visible value"
+    return None
+
+
 def ui_steps(
     events: list[dict[str, Any]],
     *,
@@ -295,13 +355,14 @@ def ui_steps(
 
     The reviewer can keep the other boundaries for independent diagnostics.
     """
-    return _ui_steps(events, interrupted=interrupted, single_attempt=False)
+    return _ui_steps(events, interrupted=interrupted, rejected=None, single_attempt=False)
 
 
 def _ui_steps(
     events: list[dict[str, Any]],
     *,
     interrupted: dict[str, dict[str, Any]] | None,
+    rejected: dict[str, str] | None,
     single_attempt: bool,
 ) -> dict[str, dict[str, Any]]:
     steps: dict[str, dict[str, Any]] = {}
@@ -309,6 +370,7 @@ def _ui_steps(
     tables: dict[str, dict[str, Any]] = {}
     stack: list[tuple[dict[str, Any], list[dict[str, Any]], int]] = []
     writes = 0
+    planned = False
     for event in events:
         kind = event.get("kind")
         if kind == "api.request" and event.get("method") not in UI_READ_METHODS:
@@ -317,6 +379,7 @@ def _ui_steps(
         if kind == "test.end":
             break
         if kind == "test.start":
+            planned = isinstance(event.get("plan"), dict) and "schema" in event["plan"]
             inventory = event.get("assertions") or ()
             if not isinstance(inventory, (list, tuple)):
                 return {}
@@ -350,8 +413,10 @@ def _ui_steps(
             destination = steps if writes == initial else interrupted
             if destination is None:
                 continue
-            operation = event.get("operation")
-            if isinstance(operation, dict) and operation.get("method") == "expect_together":
+            op = event.get("operation")
+            if not isinstance(op, dict):
+                continue
+            if op.get("method") == "expect_together":
                 if _row_proof(start, event, observations, grouped, single_attempt=single_attempt):
                     for observation in observations:
                         destination[observation["assertion_id"]] = start
@@ -359,10 +424,10 @@ def _ui_steps(
             if len(observations) != 1:
                 continue
             check = observations[0]
-            if str(check.get("assertion_id")) in grouped:
+            aid = str(check.get("assertion_id"))
+            if aid in grouped:
                 continue
-            op = event.get("operation")
-            if not isinstance(op, dict) or not isinstance(op.get("method"), str):
+            if not isinstance(op.get("method"), str):
                 continue
             method = op["method"]
             if (
@@ -401,25 +466,14 @@ def _ui_steps(
                 continue
             expected = check.get("expected")
             if method != "expect_screenshot" and (
-                not start.get("target")
+                not isinstance(start.get("target"), str)
+                or not start["target"]
                 or not isinstance(expected, dict)
                 or expected.get("target") != start["target"]
             ):
                 continue
-            if method == "expect_text" and isinstance(expected, dict) and "unique" in expected:
-                actual = check.get("actual")
-                if expected["unique"] is not True or (
-                    outcome == "passed"
-                    and (
-                        not isinstance(actual, dict)
-                        or actual.get("target") != start["target"]
-                        or actual.get("matched") is not True
-                        or actual.get("unique") is not True
-                    )
-                ):
-                    continue
             if method == "expect_table" or tables:
-                declared = tables.get(str(check.get("assertion_id")))
+                declared = tables.get(aid)
                 if method == "expect_table":
                     if (
                         not declared
@@ -441,25 +495,17 @@ def _ui_steps(
                         continue
                 elif declared:
                     continue
-            if method == "expect_value":
-                actual = check.get("actual")
-                if (
-                    not isinstance(expected, dict)
-                    or expected.get("exact") is not True
-                    or expected.get("visible") is not True
-                    or not isinstance(expected.get("value_from_plan"), bool)
-                    or (
-                        outcome == "passed"
-                        and (
-                            not isinstance(actual, dict)
-                            or actual.get("target") != start["target"]
-                            or actual.get("matched") is not True
-                            or actual.get("visible") is not True
-                        )
-                    )
-                ):
+            if method != "expect_screenshot":
+                reason = _result_error(
+                    method, expected, check.get("actual"), outcome == "passed", planned=planned
+                )
+                if reason:
+                    if rejected is not None:
+                        rejected[aid] = reason
+                    if destination is interrupted:
+                        destination[aid] = start
                     continue
-            destination[str(check.get("assertion_id"))] = start
+            destination[aid] = start
     return steps
 
 
@@ -592,11 +638,14 @@ def index_ui_attempt(
     start: dict[str, Any],
     *,
     interrupted: dict[str, dict[str, Any]],
+    rejected: dict[str, str],
     terminal: dict[str, Any] | None = None,
 ) -> tuple[AttemptEvidence, dict[str, dict[str, Any]]]:
     """Reuse strict membership only for the same, fully indexed event stream."""
     evidence = index_attempt(events, start, ui=True, terminal=terminal)
-    steps = _ui_steps(events, interrupted=interrupted, single_attempt=evidence.error is None)
+    steps = _ui_steps(
+        events, interrupted=interrupted, rejected=rejected, single_attempt=evidence.error is None
+    )
     return evidence, steps
 
 
@@ -609,10 +658,11 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
     inventory = {key: item for key, item in declared.items() if item.get("required") is not False}
     ui = {key for key, spec in declared.items() if spec.get("oracle") == "ui"}
     interrupted: dict[str, dict[str, Any]] = {}
+    rejected: dict[str, str] = {}
     steps: dict[str, dict[str, Any]] = {}
     if ui:
         evidence, steps = index_ui_attempt(
-            events, start, interrupted=interrupted, terminal=terminal
+            events, start, interrupted=interrupted, rejected=rejected, terminal=terminal
         )
         observed, invalid, integrity = evidence
     elif declared:
@@ -686,9 +736,14 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
             "unexpected test API request during UI check: " + ", ".join(sorted(interrupted))
         )
     if unsupported:
-        missing_steps = [aid for aid in unsupported if aid not in interrupted]
+        missing_steps = [
+            aid for aid in unsupported if aid not in interrupted and aid not in rejected
+        ]
         if missing_steps:
             reasons.append("missing bound UI check step: " + ", ".join(missing_steps))
+        for aid in unsupported:
+            if aid in rejected:
+                reasons.append(f"{aid}: {rejected[aid]}")
     for aid, reason in sorted(read_errors.items()):
         reasons.append(f"unverified persistence {aid}: {reason}")
     if digest_errors:

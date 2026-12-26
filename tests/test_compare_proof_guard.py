@@ -83,6 +83,11 @@ def replay(tmp_path, monkeypatch, name, variants, *, mode=None):
                     data["target"] = "private-result"
                 if kind == "assertion":
                     data["expected"] = {"target": "private-result"}
+                    data["actual"] = {"target": "private-result", "matched": True}
+            if change == "visible" and kind == "assertion":
+                data["actual"] = {"target": "message", "visible": True}
+            if change == "contradiction" and kind == "assertion":
+                data["actual"]["matched"] = False
             if "operation" in data:
                 op = data["operation"]
                 op["browser_context"] = context + (
@@ -147,6 +152,26 @@ def test_changed_ui_evidence(tmp_path, monkeypatch, capsys, mode, variant, chang
         assert main(args) == 1
         output = capsys.readouterr().out
         assert reason in output and "private" not in output
+
+
+@pytest.mark.parametrize("mode", [None, "load"])
+@pytest.mark.parametrize("damaged", ["red", "green"])
+def test_one_corrupt_ui_result_cannot_be_hidden_by_another_variant(
+    tmp_path, monkeypatch, capsys, mode, damaged
+):
+    from testence.export import LoadedRun
+
+    cases = {"red": "normal", "green": "normal"}
+    clean = replay(tmp_path, monkeypatch, "before", cases, mode=mode)
+    mixed = replay(tmp_path, monkeypatch, "after", {**cases, damaged: "contradiction"}, mode=mode)
+    variants = {test.variant_id: test for test in LoadedRun.from_directory(mixed).tests}
+    for key, status, assurance in (("red", "failed", "violated"), ("green", "passed", "verified")):
+        assert variants[key].status == status
+        assert variants[key].assurance == ("unverified" if key == damaged else assurance)
+    for first, second, side in ((clean, mixed, "current"), (mixed, clean, "baseline")):
+        assert main(cli(first, second) + ["--json"]) == 2
+        out, err = capsys.readouterr()
+        assert not out and side in err and "private" not in err
 
 
 def test_new_step_and_context_ids_and_worker_assignment_are_local(tmp_path, monkeypatch):

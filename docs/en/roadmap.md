@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-376](../audits/2026-12-23/collection-guard/ui-observation.md) · UI review now checks the actual target and
+typed result flags. An API body cannot stand in for observed text.
+We inspected the shape of 5,870 archived observations. The 645 mutations
+and report cost measurements remain pending.
+
 [S8-375](../audits/2026-12-23/playwright-diagnostics/text-polls.md) · Across six NextDish runs, 101 of 475 text checks
 accounted for 84.2% of the time inside `send` for text assertions.
 An opt-in probe will compare polling counts, driver CPU and elapsed time.

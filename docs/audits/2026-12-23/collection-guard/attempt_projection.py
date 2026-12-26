@@ -90,7 +90,7 @@ def main():
     parser.add_argument("--banquets", type=Path, help="Local NextDish 24-case run directory")
     parser.add_argument(
         "--base",
-        choices=(BASE, "5b0ff28", "bf2ac07", "52e124c", "a1e435e", "9b933bb"),
+        choices=(BASE, "5b0ff28", "bf2ac07", "52e124c", "a1e435e", "9b933bb", "665df0a"),
         default=BASE,
     )
     args = parser.parse_args()

@@ -152,6 +152,34 @@ def real(project):
     return result
 
 
+@pytest.mark.parametrize("fault", ["api", "false", "number", "foreign", "error"])
+def test_review_rejects_a_contradictory_result_after_real_dispatch(project, real, fault):
+    events = deepcopy([e for e in load_run(Path(real["run_dir"])) if e.get("test")])
+    terminal = next(e for e in events if e["kind"] == "test.end")
+    approved = load_plan(project / "approved.json")
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    assert not ui_plan_errors(run, approved)
+    assert evaluate_attempt(events, terminal)["observed_required_assertions"] == 2
+    for stream in (events, run.events):
+        screen = next(e for e in stream if e.get("assertion_id") == "a.visible")
+        if fault == "api":
+            stored = next(e for e in stream if e.get("assertion_id") == "a.stored")
+            screen["actual"] = deepcopy(stored["actual"])
+        elif fault == "foreign":
+            screen["actual"]["target"] = "private-other"
+        elif fault == "error":
+            screen["actual"]["error"] = "private-failure"
+        else:
+            screen["actual"]["matched"] = 1 if fault == "number" else False
+    state = evaluate_attempt(events, terminal)
+    assert terminal["status"] == "passed" and state["assurance"] == "unverified"
+    assert state["observed_required_assertions"] == 1
+    errors = ui_plan_errors(run, approved)
+    assert len(errors) == 1 and "a.visible:" in errors[0] and "observation" in errors[0]
+    assert "private" not in str(errors)
+    assert ui_plan_errors_batch(run, [approved] * 2) == [errors, errors]
+
+
 def test_wrong_proof_does_not_hide_the_missing_independent_read(project, real):
     run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
     approved = load_plan(project / "approved.json")
