@@ -257,7 +257,18 @@ def test_response_keys_are_valid_python_even_for_reserved_and_conflicting_names(
 
 @pytest.mark.parametrize("lost", [False, True])
 def test_pasted_delete_204_checks_browser_and_real_storage(tmp_path, lost):
+    _exercise_delete(tmp_path, lost, retained=False)
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_pasted_collection_update_checks_browser_and_real_storage(tmp_path, lost):
+    _exercise_delete(tmp_path, lost, retained=True)
+
+
+def _exercise_delete(tmp_path, lost, *, retained):
     calls = []
+    collection = PATH.rpartition("/")[0]
+    outcome = "Revoked" if retained else "Deleted"
 
     class Server(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -278,10 +289,22 @@ def test_pasted_delete_204_checks_browser_and_real_storage(tmp_path, lost):
                 <script>document.querySelector("button").onclick = async () => {
                   await fetch("/api/shops/31/widgets/7", {method:"DELETE"});
                   document.querySelector("output").textContent="Deleted";
-                };</script>""",
+                };</script>""".replace(b"Deleted", outcome.encode()),
                     "text/html",
                 )
-            elif self.path == PATH:
+            elif retained and self.path == collection:
+                calls.append("get")
+                changed = "delete" in calls
+                self.send(
+                    200,
+                    json.dumps(
+                        [
+                            {"id": 8, "revoked": changed and lost},
+                            {"id": 7, "revoked": changed and not lost},
+                        ]
+                    ).encode(),
+                )
+            elif not retained and self.path == PATH:
                 calls.append("get")
                 if lost or "delete" not in calls:
                     self.send(200, b'{"id":7}')
@@ -297,7 +320,10 @@ def test_pasted_delete_204_checks_browser_and_real_storage(tmp_path, lost):
             calls.append("delete")
             self.send(204)
 
-    (draft,) = suggest([hint(deletion())])["candidates"]
+    traffic = [deletion()]
+    if retained:
+        traffic.append(deletion(method="GET", url=BASE + collection, status=200, started_ms=5))
+    (draft,) = suggest([hint(*traffic)])["candidates"]
     ast.parse(draft["snippet"], feature_version=(3, 10))
     with LoopbackHTTPServer(("127.0.0.1", 0), Server) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -318,6 +344,8 @@ def test_pasted_delete_204_checks_browser_and_real_storage(tmp_path, lost):
                     entity_id=7,
                     parent_id_1=31,
                     DELETE_TARGET=Target("css", "button"),
+                    before_fields={"revoked": False},
+                    after_fields={"revoked": True},
                 )
                 # Only this file's synthetic fixture is used to generate code.
                 if lost:
@@ -325,7 +353,7 @@ def test_pasted_delete_204_checks_browser_and_real_storage(tmp_path, lost):
                         exec(draft["snippet"], scope)
                 else:
                     exec(draft["snippet"], scope)
-                ex.expect_text(message, "Deleted")
+                ex.expect_text(message, outcome)
             assert calls[:3] == ["get", "delete", "get"] and calls.count("delete") == 1
         finally:
             engine.stop()

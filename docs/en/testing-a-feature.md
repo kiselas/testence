@@ -223,7 +223,33 @@ via a new GET at the same origin and path. Only reads may repeat.
 An empty 200 response is inconclusive. An explicit JSON `null` counts
 as absence. Use `save_and_verify_state` for saves returning nonempty JSON.
 
+When revocation retains a row, specify both states from the contract.
+This service uses a `revoked` flag and returns a JSON array of records.
+
+```python
+from testence.oracle import ExpectedState, RequestExpectation, delete_and_verify_collection_update
+
+path = f"/api/shops/{shop_id}/passes"
+delete_and_verify_collection_update(
+    ex, confirm_revoke, name="pass",
+    request=RequestExpectation(f"{path}/{pass_id}", "DELETE"),
+    api=testence_api, read_path=path,
+    before=ExpectedState.fields("active", {"revoked": False}, entity_id=pass_id),
+    expected=ExpectedState.fields("revoked", {"revoked": True}, entity_id=pass_id),
+    claim_id="pass.revoke", assertion_id="pass.revoked",
+)
+ex.expect_text(pass_status, "Revoked", claim_id="pass.revoke", assertion_id="pass.status")
+```
+
+The preflight requires exactly one row with the seeded ID and type.
+If the end state already holds, the helper stops before clicking.
+Use pure predicates because both run on the initial row. Only reads
+may repeat after the click. A missing row, duplicate ID or pagination
+envelope cannot prove revocation. Check participant access separately.
+
 In `oracle suggest --json`, review the `template` and `status` fields.
+For `review_collection`, confirm the route and operation manually.
+Even an exact GET match only identifies a potential read path.
 For other 204/205 responses, `manual` leaves the snippet empty.
 Choose an independent state read and check the transition before writing
 the test. Fill `expected_fields` or `expected_item` from the seed or plan.

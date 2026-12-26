@@ -238,7 +238,7 @@ class ExpectedState:
 
     @classmethod
     def absent(cls, description: str, **bindings: Any) -> ExpectedState:
-        """The entity is gone: deleted, revoked, never created.
+        """The entity is gone: deleted or never created.
 
         "The UI says deleted, the row is still there" is a false green an ordinary
         read cannot prove wrong, because an empty answer used to be inconclusive. An
@@ -338,7 +338,32 @@ def _is_absent(value: Any) -> bool:
     return value in (None, "", [], {})
 
 
-def _authoritative_value(response: Any, expected: ExpectedState) -> tuple[Any, str | None]:
+def _unique_row(value: Any, expected: ExpectedState) -> tuple[Any, str | None]:
+    """Keep only the seeded row in evidence. A missing row never proves a transition."""
+    if not isinstance(value, list):
+        return None, "expected a JSON array of records"
+    selected = None
+    path = expected.entity_path
+    direct = "." not in path and not path.startswith("/")
+    identity = expected.entity_id
+    for row in value:
+        if not isinstance(row, dict):
+            return None, "expected a collection of JSON objects"
+        key = row.get(path) if direct else _at(row, path)
+        if type(key) is not type(identity):
+            return None, "missing or wrongly typed collection identity"
+        if key == identity:
+            if selected is not None:
+                return None, "duplicate seeded identity in collection"
+            selected = row
+    if selected is None:
+        return None, "seeded item missing from collection"
+    return selected, None
+
+
+def _authoritative_value(
+    response: Any, expected: ExpectedState, *, collection_item: bool = False
+) -> tuple[Any, str | None]:
     if not isinstance(response, Response):
         return None, "authoritative read must return testence.api.Response"
     html = "html" in (response.header("content-type") or "").lower() or (
@@ -359,6 +384,8 @@ def _authoritative_value(response: Any, expected: ExpectedState) -> tuple[Any, s
     if html:
         return None, "authoritative read returned HTML"
     value = response.json
+    if collection_item:
+        return _unique_row(value, expected)
     if expected.empty_is_state and value is None and response.body.strip(" \t\r\n") != "null":
         return None, "authoritative read returned empty or non-JSON content"
     if value in (None, "", [], {}) and not expected.empty_is_state:
@@ -384,6 +411,7 @@ def observe_expected_state(
     deadline_ms: int = 3_000,
     poll_ms: int = 100,
     _guard: ReadGuard | None = None,
+    _collection_item: bool = False,
 ) -> OracleObservation:
     """Repeat safe reads until state matches for the required observation window.
 
@@ -395,7 +423,13 @@ def observe_expected_state(
 
     with polling(_guard):
         guarded = (lambda: _guard.observe(read)) if _guard is not None else read
-        return _observe_expected_state(guarded, expected, deadline_ms=deadline_ms, poll_ms=poll_ms)
+        return _observe_expected_state(
+            guarded,
+            expected,
+            deadline_ms=deadline_ms,
+            poll_ms=poll_ms,
+            collection_item=_collection_item,
+        )
 
 
 def _observe_expected_state(
@@ -404,6 +438,7 @@ def _observe_expected_state(
     *,
     deadline_ms: int,
     poll_ms: int,
+    collection_item: bool = False,
 ) -> OracleObservation:
     """Repeat safe reads until state matches for the required observation window.
 
@@ -425,7 +460,9 @@ def _observe_expected_state(
         attempts += 1
         try:
             response = read()
-            actual, invalid = _authoritative_value(response, expected)
+            actual, invalid = _authoritative_value(
+                response, expected, collection_item=collection_item
+            )
         except Exception as exc:  # noqa: BLE001 - unavailable oracle is inconclusive
             invalid = f"authoritative read raised {exc.__class__.__name__}: {exc}"
         now = time.monotonic()
@@ -724,18 +761,118 @@ def delete_and_verify_absence(
         or not str(entity)
     ):
         raise ValueError("use ExpectedState.absent with a seeded entity_id")
+    return _verify_delete(
+        actions,
+        delete_target,
+        name=name,
+        request=request,
+        api=api,
+        read_path=read_path,
+        expected=expected,
+        before=None,
+        request_timeout_ms=request_timeout_ms,
+        deadline_ms=deadline_ms,
+        poll_ms=poll_ms,
+        assertion_id=assertion_id,
+        claim_id=claim_id,
+        source=_source_location(),
+    )
+
+
+def delete_and_verify_collection_update(
+    actions: Any,
+    delete_target: Any,
+    *,
+    name: str,
+    request: RequestExpectation,
+    api: ApiClient,
+    read_path: str,
+    before: ExpectedState,
+    expected: ExpectedState,
+    request_timeout_ms: int = 3_000,
+    deadline_ms: int = 3_000,
+    poll_ms: int = 100,
+    assertion_id: str | None = None,
+    claim_id: str | None = None,
+) -> OracleObservation:
+    """Check a retained record, e.g. a revocation, across a single UI DELETE 204.
+
+    Both states apply to the unique seeded row of the parent JSON array.
+    The final state must not hold beforehand. Only the final read may poll.
+    """
+    _assertion_identity(assertion_id, claim_id)
+    _check_observation_window(expected, deadline_ms, poll_ms)
+    if (
+        type(expected.entity_id) not in (str, int)
+        or not str(expected.entity_id)
+        or type(before.entity_id) is not type(expected.entity_id)
+        or before.entity_id != expected.entity_id
+        or not expected.entity_path
+        or before.entity_path != expected.entity_path
+        or before.stability_ms
+        or any(
+            state.empty_is_state or state.accepted_statuses != (200,)
+            for state in (before, expected)
+        )
+    ):
+        raise ValueError(
+            "use two positive states for the same seeded identity and a single preflight GET"
+        )
+    return _verify_delete(
+        actions,
+        delete_target,
+        name=name,
+        request=request,
+        api=api,
+        read_path=read_path,
+        expected=expected,
+        before=before,
+        request_timeout_ms=request_timeout_ms,
+        deadline_ms=deadline_ms,
+        poll_ms=poll_ms,
+        assertion_id=assertion_id,
+        claim_id=claim_id,
+        source=_source_location(),
+    )
+
+
+def _verify_delete(
+    actions: Any,
+    delete_target: Any,
+    *,
+    name: str,
+    request: RequestExpectation,
+    api: ApiClient,
+    read_path: str,
+    before: ExpectedState | None,
+    expected: ExpectedState,
+    request_timeout_ms: int,
+    deadline_ms: int,
+    poll_ms: int,
+    assertion_id: str | None,
+    claim_id: str | None,
+    source: str,
+) -> OracleObservation:
+    entity = expected.entity_id
+    collection = before is not None
+    required_path = request.path.rpartition("/")[0] if collection else request.path
     if (
         request.method.upper() != "DELETE"
         or request.predicate is not None
         or request.graphql_operation is not None
         or request.correlation_id is not None
-        or read_path != request.path
-        or not read_path.endswith("/" + urllib.parse.quote(str(entity), safe=""))
-        or any(urllib.parse.unquote(part) in {"", ".", ".."} for part in read_path.split("/")[1:])
+        or not read_path
+        or read_path != required_path
+        or not request.path.endswith("/" + urllib.parse.quote(str(entity), safe=""))
+        or any(
+            urllib.parse.unquote(part) in {"", ".", ".."} for part in request.path.split("/")[1:]
+        )
     ):
-        raise ValueError("GET and DELETE must use the same explicit item path ending in entity_id")
+        raise ValueError(
+            "GET must address the seeded DELETE item or its required parent collection"
+        )
     url = api._resolve_url(read_path)
-    if urllib.parse.urlsplit(url).path != request.path or (
+    if urllib.parse.urlsplit(url).path != read_path or (
         request.origin is not None and _origin(url) != _origin(request.origin)
     ):
         raise ValueError("GET and DELETE must identify the same origin and item path")
@@ -752,24 +889,32 @@ def delete_and_verify_absence(
         previous = response
         return response
 
-    before = observe_expected_state(
+    initial = observe_expected_state(
         fresh,
-        ExpectedState(
+        before
+        or ExpectedState(
             "seeded item exists before deletion",
             lambda value: type(_at(value, expected.entity_path)) is type(entity),
             entity_id=entity,
             entity_path=expected.entity_path,
         ),
         deadline_ms=0,
+        _collection_item=collection,
     )
-    source = _source_location()
-    if before.outcome != "passed":
+    problem = initial.reason if initial.outcome != "passed" else None
+    if collection and problem is None:
+        try:
+            if expected.evaluate(initial.actual)[0]:
+                problem = "final state already held before the click"
+        except _PredicateError as exc:
+            problem = str(exc)
+    if problem is not None:
         observation = OracleObservation(
             "inconclusive",
-            "cannot establish the seeded item before deletion: " + before.reason,
+            "cannot establish the seeded item before deletion: " + problem,
             None,
-            before.attempts,
-            before.elapsed_ms,
+            initial.attempts,
+            initial.elapsed_ms,
         )
         _emit_observation(
             actions.writer,
@@ -780,7 +925,12 @@ def delete_and_verify_absence(
             assertion_id=assertion_id,
             claim_id=claim_id,
             source=source,
-            operation={"method": "DELETE", "path": request.path, "present_before": None},
+            operation={
+                "method": "DELETE",
+                "path": request.path,
+                "present_before": None,
+                **({"collection_path": read_path, "before": before.public()} if before else {}),
+            },
         )
         _raise_observation(name, observation)
     return _verify_mutation(
@@ -797,6 +947,7 @@ def delete_and_verify_absence(
         claim_id=claim_id,
         assertion_source=source,
         deletion=True,
+        collection_before=before,
     )
 
 
@@ -815,6 +966,7 @@ def _verify_mutation(
     claim_id: str | None,
     assertion_source: str,
     deletion: bool = False,
+    collection_before: ExpectedState | None = None,
 ) -> OracleObservation:
     _assertion_identity(assertion_id, claim_id)
     # A misconfigured window must fail before the mutation, not after it was sent.
@@ -854,6 +1006,9 @@ def _verify_mutation(
     }
     if deletion:
         operation["present_before"] = True
+        if collection_before is not None:
+            operation["collection_path"] = request.path.rpartition("/")[0]
+            operation["before"] = collection_before.public()
     tracker = getattr(actions, "_persistence", None)
     guard = (
         tracker.begin(assertion_id, actions.engine, actions.writer, actions.test_id)
@@ -927,6 +1082,7 @@ def _verify_mutation(
                 deadline_ms=deadline_ms,
                 poll_ms=poll_ms,
                 _guard=guard,
+                _collection_item=collection_before is not None,
             )
     elif (created := response.json_body()) in (None, "", [], {}):
         observation = OracleObservation(

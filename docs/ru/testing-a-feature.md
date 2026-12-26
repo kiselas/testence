@@ -224,7 +224,34 @@ ex.expect_text(RESULT, "Deleted")
 неопределённым. Явное JSON-значение `null` означает отсутствие.
 Для сохранения с непустым JSON используйте `save_and_verify_state`.
 
+Если отзыв сохраняет запись в списке, задайте оба состояния по контракту.
+Пример для сервиса с полем `revoked` и ответом GET в виде массива объектов.
+
+```python
+from testence.oracle import ExpectedState, RequestExpectation, delete_and_verify_collection_update
+
+path = f"/api/shops/{shop_id}/passes"
+delete_and_verify_collection_update(
+    ex, confirm_revoke, name="pass",
+    request=RequestExpectation(f"{path}/{pass_id}", "DELETE"),
+    api=testence_api, read_path=path,
+    before=ExpectedState.fields("active", {"revoked": False}, entity_id=pass_id),
+    expected=ExpectedState.fields("revoked", {"revoked": True}, entity_id=pass_id),
+    claim_id="pass.revoke", assertion_id="pass.revoked",
+)
+ex.expect_text(pass_status, "Отозвано", claim_id="pass.revoke", assertion_id="pass.status")
+```
+
+До клика нужен один объект с заданным ID и совпадающим типом.
+Если итоговое состояние уже выполнено, клика не будет. Оба условия
+проверяются на начальной записи, поэтому предикаты должны быть чистыми.
+После клика повторяются только чтения. Пропущенная строка, дубликат ID
+и ответ с обёрткой пагинации не подтверждают отзыв. Изменение прав
+участников требует отдельной проверки.
+
 В `oracle suggest --json` смотрите поля `template` и `status`.
+Для `review_collection` подтвердите адрес и смысл операции вручную.
+Даже точное совпадение GET показывает только маршрут чтения.
 Для других ответов 204 и 205 режим `manual` оставляет заготовку пустой.
 Выберите независимое чтение и способ проверки перехода состояния.
 Значения `expected_fields` и `expected_item` берите из подготовки или плана.

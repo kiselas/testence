@@ -4,8 +4,8 @@ A test that only looks at the screen cannot catch a UI that says "saved" over a 
 write; the API oracle can. Writing one needs the mutation's endpoint, the read that
 proves it and the fields worth comparing. The browser already saw all of that while the
 test ran. ``net_digest`` keeps a compact record of the API traffic (a ``net`` event per
-test); ``suggest`` reads a finished run and proposes, per mutation, the
-``save_and_verify_state`` call that would prove it.
+test). ``suggest`` reads a finished run and proposes checks to review against
+the product contract.
 
 The digest keeps names and shapes, not data: paths with identifiers templated, and the
 top-level keys of a body when the project opted into body capture. The one value it
@@ -158,7 +158,10 @@ def net_digest(records: list[NetRecord], *, bodies: bool) -> dict[str, Any] | No
                     and type(record.status) is int
                     and record.status == 200
                 ):
-                    current["read_match"] = True
+                    if current["method"] == "DELETE":
+                        current["collection_read_match"] = True
+                    else:
+                        current["read_match"] = True
                     expected_get = None
             continue
         expected_get = None
@@ -182,6 +185,11 @@ def net_digest(records: list[NetRecord], *, bodies: bool) -> dict[str, Any] | No
             current["id_path"] = id_path
         if record.mocked is False and not record.failure and method in {"POST", "PUT", "PATCH"}:
             expected_get = _read_target(parts, path, value)
+        elif method == "DELETE" and record.status == 204 and path.endswith("/{id}"):
+            current["collection_read_match"] = False
+            parent = parts.path.rpartition("/")[0]
+            if parent and not parts.query and not record.failure and record.mocked is False:
+                expected_get = parts.scheme, parts.netloc, parent
         mutations.append(current)
     return {
         "mutations": mutations,
@@ -234,6 +242,14 @@ def _candidate(
     id_path = mutation.get("id_path")
     if id_path is not None and not isinstance(id_path, str):
         return None
+    collection_source = None
+    if method == "DELETE" and status == 204 and path.endswith("/{id}") and _collection(path):
+        if not legacy and mutation.get("collection_read_match") is True:
+            collection_source = "traffic"
+        elif "collection_read_match" not in mutation:
+            paths = mutation.get("reads_after")
+            if isinstance(paths, list) and _collection(path) in paths:
+                collection_source = "unverified collection path"
     # This cache belongs to one suggest() call. Never cache attempt identity,
     # mock exclusions or mutable lists returned to another caller.
     shape = (
@@ -245,17 +261,24 @@ def _candidate(
         id_path,
         legacy,
         matched,
+        collection_source,
     )
     template = templates.get(shape)
     if template is None:
-        template = _draft(mutation, method, path, status, legacy, matched)
+        template = _draft(mutation, method, path, status, legacy, matched, collection_source)
         if len(templates) < 128:
             templates[shape] = template
     return {**template, "fields": template["fields"].copy(), "notes": template["notes"].copy()}
 
 
 def _draft(
-    mutation: dict[str, Any], method: str, path: str, status: int, legacy: bool, matched: bool
+    mutation: dict[str, Any],
+    method: str,
+    path: str,
+    status: int,
+    legacy: bool,
+    matched: bool,
+    collection_source: str | None = None,
 ) -> dict[str, Any]:
     collection = _collection(path)
     item = f"{collection}/{{id}}"
@@ -265,6 +288,31 @@ def _draft(
         notes.append("bind parent_id_1, parent_id_2, ... in path order from the test seed")
     if legacy:
         notes.append("legacy digest has no per-request mock flag; confirm on an unmocked run")
+    if collection_source:
+        notes.append(
+            "confirm whether DELETE retains the row. For a retained row use "
+            "delete_and_verify_collection_update with two seeded states on the same id. "
+            "A missing list entry cannot prove deletion. Assert the visible result separately."
+        )
+        verified_route = collection_source == "traffic" and not collection.endswith("/{id}")
+        if verified_route:
+            notes.append("use this draft only for a retained row in a JSON array")
+        else:
+            notes.append("confirm the exact parent GET and its origin before writing the check")
+        return {
+            "mutation": f"{method} {path}",
+            "status": status,
+            "read": f"GET {collection}",
+            "read_source": collection_source,
+            "expect": "review transition",
+            "fields": [],
+            "strength": "weak",
+            "notes": notes,
+            "snippet": _collection_snippet(path, collection) if verified_route else "",
+            "template": "delete_and_verify_collection_update"
+            if verified_route
+            else "review_collection",
+        }
     if status in {204, 205} and not (method == "DELETE" and on_item and status == 204):
         notes.append(
             "no response body can identify a saved item; choose a fresh state read and "
@@ -350,6 +398,22 @@ def _literal(path: str, entity: str = "entity_id") -> str:
             parent += 1
             parts[index] = f"{{parent_id_{parent}}}"
     return "f" + json.dumps("/".join(parts))
+
+
+def _collection_snippet(path: str, collection: str) -> str:
+    return (
+        "from testence.oracle import ExpectedState, RequestExpectation, delete_and_verify_collection_update\n\n"
+        "# Only for a retained row. Supply both states from the seed and plan.\n"
+        "delete_and_verify_collection_update(\n"
+        "    ex, DELETE_TARGET,\n"
+        f'    name="{_identifier(collection.rsplit("/", 1)[-1])}",\n'
+        f'    request=RequestExpectation({_literal(path)}, "DELETE"),\n'
+        f"    api=testence_api, read_path={_literal(collection)},\n"
+        '    before=ExpectedState.fields("before", before_fields, entity_id=entity_id),\n'
+        '    expected=ExpectedState.fields("after", after_fields, entity_id=entity_id),\n'
+        ")\n"
+        "# Also assert the visible result of this same click."
+    )
 
 
 def _snippet(mutation: dict[str, Any], read: str, expectation: str, fields: list[str]) -> str:

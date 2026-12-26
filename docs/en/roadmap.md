@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-385](../audits/2026-12-23/playwright-diagnostics/collection-transition.md) · All 14 NextDish DELETE scenarios retain the
+revoked invitation. Check the transition on the same row. Older logs require
+manual review. The 54 new cases await execution. Measure dashboard readiness
+next. The full sign-in sequence spans 6.13–6.62% of summed test durations.
+
 [S8-384](../audits/2026-12-23/playwright-diagnostics/delete-oracle.md) · Each NextDish run includes 38 writes with
 status 204. For an item DELETE, check presence before the click and
 absence afterwards. Other 204s need manual review. Reuse seven draft
