@@ -907,3 +907,19 @@ def test_row_snapshot_is_fresh_across_navigation_and_context_loss(browser, monke
         assert seen[4:] == ["lost"]
     finally:
         page.goto("about:blank")
+
+
+def test_once_uses_a_moved_workers_latest_target(browser, tmp_path):
+    path = tmp_path / "fp.json"
+    first = FingerprintStore(path, worker="gw1")
+    assert _replay(browser, tmp_path / "original", first) == (5, 5)
+    first.flush()
+    moved = FingerprintStore(path, worker="gw0")
+    assert _replay(browser, tmp_path / "moved", moved, save=CANCEL) == (1, 5)
+    moved.flush()
+    latest = FingerprintStore(path, worker="gw1")
+    assert _replay(browser, tmp_path / "unchanged", latest, save=CANCEL) == (0, 5)
+    assert _replay(browser, tmp_path / "restored", latest, save=SAVE) == (1, 5)
+    latest.flush()
+    merged = FingerprintStore(path, worker="")
+    assert merged.get("test_fp.py::case", "save")["text"] == "Save"

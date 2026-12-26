@@ -9,12 +9,11 @@ Keyed by ``(test id, step intent)`` — intent, not locator, on purpose: the loc
 the thing that drifts, the intent is what stays true (the practice the whole DSL is
 built around).
 
-Under xdist each worker holds its own half of the keyspace (a test runs on exactly
-one worker), so a shared file would be last-writer-wins and N-1 workers' memory
-would vanish silently. A worker therefore writes ``fingerprints.<worker>.json``
-beside the base file; every store *reads* the base plus all worker shards, and a
-single-process run absorbs the shards back into the base file and deletes them, so
-the repo keeps one reviewable artifact.
+Each xdist worker reads the base and all worker shards, but publishes only its
+own observations in ``fingerprints.<worker>.json``. A test can move between
+workers on the next run. Per-key revisions in the shards distinguish a new
+observation from a former owner's copy. A serial write folds the shards into
+one reviewable base file in the original format.
 """
 
 from __future__ import annotations
@@ -22,7 +21,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import tempfile
 from collections.abc import Callable
+from glob import escape
 from pathlib import Path
 from typing import Any
 
@@ -53,9 +54,13 @@ class FingerprintStore:
             if self.worker
             else self.path
         )
-        self._data: dict[str, Any] = {}
-        for source in self._shards():
-            self._data.update(_read_json(source))
+        self._data = _read_json(self.path)
+        self._revisions: dict[str, int] = {}
+        self._owned: set[str] = set()
+        pattern = f"{escape(self.path.stem)}.*{escape(self.path.suffix)}"
+        self._shards = sorted(self.path.parent.glob(pattern))
+        for source in self._shards:
+            self._merge_shard(source)
         self._dirty = False
 
     @property
@@ -64,11 +69,28 @@ class FingerprintStore:
             return self._known_redact_values
         return (*self._known_redact_values, *(value for value in self._live_secrets() if value))
 
-    def _shards(self) -> list[Path]:
-        """Base file first, then worker shards — later keys win, and they never
-        collide because a test lives on one worker."""
-        others = sorted(self.path.parent.glob(f"{self.path.stem}.*{self.path.suffix}"))
-        return ([self.path] if self.path.exists() else []) + others
+    def _merge_shard(self, source: Path) -> None:
+        own = source == self.write_path
+        for key, entry in _read_json(source).items():
+            if not isinstance(entry, dict):
+                continue
+            # Legacy shards supersede the base, but have no ordering among themselves.
+            revision = entry.pop("_revision", 0)
+            if type(revision) is not int or revision < 0:
+                continue
+            previous = self._revisions.get(key, -1)
+            if revision < previous:
+                continue
+            if revision > previous:
+                self._owned.discard(key)
+            elif self._data[key] != entry:
+                # A tied conflict has no trustworthy winner. Keep a miss on both
+                # sides until a fresh observation supersedes this revision.
+                entry = {}
+            if own:
+                self._owned.add(key)
+            self._data[key] = entry
+            self._revisions[key] = revision
 
     @staticmethod
     def key(test_id: str, intent: str) -> str:
@@ -115,28 +137,51 @@ class FingerprintStore:
         if not fingerprint:
             return
         recorded = sanitize_text(target, secrets=self._redact_values, policy=self._policy)
-        self._data[self._key(test_id, intent)] = {
+        key = self._key(test_id, intent)
+        self._data[key] = {
             "target": recorded,
             **({"target_masked": True} if target != recorded else {}),
             "fingerprint": sanitize(fingerprint, secrets=self._redact_values, policy=self._policy),
         }
+        if self.worker:
+            self._owned.add(key)
+            self._revisions[key] = self._revisions.get(key, 0) + 1
         self._dirty = True
 
     def flush(self) -> None:
         if not self._dirty:
             return
-        self.write_path.parent.mkdir(parents=True, exist_ok=True)
-        self.write_path.write_text(
-            json.dumps(self._data, ensure_ascii=False, indent=1, sort_keys=True),
-            encoding="utf-8",
-            newline="\n",
-        )
-        if not self.worker:
-            # A serial run has read every shard already, so its own write is the
-            # union: fold the shards away rather than leaving them to rot.
-            for shard in self.path.parent.glob(f"{self.path.stem}.*{self.path.suffix}"):
+        if not self.path.parent.is_dir():
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.worker:
+            entries = {
+                key: {**self._data[key], "_revision": self._revisions[key]} for key in self._owned
+            }
+            _publish_shard(self.write_path, entries)
+        else:
+            self.write_path.write_text(
+                json.dumps(self._data, ensure_ascii=False, indent=1, sort_keys=True),
+                encoding="utf-8",
+                newline="\n",
+            )
+            # Retire only the shards that this serial store actually read.
+            for shard in self._shards:
                 shard.unlink(missing_ok=True)
+            self._shards.clear()
         self._dirty = False
+
+
+def _publish_shard(path: Path, entries: dict[str, Any]) -> None:
+    """Readers opening a store during teardown should see a complete shard."""
+    payload = json.dumps(entries, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(payload)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
 
 
 def _read_json(path: Path) -> dict[str, Any]:
