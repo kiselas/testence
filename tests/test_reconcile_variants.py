@@ -67,6 +67,48 @@ def project(*events):
     return result
 
 
+def test_legacy_name_cannot_alias_a_structured_attempt_or_steal_its_steps():
+    a = case("a")
+    legacy = "shop|save|a|attempt-gw0-1"
+    first, last = attempt(a, "gw0", 1)
+    sample = dict(test=legacy, nodeid=legacy, worker="direct")
+    events = project(
+        collection(a),
+        first,
+        dict(sample, kind="test.start"),
+        dict(sample, kind="step.start", step="legacy", title="legacy"),
+        dict(sample, kind="step.end", step="legacy", status="ok"),
+        dict(sample, kind="test.end", status="failed"),
+        last,
+    )
+    assert (events[-1]["passed"], events[-1]["failed"]) == (1, 1)
+    assert events[-1]["run_status"] == "failed"
+    run = LoadedRun.from_events(events)
+    assert [(t.nodeid, t.status, len(t.steps)) for t in run.tests] == [
+        (NAME, "passed", 0),
+        (legacy, "failed", 1),
+    ]
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_only_explicitly_imported_steps_can_inherit_the_started_attempt(legacy):
+    a = case("a")
+    first, last = attempt(a, "gw0", 1)
+    origin = {"source_schema": "testence/1"} if legacy else {}
+    run = LoadedRun.from_events(
+        project(
+            collection(a),
+            first,
+            dict(kind="step.start", test=NAME, step="save", title="Save", **origin),
+            dict(kind="step.end", test=NAME, step="save", status="ok", **origin),
+            last,
+        )
+    )
+    (test,) = [t for t in run.tests if t.variant_id == "a"]
+    assert len(test.steps) == int(legacy)
+    assert sum(len(t.steps) for t in run.tests) == 1
+
+
 def test_repeated_worker_inventories_do_not_merge_variants_or_multiply_missing_cases():
     a, b, c = map(case, ("a", "b", "c"))
     result = project(
@@ -253,6 +295,63 @@ def test_report_keeps_separate_retry_chains_for_the_same_variant_on_one_worker(t
         ["attempt-gw0-1", "attempt-gw0-2"],
         ["attempt-gw0-4"],
     ]
+
+
+@pytest.mark.parametrize("copies", [1, 2, 3])
+@pytest.mark.parametrize("other", [case("b"), case("a", "other")])
+def test_changed_selection_keeps_only_genuinely_unstarted_copies(copies, other, tmp_path):
+    a = case("a")
+    result = project(
+        collection(*([a] * copies), other),
+        *attempt(a, "gw0", 1, repeat=True),
+        *attempt(a, "gw0", 2, repeat=True),
+        *attempt(other, "gw0", 3, repeat=True),
+        *attempt(other, "gw0", 4, retries=1),
+    )
+    final = result[-1]
+    assert final["run_status"] == "incomplete"
+    assert [issue["code"] for issue in final["integrity_errors"]] == ["incomplete_retry"]
+    assert (final["passed"], final["reruns"], final["not_run"]) == (1, 3, copies - 1)
+    assert reconcile_events(result) == result
+    view = LoadedRun.from_events(result, tmp_path)
+    assert {t.attempt_id for t in view.tests if t.rerun} == {"attempt-gw0-1", "attempt-gw0-2"}
+    (passed,) = [t for t in view.tests if t.status == "passed"]
+    assert [t.attempt_id for t in passed.reruns] == ["attempt-gw0-3"]
+    missing = [t for t in view.tests if t.status == "not_run"]
+    assert [(t.variant_id, t.nodeid) for t in missing] == [("a", NAME)] * (copies - 1)
+
+
+@pytest.mark.parametrize("another_retry", [False, True])
+def test_retry_cannot_jump_over_a_different_selection_and_attach_to_a_later_copy(another_retry):
+    a, b = case("a"), case("b")
+    result = project(
+        collection(a, b, a),
+        *attempt(a, "gw0", 1, repeat=True),
+        *attempt(b, "gw0", 2),
+        *(attempt(a, "gw0", 3, repeat=True) if another_retry else []),
+        *attempt(a, "gw0", 4, retries=int(another_retry)),
+    )
+    run = LoadedRun.from_events(result)
+    (last,) = [t for t in run.tests if t.attempt_id == "attempt-gw0-4"]
+    assert [t.attempt_id for t in last.reruns] == (["attempt-gw0-3"] if another_retry else [])
+    assert [t.attempt_id for t in run.tests if t.rerun] == ["attempt-gw0-1"]
+    assert [e["code"] for e in run.integrity_errors] == ["incomplete_retry"]
+    assert run.run_status == "incomplete" and result[-1]["not_run"] == 0
+
+
+@pytest.mark.parametrize("switch", [True, False])
+def test_orphan_retry_end_is_not_a_started_selection(switch):
+    a, b = case("a"), case("b")
+    result = project(
+        collection(a, b),
+        attempt(a, "gw0", 1, repeat=True)[1],
+        *(attempt(b, "gw0", 2) if switch else []),
+    )
+    assert result[-1]["run_status"] == "incomplete"
+    assert "unpaired_attempt" in {e["code"] for e in result[-1]["integrity_errors"]}
+    assert [e["variant_id"] for e in result if e.get("status") == "not_run"] == (
+        ["a"] if switch else ["a", "b"]
+    )
 
 
 def test_dangling_repeat_does_not_move_to_an_earlier_pass(tmp_path):

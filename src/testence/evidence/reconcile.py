@@ -7,7 +7,13 @@ from collections.abc import Iterable
 from typing import Any
 
 from testence.assurance import evaluate_attempt
-from testence.identity import PYTEST_PROOF_ERROR, UNKNOWN_PROJECT_ID, invalid_pytest_proof
+from testence.identity import (
+    PYTEST_PROOF_ERROR,
+    UNKNOWN_PROJECT_ID,
+    AttemptKey,
+    attempt_coordinates,
+    invalid_pytest_proof,
+)
 from testence.status import normalize_execution_status
 
 _RUN_STATUS_PRIORITY = {
@@ -22,16 +28,12 @@ _RUN_STATUS_PRIORITY = {
 }
 
 
-def _case_key(event: dict[str, Any]) -> str:
-    identity = (
-        str(event.get("project_id") or ""),
-        str(event.get("case_id") or ""),
-        str(event.get("variant_id") or ""),
-        str(event.get("attempt_id") or ""),
-    )
-    if all(identity):
-        return "|".join(identity)
-    return str(event.get("nodeid") or event.get("test") or "")
+def _case_key(event: dict[str, Any]) -> AttemptKey:
+    return attempt_coordinates(event) or str(event.get("nodeid") or event.get("test") or "")
+
+
+def _fallback_name(key: AttemptKey) -> str:
+    return key if isinstance(key, str) else "|".join(key)
 
 
 def _display_name(nodeid: str) -> str:
@@ -78,7 +80,8 @@ class _AttemptHistory:
     def __init__(self, declared: dict[_Selection, dict[str, Any]]) -> None:
         self.declared = declared
         self.active: dict[str, tuple[_Selection, str, str]] = {}
-        self.pending: dict[str, tuple[_Selection, int]] = {}
+        self.pending: dict[str, tuple[_Selection, int, bool]] = {}
+        self.interrupted: list[tuple[str, _Selection]] = []
         self.errors: list[dict[str, Any]] = []
 
     def error(self, code: str, reason: str) -> None:
@@ -114,16 +117,22 @@ class _AttemptHistory:
                 self.error("overlapping_attempt", "pytest worker already has an open attempt")
             self.active[worker] = identity
             return
-        if self.active.pop(worker, None) != identity:
+        paired = self.active.pop(worker, None) == identity
+        if not paired:
             self.error("unpaired_attempt", "pytest outcome does not match its start")
-        previous, count = self.pending.pop(worker, (item, 0))
+        previous, count, started = self.pending.pop(worker, (item, 0, False))
         if previous != item:
             self.error("incomplete_retry", "pytest worker changed selection during a retry")
+            # Keep one started selection per chain. Its retry count cannot
+            # validate the next test, even when both display names match.
+            if started:
+                self.interrupted.append((worker, previous))
+            count, started = 0, False
         retries = event.get("retries", 0)
         if event.get("rerun") is True:
             if event.get("status") not in {"failed", "broken"}:
                 self.error("invalid_retry", "only a failed or broken attempt can be repeated")
-            self.pending[worker] = item, count + 1
+            self.pending[worker] = item, count + 1, started or (paired and not duplicate)
         elif type(retries) is not int or retries != count:
             self.error("retry_count", "pytest retry count differs from recorded attempts")
 
@@ -162,9 +171,9 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     shared_mode = False
     details: dict[_Selection, dict[str, Any]] = {}
     history = _AttemptHistory(details)
-    attempt_events: dict[str, list[dict[str, Any]]] = {}
-    started: dict[str, dict[str, Any]] = {}
-    terminal: dict[str, dict[str, Any]] = {}
+    attempt_events: dict[AttemptKey, list[dict[str, Any]]] = {}
+    started: dict[AttemptKey, dict[str, Any]] = {}
+    terminal: dict[AttemptKey, dict[str, Any]] = {}
     crashes: list[dict[str, Any]] = []
     damage: list[dict[str, Any]] = []
     aliases: dict[str, dict[str, Any]] = {}
@@ -183,8 +192,8 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if kind == "collection.end":
             inventory: Counter[_Selection] = Counter()
             for nodeid in event.get("nodeids") or ():
-                key = str(nodeid)
-                selected.setdefault(key, _display_name(key))
+                name = str(nodeid)
+                selected.setdefault(name, _display_name(name))
             for case in event.get("cases") or ():
                 if not isinstance(case, dict) or not case.get("nodeid"):
                     continue
@@ -226,11 +235,11 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             crashes.append(event)
         if kind == "ledger.damage":
             damage.append(event)
-        key = ""
+        key: AttemptKey = ""
         if kind == "test.start":
             key = _case_key(event)
             if key:
-                raw_test = str(event.get("test") or key)
+                raw_test = str(event.get("test") or _fallback_name(key))
                 locator = str(event.get("nodeid") or raw_test)
                 aliases[raw_test] = event
                 event.setdefault("nodeid", locator)
@@ -257,7 +266,8 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if kind in {"test.phase", "test.end"}:
                 key = _case_key(event)
                 if key:
-                    event.setdefault("nodeid", key)
+                    if "nodeid" not in event:
+                        event["nodeid"] = _fallback_name(key)
                     locator = str(event.get("nodeid") or raw_test)
                     if "display_name" not in event:
                         event["display_name"] = selected.get(locator) or _display_name(locator)
@@ -362,7 +372,9 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     # A legacy truncated ledger may have no collection inventory.
     for case_key, start_event in started.items():
         if case_key not in terminal:
-            nodeid = str(start_event.get("nodeid") or start_event.get("test") or case_key)
+            nodeid = str(
+                start_event.get("nodeid") or start_event.get("test") or _fallback_name(case_key)
+            )
             selected.setdefault(
                 nodeid, str(start_event.get("display_name") or _display_name(nodeid))
             )
@@ -381,10 +393,14 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if event.get("rerun") is not True and (item := _selection(event, details)):
             scope = str(event.get("worker") or "") if each else ""
             observed[scope][item] += 1
-    for worker, (pending_item, _) in history.pending.items():
+    for worker, interrupted in history.interrupted:
+        observed[worker if each else ""][interrupted] += 1
+    for worker, (pending_item, _, was_started) in history.pending.items():
         history.error("incomplete_retry", "pytest retry has no final outcome")
         # An interrupted retry already contributed its synthetic aborted end.
-        if worker not in history.active or history.active[worker][0] != pending_item:
+        if was_started and (
+            worker not in history.active or history.active[worker][0] != pending_item
+        ):
             observed[worker if each else ""][pending_item] += 1
     if each and any(
         scope not in required or not counts <= required[scope] for scope, counts in observed.items()

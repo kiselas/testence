@@ -1,5 +1,19 @@
 # Roadmap
 
+[S8-357](../audits/2026-12-23/collection-guard/attempt-names.md) · Metrics, negative
+controls and HTML now keep legacy names distinct from structured
+attempt keys. HTML and JUnit use the same test stream in the regression.
+
+[S8-354 and S8-355](../audits/2026-12-23/collection-guard/attempt-projection.md) · Reading two 1,000-variant runs from disk
+took 3.82% and 1.22% less time. Fixed a lost failure caused by a legacy
+name collision and a duplicate missing result after an interrupted retry.
+[S8-353](../audits/2026-12-23/collection-guard/fixture-next.md) · Teardown of 13 fixtures saved 3.11 s per module run.
+
+[S8-352](../audits/2026-12-23/playwright-diagnostics/port-lifetime.md) · A Windows port file lock test stopped only the selected
+Chromium process tree. [S8-356](../audits/2026-12-23/playwright-diagnostics/loyalty-pipe.md) · Matching the request sequence
+and operation rejected stale responses in three simulated loyalty flows.
+Check both ends of the pipe before moving startup earlier.
+
 [S8-345 and S8-348](../audits/2026-12-23/playwright-diagnostics/reader-clock.md) · Across two pairs of 24 NextDish scenarios,
 starting the reader during setup and sharing the QR decoder within a
 module reduced mean pytest time by 9.23 s (4.70%). All 1,063 results

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -62,6 +63,20 @@ def variant_id(parameters: dict[str, Any], *, nodeid: str = "") -> tuple[str, di
     if match:
         return _digest(match.group("variant"), prefix="variant"), {}
     return "default", {}
+
+
+AttemptKey = tuple[str, str, str, str] | str
+
+
+def attempt_coordinates(event: Mapping[str, Any]) -> tuple[str, str, str, str] | None:
+    """Keep full attempt identities distinct from free-form legacy test names."""
+    project = event.get("project_id")
+    case = event.get("case_id")
+    variant = event.get("variant_id")
+    attempt = event.get("attempt_id")
+    if project and case and variant and attempt:
+        return str(project), str(case), str(variant), str(attempt)
+    return None
 
 
 def proof_id(run_id: str, case_id: str, variant_id: str, attempt_id: str) -> str:

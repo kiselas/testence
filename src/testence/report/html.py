@@ -109,7 +109,8 @@ for (const e of EVENTS) {
   else if (e.kind === "target.info") { if (e.phase === "end") targetEnd = e; else targetStart = e; }
   else if (e.test) {
     const identity = [e.project_id, e.case_id, e.variant_id, e.attempt_id];
-    const key = identity.every(Boolean) ? identity.join("|") : e.test;
+    // Keep an arbitrary legacy name distinct from a structured attempt.
+    const key = identity.every(Boolean) ? JSON.stringify(identity) : JSON.stringify([e.test]);
     if (!byTest.has(key)) byTest.set(key, []);
     byTest.get(key).push(e);
   }
@@ -157,7 +158,7 @@ const stats = [
 document.getElementById("summary").innerHTML = stats.map(([label, value]) =>
   `<div class="stat"><b>${esc(value)}</b><span>${esc(label)}</span></div>`).join("");
 const container = document.getElementById("tests");
-for (const [name, events] of byTest) {
+for (const events of byTest.values()) {
   const end = events.find(e => e.kind === "test.end");
   const status = end?.status === "pass" ? "passed" : (end?.status ?? "not_run");
   const assurance = end?.assurance ?? "unverified";
@@ -214,7 +215,7 @@ for (const [name, events] of byTest) {
       <summary><span class="chip ${chip}">${esc(status.toUpperCase())}</span>
         <span class="chip ${assurance === "verified" ? "pass" : (assurance === "violated" ? "fail" : "skip")}">
           ${esc(assurance.toUpperCase())}</span>
-        <span class="tname">${esc(end?.nodeid ?? events[0]?.nodeid ?? name)}</span>
+        <span class="tname">${esc(end?.nodeid ?? events[0]?.nodeid ?? events[0]?.test)}</span>
         <span class="tdur">${end ? (end.duration_ms / 1000).toFixed(1) + " s" : ""}</span>
       </summary>
       ${traceHtml}

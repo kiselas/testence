@@ -66,6 +66,28 @@ def test_one_missing_copy_per_worker_even_when_the_variant_passes_elsewhere(tmp_
         assert len(view.tests) == 4 and view.run_status == "incomplete"
 
 
+def test_interrupted_retry_never_pays_for_a_second_or_foreign_copy():
+    a, b = case("a"), case("b")
+    first = [
+        each("gw0", a, a, b),
+        *attempt(a, "gw0", 1, repeat=True),
+        *attempt(b, "gw0", 2),
+    ]
+    second = [each("gw1", a, a, b), *attempt(b, "gw1", 1)]
+    for left, right in permutations((first, second)):
+        result = project(*left, *right)
+        assert result[-1]["run_status"] == "incomplete"
+        assert result[-1]["not_run"] == 3
+        assert [e["code"] for e in result[-1]["integrity_errors"]] == ["incomplete_retry"]
+        missing = [e for e in result if e.get("status") == "not_run"]
+        assert sorted((e["worker"], e["variant_id"]) for e in missing) == [
+            ("gw0", "a"),
+            ("gw1", "a"),
+            ("gw1", "a"),
+        ]
+        assert reconcile_events(result) == result
+
+
 def test_duplicate_of_one_worker_cannot_pay_for_a_missing_worker():
     row = case("a")
     events = project(

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import threading
 import zipfile
 from http.server import BaseHTTPRequestHandler
 from types import SimpleNamespace
@@ -134,12 +133,18 @@ def consumer(tmp_path):
             self.end_headers()
             self.wfile.write(body)
 
+    # Video and parallel runs keep this listener alive for several seconds.
+    # Check for shutdown less often than in a per-request fixture.
     server = LoopbackHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    with server.serving_fixture(poll_interval=0.1):
+        _write_consumer_project(tmp_path, server.server_port)
+        yield tmp_path
+
+
+def _write_consumer_project(tmp_path, port):
     settings = {
         "auth": "none",
-        "base_url": f"http://127.0.0.1:{server.server_port}",
+        "base_url": f"http://127.0.0.1:{port}",
         "evidence": {"trace": "on"},
         "extra": {
             "parallel": {"enabled": True, "accounts": "isolated", "cleanup": "asserted-absence"}
@@ -198,12 +203,6 @@ def test_parallel(case,ex,testence_namespace):
 """,
         encoding="utf-8",
     )
-    try:
-        yield tmp_path
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
 
 
 @pytest.mark.parametrize("video", ["off", "retain-on-failure", "on"])

@@ -66,11 +66,9 @@ def check(root, source=None, target=None, missing=None, variant=0):
         ]
         codes = {x["code"] for x in run.integrity_errors}
         failed = source is not None and source != missing
-        # A dangling retry at the end of the worker has no following attempt.
-        # See test_dangling_repeat_does_not_move_to_an_earlier_pass.
-        dangling = failed and variant == 11
-        switched = failed and not dangling
-        expected = {"retry_count"} if (target and target != missing) or switched else set()
+        # Only the worker claiming the orphan success has a bad count.
+        # The next selection of the interrupted worker starts from zero.
+        expected = {"retry_count"} if target and target != missing else set()
         if failed:
             expected.add("incomplete_retry")
         if missing:
@@ -90,12 +88,22 @@ def check(root, source=None, target=None, missing=None, variant=0):
         assert codes == expected and run.run_status == ("incomplete" if expected else "passed")
         assert verified == 48 - 12 * bool(missing) - failed
         assert all(not t.reruns for t in run.tests)
-        assert sum(t.status == "not_run" for t in run.tests) == int(switched)
+        assert len(run.tests) == 48 - 12 * bool(missing)
+        assert not any(t.status == "not_run" for t in run.tests)
         assert sum(t.status == "failed" for t in run.tests) == int(failed)
+        if failed:
+            (interrupted,) = [t for t in run.tests if t.status == "failed"]
+            original = (root / f"run-{source}.jsonl").read_text(encoding="utf-8").splitlines()
+            start = [e for e in map(json.loads, original) if e["kind"] == "test.start"][variant]
+            assert start["worker"] == source
+            assert (interrupted.attempt_id, interrupted.variant_id, interrupted.proof_id) == (
+                start["attempt_id"],
+                start["variant_id"],
+                start["proof_id"],
+            )
+            assert interrupted.rerun and interrupted.assurance == "inconclusive"
         assert exits == [QUALITY_FAILURE_EXIT if expected else 0] * 3
-        assert len(issues) == int(switched) + bool(missing) + bool(target), issues
-        if switched:
-            assert "missing UI attempt start" in issues[0]
+        assert len(issues) == bool(missing) + bool(target), issues
         if missing:
             assert "run: incomplete xdist each worker evidence (each_count)" in issues
         if target:

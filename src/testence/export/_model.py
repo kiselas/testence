@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from testence.allure_compat import ALLURE_ID_LABELS, with_dynamic
 from testence.evidence.reconcile import reconcile_events
 from testence.evidence.sanitize import DEFAULT_POLICY, RedactionPolicy, redact_document_text
+from testence.identity import AttemptKey, attempt_coordinates
 from testence.status import execution_failed, normalize_execution_status
 
 # Files an evidence pack may contain, in the order a reader should meet them:
@@ -348,11 +349,11 @@ class LoadedRun:
     def from_events(cls, events: list[dict[str, Any]], run_dir: Path | str = "") -> LoadedRun:
         events = reconcile_events(events)
         run = cls(events=events, run_dir=Path(run_dir))
-        tests: dict[str, Test] = {}
+        tests: dict[AttemptKey, Test] = {}
         # One open-step stack per test: under -n the ledgers of several workers are
         # merged by timestamp, so events of different tests legitimately interleave.
-        stacks: dict[str, list[Step]] = {}
-        aliases: dict[str, str] = {}
+        stacks: dict[AttemptKey, list[Step]] = {}
+        aliases: dict[str, AttemptKey] = {}
 
         for doc in events:
             kind = doc.get("kind")
@@ -401,21 +402,15 @@ class LoadedRun:
             raw_test_id = doc.get("test")
             if not raw_test_id:
                 continue
-            identity_parts = (
-                doc.get("project_id"),
-                doc.get("case_id"),
-                doc.get("variant_id"),
-                doc.get("attempt_id"),
-            )
-            identity_key = (
-                "|".join(str(part) for part in identity_parts) if all(identity_parts) else ""
-            )
+            identity_key = attempt_coordinates(doc)
             if kind == "test.start":
-                test_id = identity_key or str(doc.get("nodeid") or raw_test_id)
+                test_id: AttemptKey = identity_key or str(doc.get("nodeid") or raw_test_id)
                 aliases[str(raw_test_id)] = test_id
             else:
-                test_id = identity_key or str(
-                    doc.get("nodeid") or aliases.get(str(raw_test_id)) or raw_test_id
+                test_id = (
+                    identity_key
+                    or str(doc.get("nodeid") or "")
+                    or aliases.get(str(raw_test_id), str(raw_test_id))
                 )
             if test_id not in tests:
                 tests[test_id] = Test(name=str(doc.get("display_name") or raw_test_id))
@@ -433,7 +428,7 @@ class LoadedRun:
             if kind == "test.start":
                 test.name = str(doc.get("display_name") or test.name)
                 test.file = doc.get("file") or ""
-                test.nodeid = doc.get("nodeid") or test_id
+                test.nodeid = str(doc.get("nodeid") or raw_test_id)
                 test.markers = tuple(doc.get("markers") or ())
                 test.allure_id = str(doc.get("allure_id") or "")
                 if isinstance(doc.get("allure"), dict):
@@ -471,7 +466,7 @@ class LoadedRun:
                     )
             elif kind == "test.end":
                 test.name = str(doc.get("display_name") or test.name)
-                test.nodeid = str(doc.get("nodeid") or test.nodeid or test_id)
+                test.nodeid = str(doc.get("nodeid") or test.nodeid or raw_test_id)
                 test.status = normalize_execution_status(doc.get("status"))
                 test.assurance = str(doc.get("assurance") or "unverified")
                 test.assurance_reasons = tuple(
@@ -546,20 +541,23 @@ class LoadedRun:
         # Keyed by the worker as well (it prefixes the attempt id): under
         # ``--dist each`` every worker runs the test, and a worker's repeats belong to
         # that worker's final attempt.
-        def lineage(test: Test) -> tuple[str, str, str, str, str]:
-            worker = test.attempt_id.rsplit("-", 1)[0]
-            return (test.project_id, test.case_id, test.variant_id, worker, test.nodeid)
+        def selection(test: Test) -> tuple[str, str, str, str]:
+            return (test.project_id, test.case_id, test.variant_id, test.nodeid)
 
-        # Consume a chain at its next final. Two separate selected items can
-        # share a logical variant and even the same sanitized nodeid.
-        pending: dict[tuple[str, str, str, str, str], list[Test]] = {}
+        # A worker can only have one chain in progress. A switch ends it,
+        # even if a later selection has the same sanitized name and variant.
+        pending: dict[str, list[Test]] = {}
         for test in tests.values():
-            if test.rerun:
-                pending.setdefault(lineage(test), []).append(test)
-            else:
-                if pending:
-                    test.reruns.extend(pending.pop(lineage(test), ()))
-                run.tests.append(test)
+            if pending or test.rerun:
+                worker = test.attempt_id.rsplit("-", 1)[0]
+                chain = pending.get(worker)
+                if chain and selection(chain[-1]) != selection(test):
+                    run.tests.extend(pending.pop(worker))
+                if test.rerun:
+                    pending.setdefault(worker, []).append(test)
+                    continue
+                test.reruns.extend(pending.pop(worker, ()))
+            run.tests.append(test)
         # A run can end during a repeat. Keep every unfinished attempt.
         for attempts in pending.values():
             run.tests.extend(attempts)

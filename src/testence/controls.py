@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from testence.contracts._validation import IDENTIFIER_RE
+from testence.identity import AttemptKey, attempt_coordinates
 from testence.variant_proof import Binding, VariantInventory
 
 if TYPE_CHECKING:
@@ -136,21 +137,17 @@ class ProofAttempt:
         return Binding(self.project_id, self.plan_id, self.case_id, self.variant_id, claim)
 
 
-_IDENTITY = ("project_id", "case_id", "variant_id", "attempt_id")
-
-
-def _event_key(event: Mapping[str, Any], aliases: dict[str, str]) -> str:
+def _event_key(event: Mapping[str, Any], aliases: dict[str, AttemptKey]) -> AttemptKey:
     """The attempt an event belongs to, keyed the way ``LoadedRun`` keys its tests."""
-    parts = [str(event.get(field) or "") for field in _IDENTITY]
-    if all(parts):
-        return "|".join(parts)
+    if parts := attempt_coordinates(event):
+        return parts
     raw = str(event.get("test") or "")
-    return str(event.get("nodeid") or aliases.get(raw) or raw)
+    return str(event.get("nodeid") or "") or aliases.get(raw, raw)
 
 
-def _test_key(test: Test) -> str:
-    parts = [test.project_id, test.case_id, test.variant_id, test.attempt_id]
-    return "|".join(parts) if all(parts) else test.nodeid
+def _test_key(test: Test) -> AttemptKey:
+    parts = test.project_id, test.case_id, test.variant_id, test.attempt_id
+    return parts if all(parts) else test.nodeid
 
 
 def proof_attempts(run: LoadedRun) -> dict[str, ProofAttempt]:
@@ -159,9 +156,9 @@ def proof_attempts(run: LoadedRun) -> dict[str, ProofAttempt]:
 
 
 def iter_proof_attempts(run: LoadedRun) -> Iterable[ProofAttempt]:
-    starts: dict[str, dict[str, Any]] = {}
-    failed: dict[str, dict[str, set[str]]] = {}
-    aliases: dict[str, str] = {}
+    starts: dict[AttemptKey, dict[str, Any]] = {}
+    failed: dict[AttemptKey, dict[str, set[str]]] = {}
+    aliases: dict[str, AttemptKey] = {}
     for event in run.events:
         if not event.get("test"):
             continue

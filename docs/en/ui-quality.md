@@ -13,6 +13,10 @@ On `run: inconsistent pytest retry evidence`, check the attempt history
 of each worker separately. A final success with `retries=1` requires a
 matching failed or broken attempt marked for retry on the same worker.
 Check the sequence even if every surviving result says `verified`.
+If the worker moved on to another test before finishing a retry,
+look for `incomplete_retry`. A started chain may lack a final outcome.
+Only missing copies count towards `not_run`. A later success of the
+same variant cannot complete that interrupted chain.
 
 For a write after `test.end`, check the original attempt, including
 earlier attempts folded into a rerun. On `test API write without a matching active worker attempt`,
