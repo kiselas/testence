@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-378](../audits/2026-12-23/collection-guard/pack-history.md) · The 24 NextDish packs retained 318 of 7,818
+matching events. History now projects only candidates for the bounded
+suffix. Triage warns about omissions and counts the captured logs once.
+Verified source hashes across 32 archived packs. Byte parity between
+versions and timing still need a run.
+
 [S8-377](../audits/2026-12-23/collection-guard/worker-overhead.md) · The aggregate can compare four workers
 by parsing four final timestamps instead of 1,000. Phase accounting
 now checks each attempt so a duplicate cannot hide a missing sample.

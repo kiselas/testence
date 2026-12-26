@@ -353,6 +353,13 @@ payloads не копируются. Status: `complete`, `partial`, `unavailable`
 не создаётся. Generic step со status ok не доказывает pre-state, native dispatch или
 причину handler; assurance не меняется. Старые packs без этого файла читаются как раньше.
 
+При чтении всего окна журнала учитываются повреждённые записи, в том числе
+перед сохранёнными событиями. В историю попадает самая длинная конечная
+последовательность, которая помещается в лимит после маскирования, сокращения
+тел запросов и ответов API и кодирования JSON. Счётчики сети и консоли
+в `TRIAGE.md` относятся к записям, взятым для этих разделов до сокращения
+текста. События во время последующего снимка экрана эти числа не меняют.
+
 Sanitization выполняется до записи ledger или текстов pack. Structured keys для
 Authorization, cookies, passwords, tokens, API/private keys, значения Bearer/Basic,
 секретные query parameters и настроенные username/password Testence заменяются на

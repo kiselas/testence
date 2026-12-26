@@ -21,7 +21,7 @@ from testence.contracts import (
     VERDICT_KINDS,
     VERDICT_SCHEMA,
 )
-from testence.engine import Engine, NetRecord, dump_net
+from testence.engine import Engine, dump_net
 from testence.evidence import EvidenceWriter, budgets_for, estimate_tokens
 from testence.evidence.sanitize import FULL_SECTION_CHAR_LIMIT
 from testence.identity import proof_id, source_case_id
@@ -99,8 +99,10 @@ _ERROR_CHARS = 1_200
 def _triage_text(
     index: dict[str, Any],
     pack_dir: Path,
-    network: list[NetRecord],
-    console: list[dict[str, Any]],
+    *,
+    requests: int,
+    failed: int,
+    errors: int,
 ) -> str:
     """TRIAGE.md: what a person looks at first, then the judge's instructions.
 
@@ -114,10 +116,6 @@ def _triage_text(
         shown += "\n... the full error is in pack.json"
     page = index.get("page_url") or "unknown"
     state = "settled" if index.get("page_settled") else "still loading when captured"
-    failed = sum(
-        1 for record in network if record.failure is not None or (record.status or 0) >= 400
-    )
-    errors = sum(1 for message in console if message.get("level") == "error")
     present = {path.name for path in pack_dir.iterdir()}
     look = []
     if "screenshot.png" in present:
@@ -127,7 +125,7 @@ def _triage_text(
         "test could not find is either there under another name or missing."
     )
     look.append(
-        f"- `network.jsonl`: {len(network)} request(s) to the API, {failed} failed "
+        f"- `network.jsonl`: {requests} request(s) to the API, {failed} failed "
         "(status 400 or more, or no answer)."
     )
     look.append(f"- `console.txt`: {errors} error(s) in the browser console.")
@@ -137,7 +135,10 @@ def _triage_text(
         look.append(
             "- `heal.json`: a candidate locator change, and whether the element moved or is gone."
         )
-    look.append("- `events.json`: every step the test ran, in order.")
+    look.append(
+        "- `events.json` contains recent events in order. Check `status` and `omitted` "
+        "before drawing conclusions about missing steps."
+    )
     return (
         f"# {index.get('test')} failed\n\n"
         "```text\n" + shown.replace("```", "'''") + "\n```\n\n"
@@ -228,11 +229,20 @@ def assemble_pack(
     except Exception as exc:  # page may be gone — that fact is evidence too
         write_section("aria", "aria.txt", f"<aria snapshot unavailable: {exc}>")
 
-    write_section("network", "network.jsonl", dump_net(engine.network_log()))
+    # A screenshot can deliver more callbacks or mutate a pending response.
+    # Count the records serialized here before any further browser operation.
+    network = engine.network_log()
+    requests = len(network)
+    failed = sum(
+        1 for record in network if record.failure is not None or (record.status or 0) >= 400
+    )
+    write_section("network", "network.jsonl", dump_net(network))
+    console = engine.console_log()
+    errors = sum(1 for message in console if message.get("level") == "error")
     write_section(
         "console",
         "console.txt",
-        "\n".join(f"[{m['level']}] {m['text']}" for m in engine.console_log()) or "<empty>",
+        "\n".join(f"[{m['level']}] {m['text']}" for m in console) or "<empty>",
     )
     if oracle_diff:
         write_section(
@@ -323,7 +333,7 @@ def assemble_pack(
         json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n"
     )
     (pack_dir / "TRIAGE.md").write_text(
-        _triage_text(index, pack_dir, engine.network_log(), engine.console_log()),
+        _triage_text(index, pack_dir, requests=requests, failed=failed, errors=errors),
         encoding="utf-8",
         newline="\n",
     )

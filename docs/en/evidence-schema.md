@@ -375,6 +375,12 @@ ran. No full-history companion is emitted. Generic successful steps do not estab
 pre-state, native dispatch or a handler's cause; this file does not change assurance.
 Older packs without this additive artifact remain readable.
 
+The history scan checks the whole source window and counts invalid records
+even before the retained events. It selects the longest suffix that fits
+after redaction, API body clipping and JSON encoding. The network and console
+counts in `TRIAGE.md` describe the logs captured for their sections before
+text truncation. Callbacks arriving during a later screenshot cannot change them.
+
 Sanitization happens before the ledger or pack text is written. Structured credential
 keys (Authorization, cookies, passwords, tokens and API/private keys), Bearer/Basic
 values, secret query parameters and the configured Testence username/password are
