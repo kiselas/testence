@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-379](../audits/2026-12-23/collection-guard/writer-binding.md) · In each large ledger, 27,004 events repeated
+the same labels and plans as their 1,000 attempt starts. Reuse masked
+labels and flat plan copies until the binding or secrets change. Clear
+the prior oracle difference on rebind. Writer parity and timings in
+three modes are pending.
+
 [S8-378](../audits/2026-12-23/collection-guard/pack-history.md) · The 24 NextDish packs retained 318 of 7,818
 matching events. History now projects only candidates for the bounded
 suffix. Triage warns about omissions and counts the captured logs once.

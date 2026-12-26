@@ -305,3 +305,135 @@ def test_bound_claims_are_masked_once_per_secret_snapshot(tmp_path, monkeypatch)
     assert writer.emit("note", test=test).payload["claims"] == [REDACTED]
     assert len(calls) == 2
     writer.close()
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize("hidden", [[], ["plan"], ["path", "nodeid"]])
+def test_bound_label_and_plan_match_fresh_masking(tmp_path, deferred, hidden):
+    policy = RedactionPolicy.from_config({"keys": hidden, "pii": ["email"]})
+    secret = "runtime &пример"
+    test = f"test_order.py::test_menu[{quote(secret)}][user@example.org][{'x' * 520}]"
+    alias = test + "@shared"
+    original = {"id": "menu", "path": f"specs/{secret}.md", "title": "user@example.org"}
+    emitted = []
+    with EvidenceWriter(
+        tmp_path, worker="gw1", redaction_policy=policy, deferred=deferred
+    ) as writer:
+        writer.add_listener(emitted.append)
+        writer.bind_test(test, pytest_nodeid=alias, identity={"case_id": "save"}, plan=original)
+        original["id"] = "changed"
+        assert writer.context_for(alias)["plan"]["id"] == "menu"
+
+        def check(**payload):
+            context = writer.context_for(test)
+            expected = sanitize({**context, **payload}, secrets=writer.redact_values, policy=policy)
+            label = sanitize_text(test, secrets=writer.redact_values, policy=policy, limit=500)
+            event = writer.emit("note", test=alias, **payload)
+            assert event.test == label and "<truncated:" in label
+            assert list(event.payload.items()) == list(expected.items())
+            assert emitted[-1] == json.loads(event.to_json())
+            return event
+
+        first = check(nodeid=test)
+        assert quote(secret) in first.test
+        if "plan" not in hidden:
+            first.payload["plan"].clear()
+        writer.context_for(alias)["plan"].clear()
+        check(plan={"id": "override", "name": "password", "value": "synthetic"})
+        check(plan=None)
+        check()
+        writer.remember_secret(secret)
+        after = check(nodeid=test)
+        assert secret not in after.to_json() and quote(secret) not in after.to_json()
+        writer.bind_test(
+            test, pytest_nodeid=alias, identity={"case_id": "other"}, plan={"id": "new"}
+        )
+        assert check().payload["plan"] == (REDACTED if "plan" in hidden else {"id": "new"})
+        writer.unbind_test(alias)
+        assert "plan" not in writer.emit("note", test=test).payload
+        writer.activate()
+    assert emitted == [
+        json.loads(row) for row in writer.path.read_text(encoding="utf-8").splitlines()
+    ]
+
+
+def test_live_and_nested_plan_values_are_read_again(tmp_path):
+    inner = {"items": ["one"]}
+    live = {"id": "before"}
+    with EvidenceWriter(tmp_path) as writer:
+        writer.bind_test("one", identity={"case_id": "one"}, plan=inner)
+        writer.bind_test("two", identity={"case_id": "two", "plan": live})
+        first = writer.emit("note", test="one")
+        second = writer.emit("note", test="two")
+        inner["items"].append("two")
+        live["id"] = "after"
+        assert writer.emit("note", test="one").payload["plan"] == inner
+        assert writer.emit("note", test="two").payload["plan"] == live
+        assert first.payload["plan"] == {"items": ["one"]}
+        assert second.payload["plan"] == {"id": "before"}
+
+
+def test_active_test_names_and_plans_are_masked_once_per_secret_snapshot(tmp_path, monkeypatch):
+    from testence.evidence import writer as module
+
+    text, sanitize_value = module.sanitize_text, module.sanitize
+    labels, plans = [], []
+
+    def count_label(value, **kwargs):
+        labels.append(value)
+        return text(value, **kwargs)
+
+    def count_plan(value, **kwargs):
+        if isinstance(value, dict) and "plan" in value:
+            plans.append(value["plan"]["id"])
+        return sanitize_value(value, **kwargs)
+
+    monkeypatch.setattr(module, "sanitize_text", count_label)
+    monkeypatch.setattr(module, "sanitize", count_plan)
+    secret = "synthetic-runtime"
+    names = [f"test.py::test_menu[{i}-{secret}]" for i in range(2)]
+    with EvidenceWriter(tmp_path, worker="gw0") as writer:
+        for test in names:
+            writer.bind_test(test, identity={"case_id": "menu"}, plan={"id": secret})
+        for _ in range(12):
+            for test in names:
+                event = writer.emit("note", test=test)
+                assert event.test == test and event.payload["plan"]["id"] == secret
+        assert labels == names and plans == [secret, secret]
+        writer.remember_secret(secret)
+        for test in names:
+            for _ in range(3):
+                event = writer.emit("note", test=test)
+                assert event.test == test.replace(secret, REDACTED)
+                assert event.payload["plan"]["id"] == REDACTED
+        assert labels == names * 2 and plans == [secret] * 4
+
+
+@pytest.mark.parametrize("suffix", ["@second", ""])
+def test_rebinding_cannot_import_the_previous_variant_oracle(tmp_path, suffix):
+    test = "test.py::test_save"
+    previous, current = test + "@first", test + suffix
+    with EvidenceWriter(tmp_path, worker="gw1") as writer:
+        writer.bind_test(
+            test, identity={"case_id": "save", "variant_id": "one"}, pytest_nodeid=previous
+        )
+        diff = [{"field": "order", "ui": {"items": [1]}, "api": {"items": [2]}}]
+        event = writer.emit("oracle", test=previous, ok=False, diff=diff)
+        event.payload["diff"][0]["ui"]["items"].clear()
+        observed = writer.last_oracle_diff(previous)
+        assert observed == diff
+        observed[0]["api"]["items"].clear()
+        assert writer.last_oracle_diff(test) == diff
+        writer.bind_test(
+            test, identity={"case_id": "save", "variant_id": "two"}, pytest_nodeid=current
+        )
+        assert writer.last_oracle_diff(current) is None
+        assert not writer.context_for(previous)
+        assert writer.emit("note", test=previous).test == previous
+        assert writer.emit("note", test=current).payload["variant_id"] == "two"
+        writer.emit("oracle", test=previous, ok=False, diff=diff)
+        assert writer.last_oracle_diff(test) is None
+        writer.emit("oracle", test=current, ok=False, diff=[{"field": "new"}])
+        assert writer.last_oracle_diff(test) == [{"field": "new"}]
+        writer.unbind_test(current)
+        assert writer.last_oracle_diff(test) is None

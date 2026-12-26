@@ -30,6 +30,7 @@ import os
 import secrets
 import threading
 from collections.abc import Mapping
+from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, TextIO
@@ -62,6 +63,10 @@ _FAILED_STATUSES = frozenset({"fail", "failed", "broken", "error"})
 _BOUND_STRINGS = frozenset(
     "project_id case_id variant_id attempt_id proof_id run_id plan_digest test_digest policy_digest".split()
 )
+
+
+class _BoundPlan(dict[str, Any]):
+    """A writer-owned copy, unlike a live mapping supplied inside identity."""
 
 
 def _records_failure(kind: str, payload: Mapping[str, Any]) -> bool:
@@ -162,7 +167,7 @@ class EvidenceWriter:
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
         self._timing_sink: Callable[[dict[str, Any]], None] | None = None
         self._test_context: dict[str, dict[str, Any]] = {}
-        self._masked_bindings: dict[str, dict[str, Any]] = {}
+        self._masked_bindings: dict[str, tuple[str, dict[str, Any]]] = {}
         self._recorded_inventory: set[str] = set()
         self._pytest_nodeids: dict[str, str] = {}
         self._failed_oracle_diffs: dict[str, list[dict[str, Any]]] = {}
@@ -232,12 +237,15 @@ class EvidenceWriter:
             # A custom oracle may pass request.node.nodeid with xdist's suffix.
             self._recorded_inventory.discard(test_id)
             self._masked_bindings.pop(test_id, None)
+            self._failed_oracle_diffs.pop(test_id, None)
             # Only the exact active pytest ID can refer to this attempt.
+            if pytest_nodeid is not None and test_id in self._test_context:
+                self._forget_nodeids(test_id)
             if pytest_nodeid and pytest_nodeid != test_id:
                 self._pytest_nodeids[pytest_nodeid] = test_id
             self._test_context[test_id] = {
                 **dict(identity or {}),
-                **({"plan": dict(plan)} if plan else {}),
+                **({"plan": _BoundPlan(plan)} if plan else {}),
                 "claims": list(claims),
                 "assertions": [dict(assertion) for assertion in assertions],
                 **({"plan_digest": plan_digest} if plan_digest else {}),
@@ -262,14 +270,17 @@ class EvidenceWriter:
         with self._lock:
             test_id = self._pytest_nodeids.get(test_id, test_id)
             diffs = self._failed_oracle_diffs.get(test_id)
-            return [dict(row) for row in diffs] if diffs else None
+            return deepcopy(diffs) if diffs else None
+
+    def _forget_nodeids(self, test_id: str) -> None:
+        for nodeid, bound in list(self._pytest_nodeids.items()):
+            if bound == test_id:
+                del self._pytest_nodeids[nodeid]
 
     def unbind_test(self, test_id: str) -> None:
         with self._lock:
             test_id = self._pytest_nodeids.get(test_id, test_id)
-            for nodeid, bound in list(self._pytest_nodeids.items()):
-                if bound == test_id:
-                    del self._pytest_nodeids[nodeid]
+            self._forget_nodeids(test_id)
             self._test_context.pop(test_id, None)
             self._masked_bindings.pop(test_id, None)
             self._recorded_inventory.discard(test_id)
@@ -304,7 +315,7 @@ class EvidenceWriter:
                         )
         return event
 
-    def _masked_binding(self, test: str) -> dict[str, Any]:
+    def _masked_binding(self, test: str) -> tuple[str, dict[str, Any]]:
         if test not in self._masked_bindings:
             context = self._test_context[test]
             fixed = {
@@ -314,8 +325,16 @@ class EvidenceWriter:
             }
             if all(type(claim) is str for claim in context["claims"]):
                 fixed["claims"] = context["claims"]
-            self._masked_bindings[test] = sanitize(
-                fixed, secrets=self._redact_values, policy=self._policy
+            plan = context.get("plan")
+            if isinstance(plan, _BoundPlan) and all(
+                type(k) is str and type(v) is str for k, v in plan.items()
+            ):
+                fixed["plan"] = plan
+            # Keep the test label's free-text rules and 500-character limit.
+            # The payload's nodeid is a separate, policy-sensitive field.
+            self._masked_bindings[test] = (
+                sanitize_text(test, secrets=self._redact_values, policy=self._policy, limit=500),
+                sanitize(fixed, secrets=self._redact_values, policy=self._policy),
             )
         return self._masked_bindings[test]
 
@@ -344,26 +363,28 @@ class EvidenceWriter:
                         }
                     )
             merged.update(payload)
+            safe_test: str | None = None
             if (
-                test is not None
+                type(test) is str
                 and test in self._test_context
                 and self._test_context[test].get("case_id")
                 and all(type(key) is str for key in merged)
             ):
-                fixed = self._masked_binding(test)
+                safe_test, fixed = self._masked_binding(test)
                 fresh = {k: v for k, v in merged.items() if k not in fixed or k in payload}
                 clean = sanitize(fresh, secrets=self._redact_values, policy=self._policy)
-                # Preserve ledger field order and give each event its own claims.
+                # Preserve ledger field order and isolate returned mutable fields.
                 merged = {k: clean[k] if k in clean else fixed[k] for k in merged}
                 if "claims" not in clean and isinstance(merged.get("claims"), list):
                     merged["claims"] = list(merged["claims"])
+                if "plan" not in clean and isinstance(merged.get("plan"), dict):
+                    merged["plan"] = dict(merged["plan"])
             else:
                 merged = sanitize(merged, secrets=self._redact_values, policy=self._policy)
-            safe_test = (
-                sanitize_text(test, secrets=self._redact_values, policy=self._policy, limit=500)
-                if test is not None
-                else None
-            )
+                if test is not None:
+                    safe_test = sanitize_text(
+                        test, secrets=self._redact_values, policy=self._policy, limit=500
+                    )
             event = Event(
                 kind=kind,
                 run=self.run_id,
@@ -436,9 +457,10 @@ class EvidenceWriter:
             ):
                 diffs = merged.get("diff")
                 if isinstance(diffs, list):
-                    self._failed_oracle_diffs[test] = [
-                        dict(row) for row in diffs if isinstance(row, dict)
-                    ]
+                    # The returned Event is mutable, including nested UI/API values.
+                    self._failed_oracle_diffs[test] = deepcopy(
+                        [row for row in diffs if isinstance(row, dict)]
+                    )
         return event, line
 
     def _write_run_manifest(self, kind: str, event: Event, payload: dict[str, Any]) -> None:

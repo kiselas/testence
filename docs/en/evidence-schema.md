@@ -311,6 +311,12 @@ assurance-policy digests. Older
 readers may ignore them. This identity change belongs to `testence/2`; it is not added
 retroactively to `/1`.
 
+The writer reuses a masked test label and a flat, string-only copy of
+the bound plan within an attempt. A newly learned secret invalidates these
+values on all active bindings. Explicit overrides and mutable plan fields
+are sanitized on each event. Rebinding clears the previous oracle difference.
+An explicitly replaced pytest node ID no longer routes late events to that test.
+
 Two payload fields exist because a metric was wrong without them, and both must be
 honoured by anything aggregating a ledger:
 
