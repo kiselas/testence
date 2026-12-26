@@ -1538,7 +1538,7 @@ class Actions:
             assertion_id=assertion_id,
             claim_id=claim_id,
             oracle_kind=oracle_kind,
-            source=_source_location(),
+            source=_source_location() if assertion_id is not None else None,
         )
         if failure is not None:
             if not collect or self._soft is None:
@@ -1576,7 +1576,7 @@ class Actions:
             poll_ms=poll_ms,
             assertion_id=assertion_id,
             claim_id=claim_id,
-            source=_source_location(),
+            source=_source_location() if assertion_id is not None else None,
         )
 
     def settle(self, timeout_ms: int = 1_500) -> bool:

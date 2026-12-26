@@ -506,6 +506,23 @@ def _observe_expected_state(
     )
 
 
+def _relative_source(source: Path) -> Path:
+    try:
+        resolved = source.resolve(strict=True)
+    except (OSError, ValueError):
+        # Generated code can name a non-existent file. Its unresolved suffix
+        # tells us nothing about the real location of the working directory.
+        return source.resolve().relative_to(Path.cwd().resolve())
+
+    cwd = Path.cwd()
+    # A fully resolved file already resolves every directory in its prefix.
+    # Compare whole parts exactly, even on case-insensitive platforms. A
+    # junction or another spelling of cwd still needs independent resolution.
+    if resolved.parts[: len(cwd.parts)] != cwd.parts:
+        cwd = cwd.resolve()
+    return resolved.relative_to(cwd)
+
+
 def _source_location(depth: int = 2) -> str:
     frame = inspect.currentframe()
     try:
@@ -515,7 +532,7 @@ def _source_location(depth: int = 2) -> str:
             return "unknown"
         source = Path(frame.f_code.co_filename)
         try:
-            source = source.resolve().relative_to(Path.cwd().resolve())
+            source = _relative_source(source)
         except (OSError, ValueError):
             source = Path(source.name)
         return f"{source.as_posix()}:{frame.f_lineno}"
@@ -645,7 +662,7 @@ def verify_expected_state(
     _guard: ReadGuard | None = None,
 ) -> OracleObservation:
     """Prove an expected predicate with fresh reads and optional stability window."""
-    assertion_source = source or _source_location()
+    assertion_source = (source or _source_location()) if assertion_id is not None else ""
     observation = observe_expected_state(
         read,
         expected,
@@ -698,8 +715,8 @@ def save_and_verify_state(
     ``expected=lambda created: ExpectedState.fields(..., entity_id=created["id"])``.
     An id chosen before the click can only name an entity that already existed.
     """
-    assertion_source = _source_location()
-    _assertion_identity(assertion_id, claim_id)
+    bound_assertion = _assertion_identity(assertion_id, claim_id)
+    assertion_source = _source_location() if bound_assertion else ""
     # A misconfigured window must fail before the mutation, not after it was sent.
     if isinstance(expected, ExpectedState):
         _check_observation_window(expected, deadline_ms, poll_ms)
@@ -903,7 +920,7 @@ def save_and_verify(
     assert.
     """
     bound_assertion = _assertion_identity(assertion_id, claim_id)
-    assertion_source = _source_location()
+    assertion_source = _source_location() if bound_assertion else ""
     mark = actions.engine.net_mark() if expect_request else 0
     actions.click(save_target, intent=f"save {name}")
     if expect_request:
