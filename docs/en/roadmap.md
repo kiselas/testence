@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-384](../audits/2026-12-23/playwright-diagnostics/delete-oracle.md) · Each NextDish run includes 38 writes with
+status 204. For an item DELETE, check presence before the click and
+absence afterwards. Other 204s need manual review. Reuse seven draft
+shapes across 200 writes. The 42 cases and generator timings are pending.
+
 [S8-383](../audits/2026-12-23/playwright-diagnostics/network-window.md) · Each of 126 abort controls recorded two
 waits and charged the full duration to success. Record one outcome
 and skip unrelated requests on later polls. A missing request record

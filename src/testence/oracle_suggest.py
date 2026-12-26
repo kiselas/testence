@@ -15,6 +15,7 @@ reads is the identifier that templates a path, and that never leaves this module
 from __future__ import annotations
 
 import json
+import keyword
 import re
 import urllib.parse
 from pathlib import Path
@@ -209,23 +210,78 @@ def _identifier(text: str) -> str:
     return "_".join(word.lower() for word in words) or "value"
 
 
-def _candidate(test: str, mutation: dict[str, Any]) -> dict[str, Any] | None:
+def _candidate(
+    mutation: dict[str, Any], templates: dict[tuple[Any, ...], dict[str, Any]]
+) -> dict[str, Any] | None:
     status = mutation.get("status")
     if type(status) is not int or not 200 <= status < 300 or mutation.get("failure"):
         return None
-    method, path = str(mutation["method"]), str(mutation["path"])
-    if method not in {"POST", "PUT", "PATCH", "DELETE"}:
+    method, path = mutation.get("method"), mutation.get("path")
+    if not isinstance(method, str) or method not in {"POST", "PUT", "PATCH", "DELETE"}:
         return None
     legacy = "mocked" not in mutation
     if not legacy and mutation["mocked"] is not False:
         return None
     matched = not legacy and mutation.get("read_match") is True
+    if not isinstance(path, str) or not path.startswith("/"):
+        return None
+    if any(
+        not isinstance(mutation.get(k), list)
+        or not all(isinstance(field, str) for field in mutation[k])
+        for k in ("request_keys", "response_keys")
+    ):
+        return None
+    id_path = mutation.get("id_path")
+    if id_path is not None and not isinstance(id_path, str):
+        return None
+    # This cache belongs to one suggest() call. Never cache attempt identity,
+    # mock exclusions or mutable lists returned to another caller.
+    shape = (
+        method,
+        path,
+        status,
+        tuple(mutation["request_keys"]),
+        tuple(mutation["response_keys"]),
+        id_path,
+        legacy,
+        matched,
+    )
+    template = templates.get(shape)
+    if template is None:
+        template = _draft(mutation, method, path, status, legacy, matched)
+        if len(templates) < 128:
+            templates[shape] = template
+    return {**template, "fields": template["fields"].copy(), "notes": template["notes"].copy()}
+
+
+def _draft(
+    mutation: dict[str, Any], method: str, path: str, status: int, legacy: bool, matched: bool
+) -> dict[str, Any]:
     collection = _collection(path)
     item = f"{collection}/{{id}}"
     on_item = path.endswith("/{id}")
     notes: list[str] = []
     if "{id}" in collection:
         notes.append("bind parent_id_1, parent_id_2, ... in path order from the test seed")
+    if legacy:
+        notes.append("legacy digest has no per-request mock flag; confirm on an unmocked run")
+    if status in {204, 205} and not (method == "DELETE" and on_item and status == 204):
+        notes.append(
+            "no response body can identify a saved item; choose a fresh state read and "
+            "a seeded transition, then assert the visible result of the same click"
+        )
+        return {
+            "mutation": f"{method} {path}",
+            "status": status,
+            "read": "review required",
+            "read_source": "unknown",
+            "expect": "manual",
+            "fields": [],
+            "strength": "weak",
+            "notes": notes,
+            "snippet": "",
+            "template": "manual",
+        }
     if method == "DELETE" and on_item:
         read, source, expectation = item, "mutation path", "absent"
     elif on_item:
@@ -242,7 +298,7 @@ def _candidate(test: str, mutation: dict[str, Any]) -> dict[str, Any] | None:
         read = collection
         source = "traffic" if matched else "mutation path"
         expectation = "fields"
-        notes.append("the response has no id: read the collection and match a value you sent")
+        notes.append("no id was captured; check the collection using a unique seeded value")
     if mutation["request_keys"]:
         compared = sorted(set(mutation["request_keys"]) & set(mutation["response_keys"]))
     else:
@@ -255,11 +311,20 @@ def _candidate(test: str, mutation: dict[str, Any]) -> dict[str, Any] | None:
                 "the ones you typed into the form"
             )
     strength = "strong" if matched and read == item and method != "DELETE" else "weak"
-    if legacy:
-        notes.append("legacy digest has no per-request mock flag; confirm on an unmocked run")
+    if status == 204:
+        template = "delete_and_verify_absence"
+        notes.append("confirm GET reads this exact item by id before and after the DELETE")
+    else:
+        template = "save_and_verify_state"
+        if not mutation["response_keys"] and not mutation.get("id_path"):
+            notes.append("this template requires captured non-empty JSON from the mutation")
+    if expectation == "fields" and not compared:
+        variable = "expected_fields" if read == item else "expected_item"
+        notes.append(f"supply {variable} from the seed or plan before running this draft")
     return {
-        "test": test,
         "mutation": f"{method} {path}",
+        "status": status,
+        "template": template,
         "read": f"GET {read}",
         "read_source": source,
         "expect": expectation,
@@ -294,6 +359,18 @@ def _snippet(mutation: dict[str, Any], read: str, expectation: str, fields: list
         method, method.lower()
     )
     name = f"{_identifier(resource)} {verb}"
+    if method == "DELETE" and expectation == "absent" and mutation.get("status") == 204:
+        return (
+            "from testence.oracle import ExpectedState, RequestExpectation, delete_and_verify_absence\n\n"
+            "delete_and_verify_absence(\n"
+            "    ex, DELETE_TARGET,\n"
+            f'    name="{_identifier(resource)}",\n'
+            f'    request=RequestExpectation({_literal(path)}, "DELETE"),\n'
+            f"    api=testence_api, read_path={_literal(read)},\n"
+            f'    expected=ExpectedState.absent("{name} is gone", entity_id=entity_id),\n'
+            ")\n"
+            "# Also assert the visible result of this same click."
+        )
     id_path = mutation.get("id_path")
     # Bind to the entity this mutation answered with: an id chosen before the click can
     # only name a row that already existed, and that read proves nothing about the save.
@@ -309,13 +386,32 @@ def _snippet(mutation: dict[str, Any], read: str, expectation: str, fields: list
     # The snippet must paste as valid Python on 3.10: no comment inside an expression
     # (it swallowed the closing brackets) and no reused quotes inside an f-string.
     hint = "    # fill in the values the test entered\n"
+    names = [_identifier(field) for field in fields]
+    bindings = [
+        (
+            field,
+            f"expected_fields[{field!r}]"
+            if (
+                not variable.isidentifier()
+                or keyword.iskeyword(variable)
+                or variable
+                in {"item", "created", "saved", "quote", "entity_id", "ex", "testence_api"}
+                or names.count(variable) > 1
+            )
+            else variable,
+        )
+        for field, variable in zip(fields, names, strict=True)
+    ]
     if expectation == "absent":
         hint = ""
         expected = f'ExpectedState.absent("{name} is gone", entity_id=entity_id)'
     elif not on_item:
         # A collection read: find the entry carrying what the test sent.
         checks = (
-            " and ".join(f"item.get({field!r}) == {_identifier(field)}" for field in fields)
+            " and ".join(
+                f"{field!r} in item and item[{field!r}] == {variable}"
+                for field, variable in bindings
+            )
             or "item == expected_item"
         )
         expected = (
@@ -323,10 +419,11 @@ def _snippet(mutation: dict[str, Any], read: str, expectation: str, fields: list
             f"        lambda items: any({checks} for item in items),\n    )"
         )
     else:
-        values = ", ".join(f"{field!r}: {_identifier(field)}" for field in fields)
+        values = ", ".join(f"{field!r}: {variable}" for field, variable in bindings)
+        mapping = "{" + values + "}" if values else "expected_fields"
         state = (
             f'ExpectedState.fields(\n        "{name} is persisted",\n'
-            f"        {{{values}}},\n        entity_id={entity},\n    )"
+            f"        {mapping},\n        entity_id={entity},\n    )"
         )
         expected = f"lambda {key}: {state}" if bound else state
     imports = "from urllib.parse import quote\n" if bound else ""
@@ -370,6 +467,7 @@ def suggest(events: list[dict[str, Any]]) -> dict[str, Any]:
             "run predates the net event"
         )
     bodiless = 0
+    templates: dict[tuple[Any, ...], dict[str, Any]] = {}
     excluded = legacy = incomplete = 0
     for event in digests:
         if event.get("capture_incomplete", False) is not False:
@@ -380,17 +478,24 @@ def suggest(events: list[dict[str, Any]]) -> dict[str, Any]:
         ambiguous = test in unscoped_tests or (
             proof in mocked_proofs if proof else test in mocked_tests
         )
-        seen: dict[tuple[str, str, bool], int] = {}
+        seen: dict[tuple[str, str, int, str, bool], int] = {}
         if not event.get("bodies"):
             bodiless += 1
         for mutation in event.get("mutations", []):
             if mutation.get("mocked", ambiguous) is not False:
                 excluded += 1
                 continue
-            candidate = _candidate(test, mutation)
+            candidate = _candidate(mutation, templates)
             if candidate is None:
                 continue
-            key = (str(mutation.get("origin") or ""), candidate["snippet"], "mocked" in mutation)
+            candidate["test"] = test
+            key = (
+                str(mutation.get("origin") or ""),
+                candidate["mutation"],
+                candidate["status"],
+                candidate["snippet"],
+                "mocked" in mutation,
+            )
             index = seen.get(key)
             if index is not None and (
                 candidates[index]["read_source"] == "traffic"
@@ -415,7 +520,11 @@ def suggest(events: list[dict[str, Any]]) -> dict[str, Any]:
         warnings.append(
             f"{legacy} legacy suggestions lack per-request provenance; confirm before use"
         )
-    if digests and bodiless == len(digests):
+    if (
+        digests
+        and bodiless == len(digests)
+        and any(candidate["template"] == "save_and_verify_state" for candidate in candidates)
+    ):
         warnings.append(
             "bodies were not captured, so field names and ids are missing: set "
             '"capture_policy": {"network_bodies": true} in testence.json for an app with '
@@ -437,7 +546,7 @@ def render(result: dict[str, Any]) -> str:
         )
         suffix = f" [{scope}]" if scope else ""
         lines.append(
-            f"{candidate['test']}{suffix}: {candidate['mutation']} -> {candidate['read']} "
+            f"{candidate['test']}{suffix}: {candidate['mutation']} ({candidate['status']}) -> {candidate['read']} "
             f"({candidate['strength']}, read from {candidate['read_source']})"
         )
         lines.extend(f"  note: {note}" for note in candidate["notes"])

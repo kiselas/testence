@@ -195,6 +195,39 @@ observation, and a record that is still there is a failed assertion. A 401/403, 
 page and a non-JSON body stay `inconclusive`, so "not logged in" never passes for
 "gone".
 
+If the item endpoint returns 204 on DELETE and also supports GET,
+check the transition for a seeded item. Bind the visible assertion to
+the reviewed UI claim when using a plan.
+
+```python
+from testence.oracle import ExpectedState, RequestExpectation, delete_and_verify_absence
+
+path = f"/api/shops/{shop_id}/widgets/{entity_id}"
+delete_and_verify_absence(
+    ex, DELETE_TARGET,
+    name="widget",
+    request=RequestExpectation(path, "DELETE"),
+    api=testence_api,
+    read_path=path,
+    expected=ExpectedState.absent("widget is gone", entity_id=entity_id),
+    assertion_id="a.deleted",
+    claim_id="widget.deleted",
+)
+ex.expect_text(RESULT, "Deleted")
+```
+
+The helper reads the item before the click and checks its id and type.
+If that fails, it reports an inconclusive result without clicking.
+It then requires one matching, unmocked DELETE 204 and checks absence
+via a new GET at the same origin and path. Only reads may repeat.
+An empty 200 response is inconclusive. An explicit JSON `null` counts
+as absence. Use `save_and_verify_state` for saves returning nonempty JSON.
+
+In `oracle suggest --json`, review the `template` and `status` fields.
+For other 204/205 responses, `manual` leaves the snippet empty.
+Choose an independent state read and check the transition before writing
+the test. Fill `expected_fields` or `expected_item` from the seed or plan.
+
 `ex.fill(...)` keeps Playwright's visibility/editability checks and is the default.
 `ex.fill(..., fast=True)` skips those checks but preserves the normal `input` event; use
 it only after a readiness assertion has already proved the control actionable. The wait

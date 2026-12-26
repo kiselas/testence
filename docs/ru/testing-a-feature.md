@@ -195,6 +195,40 @@ observation window. Окно проходит, только если оно на
 наблюдением, а запись, которая осталась, — failed assertion. 401/403, HTML-страница и
 тело не в JSON остаются `inconclusive`, поэтому «не вошли» никогда не сойдёт за «удалено».
 
+Если DELETE возвращает 204, а по тому же адресу доступен GET,
+проверьте переход для объекта из подготовки теста. В сценарии
+с планом отдельно привяжите проверку видимого результата к требованию UI.
+
+```python
+from testence.oracle import ExpectedState, RequestExpectation, delete_and_verify_absence
+
+path = f"/api/shops/{shop_id}/widgets/{entity_id}"
+delete_and_verify_absence(
+    ex, DELETE_TARGET,
+    name="widget",
+    request=RequestExpectation(path, "DELETE"),
+    api=testence_api,
+    read_path=path,
+    expected=ExpectedState.absent("widget is gone", entity_id=entity_id),
+    assertion_id="a.deleted",
+    claim_id="widget.deleted",
+)
+ex.expect_text(RESULT, "Deleted")
+```
+
+До клика помощник запрашивает объект, сверяет ID и его тип.
+При расхождении возвращает неопределённый результат без клика.
+Затем требуется ровно один подходящий DELETE 204 без подмены.
+Отсутствие проверяется новым GET по тому же адресу на том же сервере.
+Повторять можно только чтения. Пустой ответ 200 оставляет результат
+неопределённым. Явное JSON-значение `null` означает отсутствие.
+Для сохранения с непустым JSON используйте `save_and_verify_state`.
+
+В `oracle suggest --json` смотрите поля `template` и `status`.
+Для других ответов 204 и 205 режим `manual` оставляет заготовку пустой.
+Выберите независимое чтение и способ проверки перехода состояния.
+Значения `expected_fields` и `expected_item` берите из подготовки или плана.
+
 `ex.fill(...)` по умолчанию сохраняет проверки visibility/editability Playwright.
 `ex.fill(..., fast=True)` пропускает их, но сохраняет нормальный `input` event; используйте
 режим только после readiness assertion, уже доказавшего actionability контрола. Wait
