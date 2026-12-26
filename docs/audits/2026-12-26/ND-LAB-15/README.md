@@ -303,3 +303,33 @@ Invoke-SerialLab {
     uv run --no-sync pytest examples -q --testence-headless -p no:cacheprovider --basetemp="$z/examples2" --tb=short
 }
 ```
+
+## Итог после восстановления
+
+Отдельно все четыре проверки `tests/test_trace_video.py` прошли за
+22,95 с (`trace.log`). В новом полном прогоне те же четыре теста
+также прошли. При запуске оставался тот же код `2a77bf8`, в ходе
+регрессии добавлен только аудит `8fcd5c2`. Windows 11 build 26300,
+CPython 3.13.11, pytest 9.1.1.
+
+* `runs/r-20261226-120449-304f31/run.jsonl` и `full2.log` —
+  3 017 passed, 4 skipped, 1 warning за 1 325,29 с. Сохранилось
+  предупреждение `pytest_plugin.py:768` о параметре `secret` в ID
+  `tests/test_secret_outside_values.py::test_pytest_id_escapes_are_a_known_form`.
+* `runs/r-20261226-122655-b85b8a/run.jsonl` и `examples2.log` —
+  5 passed, 1 skipped за 6,08 с.
+* Сравнение мультимножеств `(test, status)` с ND-LAB-14 сохранило
+  все прежние 3 017 и 6 записей. Добавились четыре passed из
+  `tests/test_text_wait_budget.py`. Успешный прогон не устанавливает
+  причину предыдущего `TimeoutExpired`.
+
+Следующая проверка — повторить снятие границ протокола при другой
+нагрузке. Для любого чтения свыше 100 мс сопоставить ID из
+`phases.jsonl` с интервалами GC в `protocol.json`, длительностью
+работы драйвера и ожидания CDP. При наличии только внешнего времени
+оставлять причину неизвестной. Из корня рабочей копии с подготовкой
+и блокировкой из раздела воспроизведения
+
+```powershell
+Invoke-SerialLab { uv run --no-sync python -B "$d/boundary.py" "$z/next" --pairs 540 --driver }
+```
