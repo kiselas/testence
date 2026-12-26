@@ -345,7 +345,7 @@ class EvidenceWriter:
     def _masked_binding(self, test: str) -> tuple[str, dict[str, Any]]:
         if test not in self._masked_bindings:
             context = self._test_context[test]
-            fixed = {
+            fixed: dict[str, Any] = {
                 key: value
                 for key, value in context.items()
                 if key in _BOUND_STRINGS and type(value) is str

@@ -465,13 +465,6 @@ def _ui_steps(
             if op.get("dispatch") != dispatch:
                 continue
             expected = check.get("expected")
-            if method != "expect_screenshot" and (
-                not isinstance(start.get("target"), str)
-                or not start["target"]
-                or not isinstance(expected, dict)
-                or expected.get("target") != start["target"]
-            ):
-                continue
             if method == "expect_table" or tables:
                 declared = tables.get(aid)
                 if method == "expect_table":
@@ -496,6 +489,13 @@ def _ui_steps(
                 elif declared:
                     continue
             if method != "expect_screenshot":
+                if (
+                    not isinstance(start.get("target"), str)
+                    or not start["target"]
+                    or not isinstance(expected, dict)
+                    or expected.get("target") != start["target"]
+                ):
+                    continue
                 reason = _result_error(
                     method, expected, check.get("actual"), outcome == "passed", planned=planned
                 )

@@ -991,7 +991,7 @@ class PlaywrightCdpEngine(Engine):
 
         def admitted(content_type: str) -> bool:
             media_type = content_type.partition(";")[0].strip().lower()
-            return self.capture_network_bodies and any(
+            return any(
                 media_type == allowed
                 or media_type.endswith("+json")
                 and allowed == "application/json"
@@ -1022,39 +1022,48 @@ class PlaywrightCdpEngine(Engine):
             self._capture_bytes += size
             return True
 
+        def capture_request(request: Any, method: str) -> str | None:
+            # Playwright builds a new headers dict on every property access.
+            # The default metadata-only policy needs neither headers nor body.
+            if self.capture_network_bodies:
+                try:
+                    headers = request.headers
+                    if admitted(str(headers.get("content-type", ""))):
+                        size = declared_size(headers)
+                        if size is None:
+                            # Chromium typically omits content-length. Check size
+                            # before decoding, even for an admitted media type.
+                            raw = request.post_data_buffer
+                            if raw is not None:
+                                size = len(raw)
+                        if size is not None and size <= self.body_cap_bytes:
+                            body = request.post_data
+                            return bounded(body) if body else None
+                except Exception:  # noqa: BLE001 - malformed body must not lose the request
+                    omit("request_body_error")
+                    return None
+            if method not in {"GET", "HEAD"}:
+                omit("request_body_policy")
+            return None
+
         def on_request(request: Any) -> None:
-            if self.api_prefix not in request.url:
+            url = request.url
+            if self.api_prefix not in url:
                 return
             if len(self._net) >= _TAP_RECORD_CAP:
                 omit("network_record_cap")
                 return
-            headers = request.headers
-            content_type = str(headers.get("content-type", ""))
-            size = declared_size(headers)
-            if size is None and admitted(content_type):
-                # Chromium does not list content-length among a request's headers, so
-                # every request body went uncaptured. The body already arrived with the
-                # request event; its length costs nothing to read.
-                try:
-                    raw = request.post_data_buffer
-                except Exception:  # noqa: BLE001 - evidence capture is best-effort
-                    raw = None
-                size = len(raw) if raw is not None else None
-            captured_body = None
-            if admitted(content_type) and size is not None and size <= self.body_cap_bytes:
-                body = request.post_data or None
-                captured_body = bounded(body) if body else None
-            elif request.method not in {"GET", "HEAD"}:
-                omit("request_body_policy")
-            base_bytes = len(request.method.encode("utf-8")) + len(request.url.encode("utf-8"))
+            method = request.method
+            captured_body = capture_request(request, method)
+            base_bytes = len(method.encode("utf-8")) + len(url.encode("utf-8"))
             body_bytes = len(captured_body.encode("utf-8")) if captured_body else 0
             if not reserve(base_bytes + body_bytes, "network_byte_cap"):
                 if captured_body is None or not reserve(base_bytes, "network_byte_cap"):
                     return
                 captured_body = None
             rec = NetRecord(
-                method=request.method,
-                url=request.url,
+                method=method,
+                url=url,
                 status=None,
                 started_ms=time.monotonic() * 1000,
                 duration_ms=None,
@@ -1063,40 +1072,45 @@ class PlaywrightCdpEngine(Engine):
             self._pending[request] = rec
             self._net.append(rec)
 
+        def capture_response(response: Any, rec: NetRecord) -> None:
+            if not self.capture_network_bodies:
+                omit("response_body_policy")
+                return
+            try:
+                headers = response.headers
+                size = declared_size(headers)
+                if (
+                    size is None
+                    or size > self.body_cap_bytes
+                    or not admitted(str(headers.get("content-type", "")))
+                ):
+                    omit("response_body_policy")
+                    return
+                captured = bounded(response.text())
+                if reserve(len(captured.encode("utf-8")), "network_byte_cap"):
+                    rec.response_body = captured
+            except Exception:  # noqa: BLE001 - evidence capture is best-effort
+                rec.response_body = "<body unavailable>"
+                omit("response_body_error")
+
         def on_response(response: Any) -> None:
-            mocked = response.request in self._mocked
-            self._mocked.discard(response.request)
-            rec = self._pending.pop(response.request, None)
+            request = response.request
+            mocked = request in self._mocked
+            self._mocked.discard(request)
+            rec = self._pending.pop(request, None)
             if rec is None:
                 return
             rec.duration_ms = time.monotonic() * 1000 - rec.started_ms
             rec.mocked = rec.mocked or mocked
-            # Bodies are kept for every error AND every mutation: the response to
-            # a POST/PATCH the UI just made carries the entity (with its id), which
-            # is what wait_for_response callers synchronize on. GET bodies stay
-            # uncaptured — list responses are large and an oracle can re-ask.
-            content_type = str(response.headers.get("content-type", ""))
-            size = declared_size(response.headers)
-            should_consider = (response.status >= 400) or rec.method != "GET"
-            if (
-                should_consider
-                and admitted(content_type)
-                and size is not None
-                and size <= self.body_cap_bytes
-            ):
-                try:
-                    captured = bounded(response.text())
-                    if reserve(len(captured.encode("utf-8")), "network_byte_cap"):
-                        rec.response_body = captured
-                except Exception:  # noqa: BLE001 - evidence capture is best-effort
-                    rec.response_body = "<body unavailable>"
-                    omit("response_body_error")
-            elif should_consider:
-                omit("response_body_policy")
+            # Only errors and non-GETs are eligible. A permitted mutation
+            # response can carry the entity id wait_for_response needs.
+            status = response.status
+            if status >= 400 or rec.method != "GET":
+                capture_response(response, rec)
             # Status LAST, deliberately: wait_for_response keys on it, so setting it
             # before the body is captured hands the caller a record whose body is
             # still empty — a race that showed up as "the create response has no id".
-            rec.status = response.status
+            rec.status = status
 
         def on_request_failed(request: Any) -> None:
             """A request that never produced a response.

@@ -138,9 +138,9 @@ class NetRecord:
     def json_body(self) -> Any:
         """Parsed response body, or ``None`` when absent or not JSON.
 
-        The tap captures bodies for every mutation and every error, so the record
-        of a POST the UI just made carries the created entity — the id is right
-        here, and reading it beats polling a list endpoint until the row appears.
+        With body capture enabled, an admitted mutation or error response
+        within the size limits can carry the created entity's id. Use it for
+        correlation. A response alone does not establish persistence.
         """
         if not self.response_body:
             return None

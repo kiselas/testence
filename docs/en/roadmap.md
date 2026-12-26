@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-381](../audits/2026-12-23/playwright-diagnostics/network-taps.md) · Six NextDish archives imply at least 12,068
+header dictionaries built with body capture off. Skip those reads
+in the Playwright listeners. Keep request metadata and the response
+when decoding fails. The 19 new cases and paired timing are pending.
+
 [S8-380](../audits/2026-12-23/collection-guard/attempt-artifacts.md) · Both failures pointed to the second pack in
 63 archived retry runs. Give each attempt its own directory and flag
 ambiguous old packs. Two 1,000-case runs left 996 empty folders each.
