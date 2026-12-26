@@ -125,3 +125,88 @@ def test_an_engine_without_the_dom_capability_refuses(tmp_path):
             actions.expect_settled(DRAWER)
     finally:
         writer.close()
+
+
+@pytest.mark.parametrize(
+    ("located", "visible", "received", "success"),
+    [
+        (125, 375, 500, True),
+        (125, 375, 501, False),
+        (125, 500, None, False),
+        (500, None, None, False),
+    ],
+)
+def test_settled_shares_one_deadline(monkeypatch, located, visible, received, success):
+    from types import SimpleNamespace
+
+    from testence.engine import playwright_cdp
+
+    engine = PlaywrightCdpEngine()
+    clock = SimpleNamespace(now=0)
+    calls = []
+
+    def locate(target):
+        clock.now = located
+        return SimpleNamespace(wait_for=wait, evaluate=evaluate)
+
+    def wait(*, state, timeout):
+        calls.append((state, timeout))
+        assert visible is not None
+        clock.now = visible
+
+    def evaluate(script, remaining, *, timeout):
+        calls.append(("measure", remaining, timeout))
+        assert received is not None
+        clock.now = received
+        return {"ok": True, "frames": 2}
+
+    monkeypatch.setattr(playwright_cdp, "time", SimpleNamespace(monotonic=lambda: clock.now / 1000))
+    monkeypatch.setattr(engine, "_locate", locate)
+    if success:
+        engine.expect_settled(OPEN, 500)
+    else:
+        with pytest.raises(AssertionError, match="did not settle"):
+            engine.expect_settled(OPEN, 500)
+    assert engine.wait_ledger()[-1]["ok"] is success
+    expected = []
+    if visible is not None:
+        expected.append(("visible", 375))
+    if received is not None:
+        expected.append(("measure", 125, 125))
+    assert calls == expected
+
+
+@pytest.mark.parametrize(
+    "reply", [{"ok": 1, "frames": 2}, {"ok": True, "frames": True}, {"ok": True, "frames": 1}, None]
+)
+def test_settled_requires_two_confirmed_frames(monkeypatch, reply):
+    from types import SimpleNamespace
+
+    engine = PlaywrightCdpEngine()
+    locator = SimpleNamespace(wait_for=lambda **kwargs: None, evaluate=lambda *a, **kw: reply)
+    monkeypatch.setattr(engine, "_locate", lambda target: locator)
+    with pytest.raises(AssertionError, match="did not settle"):
+        engine.expect_settled(OPEN, 250)
+    assert engine.wait_ledger()[-1]["ok"] is False
+
+
+def test_settled_releases_success_timer(engine):
+    page = engine.native_page()
+    page.evaluate("""() => {
+        const start = window.setTimeout.bind(window);
+        const cancel = window.clearTimeout.bind(window);
+        const pending = new Set();
+        window.timerAudit = {started: 0, pending};
+        window.setTimeout = (...args) => {
+            const id = start(...args);
+            window.timerAudit.started++;
+            pending.add(id);
+            return id;
+        };
+        window.clearTimeout = id => {
+            pending.delete(id);
+            cancel(id);
+        };
+    }""")
+    engine.expect_settled(OPEN, 1500)
+    assert page.evaluate("[timerAudit.started, timerAudit.pending.size]") == [1, 0]

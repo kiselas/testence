@@ -269,7 +269,7 @@ _SETTLED_JS = """(element, timeout) => new Promise((resolve) => {
   let done = false;
   const finish = (result) => { if (!done) { done = true; resolve(result); } };
   const deadline = performance.now() + timeout;
-  setTimeout(() => {
+  const timer = setTimeout(() => {
     const last = box();
     finish({ok: false, rect: last, viewport: viewport(),
       reason: !inside(last) ? "outside" : (frames < 2 ? "frames" : "moving")});
@@ -279,7 +279,9 @@ _SETTLED_JS = """(element, timeout) => new Promise((resolve) => {
     frames += 1;
     const current = box();
     if (same(previous, current) && inside(current)) {
-      finish({ok: true, rect: current, viewport: viewport(), frames});
+      clearTimeout(timer);
+      const ok = performance.now() <= deadline;
+      finish({ok, rect: current, viewport: viewport(), frames, reason: ok ? null : "late"});
       return;
     }
     previous = current;
@@ -2008,17 +2010,26 @@ class PlaywrightCdpEngine(Engine):
         """
         timeout = timeout_ms or self.timeout_ms
         with self._timed("expect_settled", target.describe()):
-            started = time.monotonic()
+            deadline = time.monotonic() + timeout / 1000
             locator = self._locate(target)
+            failure = f"{target.describe()} did not settle within {timeout} ms"
             try:
-                locator.wait_for(state="visible", timeout=timeout)
+                visible = self._remaining_read_budget(deadline, timeout, "settled visibility")
+                locator.wait_for(state="visible", timeout=visible)
             except PlaywrightTimeoutError as exc:
-                raise AssertionError(f"target did not become visible: {target.describe()}") from exc
-            remaining = max(int(timeout - (time.monotonic() - started) * 1000), 1)
-            result = locator.evaluate(_SETTLED_JS, remaining, timeout=timeout)
-            if not result.get("ok"):
-                rect = result.get("rect") or {}
-                viewport = result.get("viewport") or {}
+                raise AssertionError(f"{failure}: target did not become visible") from exc
+            try:
+                remaining = self._remaining_read_budget(deadline, timeout, "settled frames")
+                result = locator.evaluate(_SETTLED_JS, max(remaining, 1), timeout=remaining)
+            except PlaywrightTimeoutError as exc:
+                raise AssertionError(f"{failure}: no frame confirmation") from exc
+            if not isinstance(result, dict):
+                raise AssertionError(f"{failure}: invalid frame confirmation")
+            if result.get("ok") is False:
+                rect = result.get("rect")
+                viewport = result.get("viewport")
+                if not isinstance(rect, dict) or not isinstance(viewport, dict):
+                    raise AssertionError(f"{failure}: invalid frame diagnostics")
                 where = (
                     f"last box x={rect.get('x')} y={rect.get('y')} "
                     f"w={rect.get('width')} h={rect.get('height')} in a "
@@ -2027,11 +2038,16 @@ class PlaywrightCdpEngine(Engine):
                 reason = {
                     "moving": "it was still moving",
                     "outside": "it was not wholly inside the viewport; scroll it into view",
-                    "frames": "the page painted no animation frames",
+                    "frames": "the page painted fewer than two animation frames",
+                    "late": "the last frame arrived too late",
                 }.get(str(result.get("reason")), str(result.get("reason")))
-                raise AssertionError(
-                    f"{target.describe()} did not settle within {timeout} ms: {reason} ({where})"
-                )
+                raise AssertionError(f"{failure}: {reason} ({where})")
+            frames = result.get("frames")
+            if result.get("ok") is not True or type(frames) is not int or frames < 2:
+                raise AssertionError(f"{failure}: invalid frame confirmation")
+            # The page timer cannot cover locator resolution and transport back to Python.
+            if timeout > 0 and time.monotonic() > deadline:
+                raise AssertionError(f"{failure}: late frame confirmation")
 
     # -- state assertions ---------------------------------------------------
     #
