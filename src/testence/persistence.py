@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -62,12 +62,15 @@ class Rule:
     digest: str
     row_id: str | None = None
     row_value: str | int | None = None
+    row_from: str | None = None
 
     def declaration(self) -> dict[str, str]:
         # Keep the resolved parameters and the endpoint URLs out of this metadata.
         result = dict(ui=self.ui, click=self.click, method=self.method, rule_digest=self.digest)
         if self.row_id is not None:
             result["row_id"] = self.row_id
+        if self.row_from is not None:
+            result["row_from"] = self.row_from
         return result
 
 
@@ -91,7 +94,7 @@ def persistence_rules(
     rules = {}
     for aid, spec in raw.items():
         item = mapping(spec, aid)
-        known_fields(item, {"ui", "method", "write", "read", "row_id"}, aid)
+        known_fields(item, {"ui", "method", "write", "read", "row_id", "row_from"}, aid)
         anchor = text(item, "ui", aid)
         actions = ui.get(anchor, {}).get("actions", [])
         if not actions or actions[-1]["method"] != "click":
@@ -111,9 +114,38 @@ def persistence_rules(
             raise ContractError(f"{aid}: expected a mutation method")
         write_template = text(item, "write", aid)
         read_template = text(item, "read", aid)
-        write, write_keys = _path(write_template, params)
         read, read_keys = _path(read_template, params)
         row_id = text(item, "row_id", aid) if "row_id" in item else None
+        row_from = text(item, "row_from", aid) if "row_from" in item else None
+        if row_from is not None:
+            source = raw.get(row_from)
+            if (
+                method != "DELETE"
+                or row_id is not None
+                or write_template != read_template + "/{row.id}"
+                or not isinstance(source, Mapping)
+                or text(source, "method", row_from) != "POST"
+                or text(source, "ui", row_from) == anchor
+                or text(source, "write", row_from) != read_template
+                or text(source, "read", row_from) != read_template
+                or any(required[row_from] not in c.claims for c in cases)
+                or (claims is not None and required[row_from] not in claims)
+            ):
+                raise ContractError(
+                    f"{aid}: row_from requires a separate reviewed POST and read of the same "
+                    "collection in this scenario, then DELETE ending in /{row.id}"
+                )
+            rules[aid] = Rule(
+                anchor,
+                actions[-1]["target"],
+                method,
+                read + "/{row.id}",
+                read,
+                _digest([aid, item]),
+                row_from=row_from,
+            )
+            continue
+        write, write_keys = _path(write_template, params)
         if row_id is not None:
             if (
                 method != "DELETE"
@@ -156,6 +188,9 @@ class ReadGuard:
         self._reply: Response | None = None
         self._snapshot: tuple[Any, ...] = ()
         self._fresh = False
+        self.source_read_id = ""
+        self.publish: Callable[[str | int, str], None] | None = None
+        self._issued: str | int | None = None
 
     def reject(self, reason: str) -> None:
         self.error = self.error or reason
@@ -175,6 +210,22 @@ class ReadGuard:
     def recorded(self, event_id: str, payload: dict[str, Any]) -> None:
         self.read_id = event_id
         self.digest = _read_digest(payload)
+        if self.publish is not None:
+            self._issued = (
+                _issued_id(payload)
+                if payload.get("method") == "GET"
+                and payload.get("url") == self.url
+                and payload.get("write_id") == self.write_id
+                and type(payload.get("attempts", 1)) is int
+                and payload.get("attempts", 1) == self.calls
+                else None
+            )
+
+    def accept(self, actual: Any) -> None:
+        if self.publish is None or self.error or not self.read_id or not self.calls:
+            return
+        if self._issued is not None and _same_json(_singleton_id(actual), self._issued):
+            self.publish(self._issued, self.read_id)
 
     def fresh(self, response: Response) -> None:
         self._fresh = self._reply is response
@@ -184,6 +235,8 @@ class ReadGuard:
 
         self._fresh = False
         self._reply = None
+        # A previous poll must never supply the ID if the final recorder is absent.
+        self._issued = None
         before = self.calls
         try:
             actual = read()
@@ -213,6 +266,17 @@ class PersistenceTracker:
         self.rules = rules
         self.base = base_url.rstrip("/")
         self.click: tuple[str, str, int, int] | None = None
+        self._sources = {r.row_from for r in rules.values() if r.row_from is not None}
+        self._issued: dict[str, tuple[str | int, str]] = {}
+
+    def _resolve(self, rule: Rule) -> Rule:
+        if rule.row_from is None:
+            return rule
+        source = self._issued.get(rule.row_from)
+        if source is None:
+            raise ValueError("missing reviewed single-row GET after issue")
+        entity, _ = source
+        return replace(rule, write=f"{rule.read}/{entity}", row_value=entity)
 
     def clicked(self, step: str, target: str, start: int, stop: int) -> None:
         self.click = (step, target, start, stop)
@@ -221,8 +285,9 @@ class PersistenceTracker:
         self, assertion_id: str | None, url: str, write: str, entity: Any, entity_path: str
     ) -> ReadGuard | None:
         rule = self.rules.get(assertion_id or "")
-        if not rule or rule.row_id is None:
+        if not rule or (rule.row_id is None and rule.row_from is None):
             return None
+        rule = self._resolve(rule)
         if (
             entity_path != "id"
             or type(entity) is not type(rule.row_value)
@@ -233,7 +298,10 @@ class PersistenceTracker:
             raise ValueError(
                 "the collection, DELETE path and typed row ID must match the reviewed rule"
             )
-        return ReadGuard(url, "")
+        guard = ReadGuard(url, "")
+        if rule.row_from is not None:
+            guard.source_read_id = self._issued[rule.row_from][1]
+        return guard
 
     def begin(
         self,
@@ -248,6 +316,14 @@ class PersistenceTracker:
         if not rule:
             return None
         url = self.base + rule.read
+        aid = assertion_id or ""
+        if aid in self._sources:
+            self._issued.pop(aid, None)
+        if rule.row_from is not None:
+            try:
+                rule = self._resolve(rule)
+            except ValueError as exc:
+                return ReadGuard(url, "", str(exc))
         if not self.click or self.click[1] != rule.click:
             return ReadGuard(url, "", "missing reviewed click before read")
         step, _, mark, stop = self.click
@@ -297,7 +373,14 @@ class PersistenceTracker:
             rule_digest=rule.digest,
             assertion_ref=assertion_id,
         )
-        return ReadGuard(url, f"{event.worker}:{event.seq}")
+        guard = ReadGuard(url, f"{event.worker}:{event.seq}")
+        if aid in self._sources:
+
+            def remember(entity: str | int, read_id: str) -> None:
+                self._issued[aid] = (entity, read_id)
+
+            guard.publish = remember
+        return guard
 
 
 _IDENTITY = (
@@ -325,6 +408,27 @@ def _same_json(left: Any, right: Any) -> bool:
     return bool(left == right)
 
 
+def _singleton_id(rows: Any) -> str | int | None:
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        return None
+    value = rows[0].get("id")
+    if type(value) not in (str, int) or value in {".", ".."} or not _SEGMENT.fullmatch(str(value)):
+        return None
+    return value
+
+
+def _issued_id(read: dict[str, Any]) -> str | int | None:
+    response = read.get("response")
+    if (
+        type(read.get("status")) is not int
+        or read["status"] != 200
+        or "error" in read
+        or not isinstance(response, dict)
+    ):
+        return None
+    return _singleton_id(response.get("body"))
+
+
 def _recorded_row(read: dict[str, Any], entity: str | int) -> dict[str, Any] | None:
     """Recheck the selected row on recorded JSON. Clipped lists cannot verify it."""
     response = read.get("response")
@@ -348,7 +452,7 @@ def _recorded_row(read: dict[str, Any], entity: str | int) -> dict[str, Any] | N
 
 
 def _collection_error(
-    parameter: Any,
+    declaration: dict[str, Any],
     start: dict[str, Any],
     click: dict[str, Any],
     oracle: dict[str, Any],
@@ -360,8 +464,6 @@ def _collection_error(
     operation = oracle.get("operation")
     if (
         not isinstance(operation, dict)
-        or not isinstance(parameter, str)
-        or not _PARAMETER.fullmatch("{" + parameter + "}")
         or oracle.get("oracle_kind") != "api"
         or assertion.get("oracle_kind") != "api"
         or oracle.get("ok") is not (assertion.get("outcome") == "passed")
@@ -383,20 +485,29 @@ def _collection_error(
     ):
         return "missing or changed pre-click collection read"
     prior, expected = operation.get("before"), oracle.get("expected")
-    params = start.get("parameters")
     entity = expected.get("entity_id") if isinstance(expected, dict) else None
     if (
         type(entity) not in (str, int)
         or not _SEGMENT.fullmatch(str(entity))
         or str(entity) in {".", ".."}
-        or not isinstance(params, dict)
-        or params.get(parameter) != parameter_fingerprints({parameter: entity})[parameter]
         or not isinstance(prior, dict)
         or type(prior.get("entity_id")) is not type(entity)
         or prior["entity_id"] != entity
         or not _same_json(expected, assertion.get("expected"))
     ):
         return "wrong typed collection parameter"
+    if "row_id" in declaration:
+        parameter = declaration["row_id"]
+        params = start.get("parameters")
+        if (
+            "row_from" in declaration
+            or "source_read_id" in link
+            or not isinstance(parameter, str)
+            or not _PARAMETER.fullmatch("{" + parameter + "}")
+            or not isinstance(params, dict)
+            or params.get(parameter) != parameter_fingerprints({parameter: entity})[parameter]
+        ):
+            return "wrong typed collection parameter"
     url = read.get("url")
     try:
         parts = urlsplit(url) if isinstance(url, str) else None
@@ -581,11 +692,11 @@ def persistence_errors(
             < at
         ):
             return "invalid click, write, read or assertion order"
-        if "row_id" in declaration:
+        if "row_id" in declaration or "row_from" in declaration:
             if status != 204 or write.get("method") != "DELETE":
                 return "expected a reviewed collection DELETE 204"
             return _collection_error(
-                declaration["row_id"], start, click, oracle, observation, read, by_id, positions
+                declaration, start, click, oracle, observation, read, by_id, positions
             )
         operation = oracle.get("operation")
         if isinstance(operation, dict) and "preflight" in operation:
@@ -593,11 +704,54 @@ def persistence_errors(
         return ""
 
     errors = {}
+    linked = []
     for aid, rule in rules.items():
         if aid in observed:
             reason = check(aid, rule, observed[aid])
             if reason:
                 errors[aid] = reason
+            elif "row_from" in rule:
+                linked.append((aid, rule))
         elif aid in assertions:
             errors[aid] = "different attempt identity"
+
+    # Resolve only checked links, independent of plan and assertion declaration order.
+    for aid, rule in linked:
+        source = rule["row_from"]
+        if (
+            not isinstance(source, str)
+            or source not in rules
+            or source in errors
+            or source not in observed
+            or rules[source]["method"] != "POST"
+            or rules[source]["ui"] == rule["ui"]
+            or observed[source].get("outcome") != "passed"
+        ):
+            errors[aid] = "missing verified issuing POST"
+            continue
+        issued = observed[source]
+        link = issued["persistence"]
+        source_read = by_id[link["read_id"]]
+        source_oracle = oracles[link["write_id"]]
+        anchor = rules[source]["ui"]
+        deletion = oracles[observed[aid]["persistence"]["write_id"]]
+        preflight = deletion["operation"]["preflight"]
+        before = by_id[preflight["read_id"]]
+        entity = _issued_id(source_read)
+        if (
+            entity is None
+            or not _same_json(entity, deletion["expected"]["entity_id"])
+            or preflight.get("source_read_id") != link["read_id"]
+            or source_read.get("url") != before.get("url")
+            or issued.get("oracle_kind") != "api"
+            or source_oracle.get("oracle_kind") != "api"
+            or source_oracle.get("ok") is not True
+            or not _same_json(source_read["response"]["body"], issued.get("actual"))
+            or not _same_json(issued["actual"], source_oracle.get("actual"))
+            or positions[id(issued)] >= positions[id(before)]
+            or positions[id(steps[anchor])] >= positions[id(before)]
+            or observed.get(anchor, {}).get("outcome") != "passed"
+            or positions[id(observed[anchor])] >= positions[id(before)]
+        ):
+            errors[aid] = "missing or changed single-row read after issue"
     return errors

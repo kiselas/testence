@@ -125,6 +125,14 @@ states. Confirm the top-level `id` and the required field transition.
 Keep the visible check separate. Report clipped or ambiguous arrays
 as evidence gaps and preserve redaction.
 
+When the server assigns the ID during this attempt, use `row_from`
+pointing to the reviewed POST assertion and end DELETE in `/{row.id}`.
+Isolate the empty collection. Bind two UI clicks and both visible results.
+Check one active row via the original fresh GET after issue. Use that
+row's public typed ID in both states of the collection helper. Keep its
+pre-click and final GETs. Require one exact collection URL throughout.
+Record a gap for a different origin, query, ambiguous list or unrecorded read.
+
 With `transition_from`, bind the initial and final states on the same
 target. Perform exactly the reviewed UI steps in between. Keep a separate
 fresh read for persistence. Check the CI quality receipt against the

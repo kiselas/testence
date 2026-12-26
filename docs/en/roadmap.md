@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-388](../audits/2026-12-23/playwright-diagnostics/issued-row.md) · A reviewed POST and its fresh singleton
+list read can supply the ID for a later UI revocation. The 58 checks
+await execution. Next measure the S8-386 Playwright waits and review
+an explicit second read origin.
+
 [S8-387](../audits/2026-12-23/playwright-diagnostics/collection-proof.md) · For DELETE 204 followed by a list read,
 a reviewed rule now binds a pytest parameter to the retained row.
 The 49 cases and seven browser variants await execution. A generated

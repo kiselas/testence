@@ -640,6 +640,8 @@ def _emit_observation(
             outcome=observation.outcome,
             persistence=guard.evidence() if guard else None,
         )
+        if guard is not None and observation.outcome == "passed":
+            guard.accept(observation.actual)
 
 
 def _raise_observation(name: str, observation: OracleObservation) -> None:
@@ -1021,10 +1023,13 @@ def _verify_mutation(
             operation["collection_path"] = request.path.rpartition("/")[0]
             operation["before"] = collection_before.public()
             if preflight is not None:
-                operation["preflight"] = {
+                link = {
                     "read_id": preflight.read_id,
                     "read_digest": preflight.digest,
                 }
+                if preflight.source_read_id:
+                    link["source_read_id"] = preflight.source_read_id
+                operation["preflight"] = link
     tracker = getattr(actions, "_persistence", None)
     guard = (
         tracker.begin(assertion_id, actions.engine, actions.writer, actions.test_id)

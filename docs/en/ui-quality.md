@@ -508,6 +508,38 @@ read without a recorder blocks the click. Clipped lists or a transition
 hidden by masking cannot verify the result. Keep redaction enabled.
 Review the expected fields separately. An unrelated field can also change.
 
+### ID assigned during the same test
+
+For an isolated, initially empty collection, use `row_from` in place of
+`row_id`. The reference names the required API assertion after Issue.
+Give Issue and Revoke distinct visible results with their own reviewed
+clicks in `x-testence-ui`. Keep both pairs of checks in the same scenario.
+
+```json
+{
+  "x-testence-persistence": {
+    "a.issued": {
+      "ui": "a.active", "method": "POST",
+      "write": "/api/grants/{shop}", "read": "/api/grants/{shop}"
+    },
+    "a.stored": {
+      "ui": "a.visible", "method": "DELETE", "row_from": "a.issued",
+      "write": "/api/grants/{shop}/{row.id}", "read": "/api/grants/{shop}"
+    }
+  }
+}
+```
+
+After the Issue click and visible result, use `issued = ex.verify_state(...)`
+with the original `testence_api.get_fresh` response. Check that the only
+row is active. Pass `issued.actual[0]["id"]` unchanged into both states
+of `delete_and_verify_collection_update`. Keep the fresh pre-click GET.
+Check the visible result of Revoke separately. The source must be a
+recorded 200 JSON array with one public string or integer ID. Keep the
+same origin and collection path without query parameters throughout.
+This proves continuity of the ID. Establish an empty seed separately
+to exclude an existing pass. See [the complete example](../../bench/issued_row_proof.py).
+
 ## Verify a field after saving
 
 After reloading, check the exact value and the visibility of one control
