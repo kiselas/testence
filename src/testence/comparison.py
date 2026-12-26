@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .assurance import ASSERTION_ORACLES
+from .assurance import ASSERTION_ORACLES, UI_CHECKS
 from .metrics import load_run
 
 Doc = dict[str, Any]
@@ -26,6 +26,8 @@ class _Check:
     outcome: str | None = None
     expected: str = field(default="", repr=False)
     event_id: str = ""
+    ui_check: tuple[str, str, int | None] | None = None
+    ui_position: tuple[int, int] | None = None
 
     def describe(self) -> Doc:
         return {"oracle": self.oracle, "required": self.required, "outcome": self.outcome}
@@ -38,6 +40,7 @@ class _Variant:
     checks: dict[Key, _Check]
     first: Key | None = None
     failed_steps: dict[str, str] | None = None
+    actions: list[tuple[Any, ...]] = field(default_factory=list, repr=False)
 
     def failure(self) -> Doc | None:
         if self.first is None:
@@ -79,6 +82,92 @@ def _id(doc: Doc, key: str) -> str:
 
 _DIGESTS = ("plan_digest", "test_digest", "policy_digest")
 _BINDING = ("worker", "test", "attempt_id", "proof_id", *_DIGESTS)
+_STEP_BINDING = ("project_id", "run_id", *_BINDING)
+
+
+@dataclass
+class _UiPath:
+    """Local step IDs pair boundaries. Only comparable operation facts survive."""
+
+    owner: Doc = field(repr=False)
+    contexts: dict[str, int] = field(default_factory=dict)
+    opened: dict[str, tuple[Doc, int, list[str]]] = field(default_factory=dict, repr=False)
+    started: int = 0
+    actions: list[tuple[Any, ...]] = field(default_factory=list, repr=False)
+    checks: dict[str, tuple[str, str, int | None, int, int]] = field(default_factory=dict)
+
+    def context(self, operation: Doc) -> int | None:
+        token = operation.get("browser_context")
+        if token is None:
+            return None
+        return self.contexts.setdefault(_id(operation, "browser_context"), len(self.contexts))
+
+    def step(self, event: Doc) -> None:
+        op = event.get("operation")
+        if not isinstance(op, dict):
+            return
+        method = _id(op, "method")
+        action = method in ("click", "click_with", "fill", "select")
+        if not action and method not in UI_CHECKS and method != "expect_together":
+            return
+        if any(event.get(k) != self.owner.get(k) for k in _STEP_BINDING):
+            raise ComparisonError("inconsistent UI attempt binding")
+        key = _id(event, "step")
+        if event["kind"] == "step.start":
+            if key in self.opened:
+                raise ComparisonError("ambiguous UI step")
+            # Compare both edges of an observation. A gesture that overlaps a
+            # check is neither fully before that check nor fully after it.
+            self.opened[key] = (event, self.started if action else len(self.actions), [])
+            if action:
+                self.started += 1
+            return
+        opened = self.opened.pop(key, None)
+        if opened is None or opened[0].get("operation") != {**op, "dispatch": "not_called"}:
+            raise ComparisonError("inconsistent UI step")
+        start, position, ids = opened
+        if action:
+            self.actions.append(
+                (
+                    position,
+                    method,
+                    start.get("target"),
+                    op.get("by"),
+                    op.get("producer"),
+                    op.get("engine_type"),
+                    self.context(op),
+                    op.get("dispatch"),
+                    event.get("status"),
+                    start.get("weakenings"),
+                )
+            )
+        else:
+            for aid in ids:
+                self.checks[aid] = (
+                    method,
+                    op["engine_type"],
+                    self.context(op),
+                    position,
+                    self.started,
+                )
+
+    def observation(self, event: Doc) -> None:
+        if event.get("oracle_kind") != "ui":
+            return
+        opened = self.opened.get(_id(event, "step"))
+        if opened is None:
+            raise ComparisonError("missing bound UI step")
+        opened[2].append(_id(event, "assertion_id"))
+
+    def apply(self, variant: _Variant) -> None:
+        if self.opened:
+            raise ComparisonError("unfinished UI step")
+        variant.actions = self.actions
+        for (_, aid), check in variant.checks.items():
+            if aid in self.checks:
+                method, engine, context, prior, following = self.checks[aid]
+                check.ui_check = (method, engine, context)
+                check.ui_position = prior, following
 
 
 def _variant(start: Doc, observations: list[Doc], end: Doc) -> _Variant:
@@ -156,13 +245,19 @@ def _snapshot(events: list[Doc]) -> _Replay:
         raise ComparisonError("incomplete or damaged run, deselection or reruns")
     run = _Replay(_id(end, "run_id"), _id(end, "project_id"), {})
     pending: dict[Key, tuple[Doc, list[Doc]]] = {}
+    paths: dict[Key, _UiPath] = {}
     steps: dict[Key, tuple[int, int]] = {}
     workers: set[str] = set()
     for event in events:
         kind = event["kind"]
-        if kind == "step.end":
+        if kind in ("step.start", "step.end"):
+            if event.get("operation") is not None:
+                path = paths.get((_id(event, "case_id"), _id(event, "variant_id")))
+                if path is None:
+                    raise ComparisonError("UI step outside its attempt")
+                path.step(event)
             # Only a pointer for triage. No error, label or target from the step.
-            if event.get("status") == "fail":
+            if kind == "step.end" and event.get("status") == "fail":
                 _remember_step(event, pending, steps)
             continue
         if kind in (
@@ -188,12 +283,15 @@ def _snapshot(events: list[Doc]) -> _Replay:
             if key in pending or key in run.variants:
                 raise ComparisonError("repeated case and variant")
             pending[key] = (event, [])
+            paths[key] = _UiPath(event)
         elif key not in pending:
             raise ComparisonError("missing test start or late observation")
         elif kind == "assertion":
             pending[key][1].append(event)
+            paths[key].observation(event)
         else:
             result = _variant(*pending.pop(key), event)
+            paths.pop(key).apply(result)
             bounds = steps.pop(key, None)
             if bounds and bounds[1] < event["seq"]:
                 worker = event["worker"]
@@ -275,13 +373,22 @@ def _compare_replays(before: _Replay, after: _Replay) -> Doc:
             reasons = [k + "_changed" for k in _DIGESTS if old.digests[k] != new.digests[k]]
             if old.status != new.status:
                 reasons.append("status_changed")
+            same_actions = old.actions == new.actions
+            if not same_actions:
+                reasons.append("ui_actions_changed")
             if old.first != new.first:
                 reasons.append("first_failure_changed")
                 row["first_failure"] = {"before": old.failure(), "after": new.failure()}
             checks = []
             for proof in sorted(old.checks.keys() | new.checks.keys()):
                 left, right = old.checks.get(proof), new.checks.get(proof)
-                if delta := _reasons(left, right):
+                delta = _reasons(left, right)
+                if left and right and left.ui_check and right.ui_check:
+                    if left.ui_check != right.ui_check:
+                        delta.append("ui_check_changed")
+                    if same_actions and left.ui_position != right.ui_position:
+                        delta.append("ui_action_position_changed")
+                if delta:
                     counts.update(delta)
                     checks.append(
                         dict(

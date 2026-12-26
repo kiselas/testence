@@ -141,6 +141,14 @@ def pytest_collection_finish(session):
             from click_probe import install as watch_clicks
 
             watch_clicks(session, folder)
+            if os.environ.get("S8315_FINGERPRINT") == "1":
+                from fingerprint_probe import install as watch_fingerprints
+
+                watch_fingerprints(session, folder)
+                if os.environ.get("S8316_SCAN") == "1":
+                    from fingerprint_trace import install as watch_scan
+
+                    watch_scan(session, folder)
     if output.name.startswith("s8296-"):
         from presence_probe import instrument
 

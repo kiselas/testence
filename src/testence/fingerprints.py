@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from testence.evidence import WORKER_ENV, sanitize, sanitize_text
-from testence.evidence.sanitize import DEFAULT_POLICY, RedactionPolicy
+from testence.evidence.sanitize import DEFAULT_POLICY, RedactionPolicy, _prepare, _PreparedSecrets
 
 DEFAULT_STORE = Path(".testence") / "fingerprints.json"
 
@@ -46,6 +46,7 @@ class FingerprintStore:
         self.path = Path(path)
         self._known_redact_values = tuple(value for value in redact_values if value)
         self._live_secrets = live_secrets
+        self._prepared: tuple[tuple[str, ...], _PreparedSecrets] | None = None
         self._policy = redaction_policy
         self.worker = worker if worker is not None else os.environ.get(WORKER_ENV, "")
         self.write_path = (
@@ -59,10 +60,24 @@ class FingerprintStore:
         self._dirty = False
 
     @property
-    def _redact_values(self) -> tuple[str, ...]:
-        if self._live_secrets is None:
-            return self._known_redact_values
-        return (*self._known_redact_values, *(value for value in self._live_secrets() if value))
+    def _redact_values(self) -> _PreparedSecrets:
+        # Ask again for every field. EvidenceWriter publishes a new immutable
+        # tuple on rotation. Only share the expansion of the identical snapshot
+        # within this store, never a masked value or an element observation.
+        live = self._live_secrets() if self._live_secrets is not None else ()
+        last = self._prepared
+        if last is not None and last[0] is live:
+            return last[1]
+        self._prepared = None
+        values = (*self._known_redact_values, *(value for value in live if value))
+        prepared = _prepare(values)
+        if (
+            type(live) is tuple
+            and all(type(value) is str for value in live)
+            and all(type(value) is str for value in self._known_redact_values)
+        ):
+            self._prepared = (live, prepared)
+        return prepared
 
     def _shards(self) -> list[Path]:
         """Base file first, then worker shards — later keys win, and they never
@@ -123,6 +138,7 @@ class FingerprintStore:
         self._dirty = True
 
     def flush(self) -> None:
+        self._prepared = None
         if not self._dirty:
             return
         self.write_path.parent.mkdir(parents=True, exist_ok=True)

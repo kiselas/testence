@@ -70,6 +70,21 @@ have the same failure count. The baseline is **before**. Follow the
 `first_failure` event IDs within each ledger to see which bound assertion
 failed first. An earlier failure can prevent later checks from running.
 
+Even when test statuses agree, review these reasons in `--compare`
+or the `assertions` section of `--compare-all`.
+
+* `ui_actions_changed` flags a change to the sequence or recorded
+  properties of click, click_with, fill and select operations in a variant.
+* `ui_check_changed` flags a change to the assertion method, engine
+  or relationship between browser contexts.
+* `ui_action_position_changed` flags a check moving relative to actions.
+  For instance, the test might now check the result before clicking.
+
+Review the changes against the [approved UI plan](ui-quality.md).
+A comparison cannot reveal an action omitted in both runs. These signals
+do not establish the typed text, selected value or click_with modifiers.
+Dynamic targets can cause differences.
+
 For a changed variant, `failed_steps` gives the first and last failed
 `step.end` event IDs per attempt, when available. They may point to a
 failed browser launch before a cleanup assertion, or a later failed

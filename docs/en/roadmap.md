@@ -1,5 +1,22 @@
 # Roadmap
 
+[S8-318](../audits/2026-12-23/collection-guard/compare-proof-guard.md) · Replay comparison caught all 28 previously missed
+UI substitutions and changes in action order. With 1,000 variants
+per run, the event analysis took about 27 ms longer. Each ledger
+was read once. A gesture missing from
+both runs still needs an independent check against the UI plan.
+
+[S8-315–317](../audits/2026-12-23/playwright-diagnostics/fingerprint-cost.md) · The fingerprint store reuses prepared masking forms
+for an unchanged set of values. It checks for rotation before every
+field. With rotation every 40 steps, median time for 1,000 records
+fell from 833 to 134 ms. Across 24 NextDish cases in-memory writes
+took 1.41–1.53 s less. Browser read times also varied, so the improvement
+over an entire run remains unknown.
+
+[S8-319](../audits/2026-12-23/playwright-diagnostics/selector-cost.md) saved 8.70% on repeated
+scoped queries over 500 rows. None of 299 eligible NextDish queries
+recurred within the last 16 candidates. Keep locator reuse in the lab.
+
 [S8-310–314](../audits/2026-12-23/playwright-diagnostics/click-cost.md) · `testence timing` now separates recorded browser
 GET groups from test API calls. Motion caused no actionability retries
 in 1,236 NextDish clicks. Waiting for a 570 ms synthetic transform saved
