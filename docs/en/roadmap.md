@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-377](../audits/2026-12-23/collection-guard/worker-overhead.md) · The aggregate can compare four workers
+by parsing four final timestamps instead of 1,000. Phase accounting
+now checks each attempt so a duplicate cannot hide a missing sample.
+Recounted eight source ledgers. Regression and paired timings are pending.
+
 [S8-376](../audits/2026-12-23/collection-guard/ui-observation.md) · UI review now checks the actual target and
 typed result flags. An API body cannot stand in for observed text.
 We inspected the shape of 5,870 archived observations. The 645 mutations

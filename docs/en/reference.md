@@ -414,7 +414,11 @@ with durations in milliseconds. Review the numbers before sharing.
 - `outside_attempt_ms` is wall time times worker count less the sum of attempt
   durations. It includes startup, collection, scheduling and shutdown.
   `attempt_overhead_ms` measures time inside attempts outside the three pytest
-  phases when all phase counts match. A null estimate or a nonempty `issues`
+  phases. Each attempt needs one sample per phase with matching identity.
+  Their sum may exceed that attempt's duration by at most 0.2 ms for rounding.
+  A duplicate cannot cover another attempt's missing sample. If the pairing
+  fails, check the worker's `attempt_order` and `attempt_timing` before using
+  the recorded totals. A null estimate or a nonempty `issues`
   needs investigation. A crash or incomplete shard suppresses capacity estimates.
 - `api`, `operations` and `lifecycle` rank recorded totals. They overlap with
   phases and each other. Unknown operation labels are grouped as `other`.
