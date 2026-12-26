@@ -179,6 +179,15 @@ class Test:
         return execution_failed(self.status)
 
 
+@dataclass(slots=True)
+class _Attempt:
+    """Keep interleaved step stacks and the latest parameter snapshot per attempt."""
+
+    test: Test
+    stack: list[Step] = field(default_factory=list)
+    parameters: dict[Any, Any] | None = None
+
+
 @dataclass
 class LoadedRun:
     """A whole run: what the exporters format.
@@ -349,10 +358,7 @@ class LoadedRun:
     def from_events(cls, events: list[dict[str, Any]], run_dir: Path | str = "") -> LoadedRun:
         events = reconcile_events(events)
         run = cls(events=events, run_dir=Path(run_dir))
-        tests: dict[AttemptKey, Test] = {}
-        # One open-step stack per test: under -n the ledgers of several workers are
-        # merged by timestamp, so events of different tests legitimately interleave.
-        stacks: dict[AttemptKey, list[Step]] = {}
+        projections: dict[AttemptKey, _Attempt] = {}
         aliases: dict[str, AttemptKey] = {}
 
         for doc in events:
@@ -412,18 +418,24 @@ class LoadedRun:
                     or str(doc.get("nodeid") or "")
                     or aliases.get(str(raw_test_id), str(raw_test_id))
                 )
-            if test_id not in tests:
-                tests[test_id] = Test(name=str(doc.get("display_name") or raw_test_id))
-                stacks[test_id] = []
-            test = tests[test_id]
-            stack = stacks[test_id]
-            test.project_id = str(doc.get("project_id") or test.project_id)
-            test.case_id = str(doc.get("case_id") or test.case_id)
-            test.variant_id = str(doc.get("variant_id") or test.variant_id)
-            test.attempt_id = str(doc.get("attempt_id") or test.attempt_id)
-            test.proof_id = str(doc.get("proof_id") or test.proof_id)
-            if isinstance(doc.get("parameters"), dict):
-                test.parameters = {str(key): str(value) for key, value in doc["parameters"].items()}
+            current = projections.get(test_id)
+            if current is None:
+                test = Test(name=str(doc.get("display_name") or raw_test_id))
+                current = projections[test_id] = _Attempt(test)
+            test = current.test
+            stack = current.stack
+            if identity_key is not None:
+                # attempt_coordinates already converted all four fields to strings.
+                test.project_id, test.case_id, test.variant_id, test.attempt_id = identity_key
+            else:
+                test.project_id = str(doc.get("project_id") or test.project_id)
+                test.case_id = str(doc.get("case_id") or test.case_id)
+                test.variant_id = str(doc.get("variant_id") or test.variant_id)
+                test.attempt_id = str(doc.get("attempt_id") or test.attempt_id)
+            if proof := doc.get("proof_id"):
+                test.proof_id = str(proof)
+            if isinstance(parameters := doc.get("parameters"), dict):
+                current.parameters = parameters
 
             if kind == "test.start":
                 test.name = str(doc.get("display_name") or test.name)
@@ -547,7 +559,12 @@ class LoadedRun:
         # A worker can only have one chain in progress. A switch ends it,
         # even if a later selection has the same sanitized name and variant.
         pending: dict[str, list[Test]] = {}
-        for test in tests.values():
+        for current in projections.values():
+            test = current.test
+            # Every event can carry this mapping. Materialize it once, including
+            # for failed retries and interrupted attempts. An empty dict clears it.
+            if current.parameters:
+                test.parameters = {str(k): str(v) for k, v in current.parameters.items()}
             if pending or test.rerun:
                 worker = test.attempt_id.rsplit("-", 1)[0]
                 chain = pending.get(worker)
