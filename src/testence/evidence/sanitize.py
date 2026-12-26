@@ -252,6 +252,8 @@ _ORDINARY_FIELDS = frozenset(
         " assertions plan_digest test_digest policy_digest id digest claim_id oracle required"
         " step intent target kind status duration_ms nodeid phase test name source_line depth"
         " operation producer engine_type method dispatch children ok detail text"
+        " weakenings fingerprint tag role ariaLabel testid classes oracle_kind outcome actual"
+        " assertion_id diff source exact matched css label within placeholder"
     ).split()
     if not _sensitive_key(key, DEFAULT_POLICY)
 )
