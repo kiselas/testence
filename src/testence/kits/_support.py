@@ -42,23 +42,28 @@ def wait_until(
 ) -> None:
     """Wait for ``predicate(*args)`` to hold, as one recorded check.
 
-    The engine polls the predicate on animation frames; nothing sleeps. Its wait
-    reports a timeout and a broken page alike (``False``), so a ``False`` is settled by
-    one direct evaluation: a predicate that now holds passes, one that cannot be
-    evaluated (a JavaScript error, a destroyed context) raises that error, which is
-    unavailable evidence, not a failed check. Only a predicate that evaluates and is
-    false fails the step, with what ``describe(*args)`` reads at that moment.
+    Playwright requires a timely confirmation. Older engines report timeout
+    and read errors alike, so their False is settled by a direct evaluation.
+    The diagnostic description never supplies a successful verdict.
     """
     with ex.step(intent, target, check=True):
         require_capabilities(ex.engine, "kit wait", Capability.JAVASCRIPT)
         expression = call(predicate, *args)
-        if ex.engine.wait_for_predicate_js(expression, timeout_ms):
-            return
-        if ex.engine.eval_js(expression):
+        strict = callable(getattr(type(ex.engine), "wait_for_kit_predicate", None))
+        if strict:
+            held = ex.engine.wait_for_kit_predicate(expression, timeout_ms)
+            if type(held) is not bool:
+                raise RuntimeError("invalid kit observation")
+        else:
+            held = ex.engine.wait_for_predicate_js(expression, timeout_ms) or ex.engine.eval_js(
+                expression
+            )
+        if held:
             return
         seen = ex.engine.eval_js(call(describe, *args)) if describe else None
         detail = f"; the page showed {json.dumps(seen, ensure_ascii=False)}" if describe else ""
-        raise AssertionError(f"{intent}: the condition never held{detail}")
+        reason = "no timely confirmation" if strict else "the condition never held"
+        raise AssertionError(f"{intent}: {reason}{detail}")
 
 
 _DOCUMENT = "() => String(performance.timeOrigin)"
@@ -75,22 +80,28 @@ def stays_false(
 ) -> None:
     """Check that ``predicate(*args)`` stays false for ``within_ms``, as one check.
 
-    A negative must not pass because the page could not be read, so it fails closed:
-    the engine's wait returning ``False`` (timeout or error alike) is followed by a
-    check that the page is still the same document and one direct evaluation, which
-    raises when the page cannot be read. Proving a negative costs ``within_ms`` by
-    construction; it must be at least 1 (0 would fall back to the step budget).
+    Playwright confirms the observation interval in the same document.
+    Older engines use document checks and a final direct evaluation.
+    The window must be at least 1 ms (0 would fall back to the step budget).
     """
     if type(within_ms) is not int or within_ms < 1:
         raise ValueError("within_ms must be a positive integer number of milliseconds")
     with ex.step(intent, target, check=True):
         require_capabilities(ex.engine, "kit wait", Capability.JAVASCRIPT)
         expression = call(predicate, *args)
-        document = ex.engine.eval_js(_DOCUMENT)
-        held = ex.engine.wait_for_predicate_js(expression, within_ms)
-        if ex.engine.eval_js(_DOCUMENT) != document:
-            raise RuntimeError(f"{intent}: the page navigated during the check; it proves nothing")
-        if held or ex.engine.eval_js(expression):
+        if callable(getattr(type(ex.engine), "wait_for_kit_predicate", None)):
+            held = ex.engine.wait_for_kit_predicate(expression, within_ms, negative=True)
+            if type(held) is not bool:
+                raise RuntimeError("invalid kit observation")
+        else:
+            document = ex.engine.eval_js(_DOCUMENT)
+            held = ex.engine.wait_for_predicate_js(expression, within_ms)
+            if ex.engine.eval_js(_DOCUMENT) != document:
+                raise RuntimeError(
+                    f"{intent}: the page navigated during the check; it proves nothing"
+                )
+            held = held or ex.engine.eval_js(expression)
+        if held:
             seen = ex.engine.eval_js(call(describe, *args)) if describe else None
             detail = f": {json.dumps(seen, ensure_ascii=False)}" if describe else ""
             raise AssertionError(f"{intent}: the condition held{detail}")

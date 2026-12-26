@@ -2818,6 +2818,84 @@ class PlaywrightCdpEngine(Engine):
                     f"{len(checks)} view conditions did not hold together within {timeout_ms} ms"
                 ) from None
 
+    def wait_for_kit_predicate(
+        self, expression: str, timeout_ms: int | None = None, *, negative: bool = False
+    ) -> bool:
+        """Return whether a synchronous kit predicate held. An unreadable sample raises."""
+        budget = timeout_ms or self.timeout_ms
+        with self._timed(
+            "wait_for_predicate", "kit absence" if negative else "kit condition"
+        ) as record:
+            scope = self._require_js_scope()
+            if negative:
+                return self._observe_kit_window(scope, expression, budget)
+            deadline = time.monotonic() + budget / 1000
+            try:
+                handle = scope.wait_for_function(expression, timeout=budget)
+            except PlaywrightTimeoutError:
+                # The last read can expose a destroyed context, never turn a
+                # timed-out assertion into a pass.
+                scope.evaluate(expression)
+                record["condition"] = "timeout"
+                return False
+            try:
+                late = budget > 0 and _late_confirmation(record, budget, deadline, time.monotonic())
+                record["condition"] = "late" if late else "matched"
+                return not late
+            finally:
+                handle.dispose()
+
+    @staticmethod
+    def _observe_kit_window(scope: Any, expression: str, within_ms: int) -> bool:
+        """Require a complete window in one document, including a final fresh sample."""
+        if type(within_ms) is not int or within_ms < 1:
+            raise ValueError("within_ms must be a positive integer number of milliseconds")
+        # These predicates are synchronous and read-only. Check at entry too:
+        # an already visible toast can disappear before the next driver call.
+        origin, initial = scope.evaluate(
+            f"() => [String(performance.timeOrigin), Boolean(({expression}))]"
+        )
+        if initial is True:
+            return True
+        if initial is not False or not isinstance(origin, str) or not origin:
+            raise RuntimeError("invalid initial kit observation")
+        # Playwright polls this function on animation frames. Its argument is
+        # local to the wait. No page globals, listeners or timers are installed.
+        poll = f"""state => {{
+            if (String(performance.timeOrigin) !== state.origin) return 'navigated';
+            const now = performance.now();
+            state.start ??= now;
+            if (({expression})) return 'held';
+            return now - state.start >= state.window ? 'elapsed' : false;
+        }}"""
+        started = time.monotonic()
+        try:
+            # Allow the terminal frame and the driver reply to arrive. A driver
+            # timeout, even after the whole interval, never proves absence.
+            handle = scope.wait_for_function(
+                poll, arg={"origin": origin, "window": within_ms}, timeout=within_ms + 250
+            )
+        except PlaywrightTimeoutError as exc:
+            raise RuntimeError("kit observation window did not complete") from exc
+        try:
+            outcome = handle.evaluate(
+                f"""(result, origin) => {{
+                if (String(performance.timeOrigin) !== origin) return 'navigated';
+                if (result !== 'elapsed') return result;
+                return ({expression}) ? 'held' : 'elapsed';
+            }}""",
+                origin,
+            )
+            if outcome == "navigated":
+                raise RuntimeError("the page navigated during the check")
+            if outcome == "held":
+                return True
+            if outcome != "elapsed" or time.monotonic() < started + within_ms / 1000:
+                raise RuntimeError("incomplete kit observation window")
+            return False
+        finally:
+            handle.dispose()
+
     def wait_for_predicate_js(self, expression: str, timeout_ms: int | None = None) -> bool:
         """Wait until a JS predicate holds; returns whether it did.
 
@@ -2829,7 +2907,7 @@ class PlaywrightCdpEngine(Engine):
             try:
                 self._require_js_scope().wait_for_function(
                     expression, timeout=timeout_ms or self.timeout_ms
-                )
+                ).dispose()
                 return True
             except Exception:  # noqa: BLE001 - readiness probes fail closed
                 return False
@@ -2863,6 +2941,28 @@ class PlaywrightCdpEngine(Engine):
 
     def read_all_texts(self, target: Target) -> list[str]:
         return [text.strip() for text in self._locate(target).all_inner_texts()]
+
+    def read_texts_at_least(self, target: Target, minimum: int) -> list[str]:
+        """Test the minimum on the same live list we hand back to the reader."""
+        budget = self.timeout_ms
+        deadline = time.monotonic() + budget / 1000
+        locator = self._locate(target)
+        # Like Playwright's all_inner_texts, but avoid rendering or transferring
+        # partial results while the list is still mounting.
+        values = locator.evaluate_all(
+            "(rows, min) => rows.length < min ? null : rows.map(row => row.innerText)",
+            minimum,
+        )
+        if values is None:
+            remaining = self._remaining_read_budget(deadline, budget, "list text")
+            locator.nth(minimum - 1).wait_for(state="attached", timeout=remaining)
+            self._remaining_read_budget(deadline, budget, "list text")
+            values = locator.all_inner_texts()
+        if budget > 0 and time.monotonic() > deadline:
+            raise PlaywrightTimeoutError("late list text")
+        if len(values) < minimum:
+            raise AssertionError(f"expected at least {minimum} elements, read {len(values)}")
+        return [text.strip() for text in values]
 
     def is_visible(self, target: Target) -> bool:
         """Whether the one element ``target`` matches is visible now; no waiting."""

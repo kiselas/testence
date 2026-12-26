@@ -1128,9 +1128,15 @@ class Actions:
             intent or f"read the texts of {target.describe()}", target, _absence=minimum == 0
         ):
             require_capabilities(self.engine, "texts", Capability.DOM)
-            if minimum:
-                self.engine.wait_for_count(target, minimum)
-            values = [str(value) for value in self.engine.read_all_texts(target)]
+            if minimum and callable(getattr(type(self.engine), "read_texts_at_least", None)):
+                raw = self._engine_method("read_texts_at_least")(target, minimum)
+            else:
+                if minimum:
+                    self.engine.wait_for_count(target, minimum)
+                raw = self.engine.read_all_texts(target)
+            values = [str(value) for value in raw]
+            if len(values) < minimum:
+                raise AssertionError(f"expected at least {minimum} elements, read {len(values)}")
             self._read(items=len(values), chars=sum(len(value) for value in values))
             return values
 

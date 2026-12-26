@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-368 and S8-369](../audits/2026-12-23/playwright-diagnostics/list-window.md) · Playwright list reads check the actual
+returned rows and take one selector call when ready. Kit checks reject late
+confirmations and incomplete observation windows. Browser behavior and
+wall time still need validation.
+
 [S8-367](../audits/2026-12-23/collection-guard/each-handoff.md) · Added queue transfer checks for the built-in
 xdist 3.8.0 `each` scheduler. A controller receipt, a replacement marker
 and an open attempt must agree. Invalid transfers retain the full inventories.

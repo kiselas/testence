@@ -99,6 +99,13 @@ product keeps in a global. The function must only read: anything that acts on th
 belongs in an action or in `ex.native`, because a page changed by a reader would still
 be handed on. Coordinates are CSS pixels of the page viewport, the ones the pointer uses.
 
+For `ex.texts` a positive minimum applies to the actual returned list.
+Playwright reads an already populated list in one selector evaluation.
+If it is short, the engine waits for the required row within the remaining
+time and takes a fresh sample. A list that shrinks below the minimum fails
+the step. A zero minimum still performs one immediate read. This counts
+matched elements, including rows with empty text.
+
 ## Actions beyond click and fill
 
 | Action | What it does |
