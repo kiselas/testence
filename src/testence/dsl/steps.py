@@ -28,6 +28,7 @@ from testence.engine import (
     engine_capabilities,
     require_capabilities,
 )
+from testence.engine.network import capture_mark
 from testence.evidence import EvidenceWriter
 from testence.fingerprints import FingerprintStore
 
@@ -556,11 +557,17 @@ class Actions:
             _operation=operation,
         ):
             require_capabilities(self.engine, "click", Capability.DOM)
-            mark = self.engine.net_mark() if self._persistence is not None else 0
+            if self._persistence is not None:
+                mark = self.engine.net_mark()
+                capture = capture_mark(self.engine)
             operation.invoke(self.engine.click, target, fast=fast)
             if self._persistence is not None:
                 self._persistence.clicked(
-                    f"s{self._step_no}", target.describe(), mark, self.engine.net_mark()
+                    f"s{self._step_no}",
+                    target.describe(),
+                    mark,
+                    self.engine.net_mark(),
+                    capture=capture,
                 )
 
     def _click_with(

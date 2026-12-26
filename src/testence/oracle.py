@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from testence._evidence_json import decode_evidence
 from testence.api import Response
 from testence.engine import NetRecord
+from testence.engine.network import capture_incomplete, capture_mark, network_since
 from testence.evidence import EvidenceWriter
 
 if TYPE_CHECKING:
@@ -719,6 +720,7 @@ def save_and_verify_state(
         return result
 
     mark = actions.engine.net_mark()
+    capture = capture_mark(actions.engine)
     actions.click(save_target, intent=f"save {name}")
     response = actions.engine.wait_for_response(
         request.path,
@@ -731,7 +733,7 @@ def save_and_verify_state(
     )
     records = []
     ambiguous = 0
-    for record in actions.engine.network_log()[mark:]:
+    for record in network_since(actions.engine, mark):
         match = classify(record)
         if match is None:
             ambiguous += 1
@@ -745,6 +747,9 @@ def save_and_verify_state(
         "matching_requests": len(records),
         "status": response.status if response is not None else None,
     }
+    incomplete = capture_incomplete(actions.engine, capture)
+    if incomplete:
+        operation["incomplete_capture"] = True
     if ambiguous:
         operation["ambiguous_requests"] = ambiguous
     tracker = getattr(actions, "_persistence", None)
@@ -766,6 +771,13 @@ def save_and_verify_state(
             operation,
             0,
             0.0,
+        )
+    # A recorded HTTP error still disproves the save, even with other records lost.
+    elif incomplete and (
+        response is None or response.status is None or 200 <= response.status < 300
+    ):
+        observation = OracleObservation(
+            "inconclusive", "incomplete network capture during mutation", operation, 0, 0.0
         )
     elif ambiguous:
         observation = OracleObservation(

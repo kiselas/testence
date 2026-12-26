@@ -527,6 +527,7 @@ class PlaywrightCdpEngine(Engine):
         self.defer_render_probe = False
         self._render_due = False
         self._capture_omissions: dict[str, int] = {}
+        self.network_generation = 0
         self._capture_bytes = 0
         #: Wait ledger: every wait/action records {op, detail, ms, ok}. This is the
         #: run's honest time budget — the answer to "where did 39 seconds go" is
@@ -3363,12 +3364,14 @@ class PlaywrightCdpEngine(Engine):
     def network_log(self) -> list[NetRecord]:
         return list(self._net)
 
+    def network_log_since(self, start: int) -> list[NetRecord]:
+        """Same records as network_log()[start:], without copying the prefix."""
+        return self._net[start:]
+
     def network_limit_hits(self) -> int:
         """Count record and byte limit hits since reset, including discarded bodies."""
-        return sum(
-            self._capture_omissions.get(key, 0)
-            for key in ("network_record_cap", "network_byte_cap")
-        )
+        omitted = self._capture_omissions
+        return omitted.get("network_record_cap", 0) + omitted.get("network_byte_cap", 0)
 
     def console_log(self) -> list[dict[str, Any]]:
         return list(self._console)
@@ -3380,6 +3383,7 @@ class PlaywrightCdpEngine(Engine):
         return list(self._waits)
 
     def reset_taps(self) -> None:
+        self.network_generation += 1
         self._mocked.clear()
         self._net.clear()
         self._pending.clear()

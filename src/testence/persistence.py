@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .contracts._validation import ContractError, known_fields, mapping, text
+from .engine.network import CaptureMark, capture_incomplete, network_since
 
 if TYPE_CHECKING:
     from .api import Response
@@ -187,10 +188,12 @@ class PersistenceTracker:
     def __init__(self, rules: dict[str, Rule], base_url: str):
         self.rules = rules
         self.base = base_url.rstrip("/")
-        self.click: tuple[str, str, int, int] | None = None
+        self.click: tuple[str, str, int, int, CaptureMark] | None = None
 
-    def clicked(self, step: str, target: str, start: int, stop: int) -> None:
-        self.click = (step, target, start, stop)
+    def clicked(
+        self, step: str, target: str, start: int, stop: int, *, capture: CaptureMark = None
+    ) -> None:
+        self.click = (step, target, start, stop, capture)
 
     def begin(
         self,
@@ -207,10 +210,12 @@ class PersistenceTracker:
         url = self.base + rule.read
         if not self.click or self.click[1] != rule.click:
             return ReadGuard(url, "", "missing reviewed click before read")
-        step, _, mark, stop = self.click
+        step, _, mark, stop, capture = self.click
+        if capture_incomplete(engine, capture):
+            return ReadGuard(url, "", "incomplete network capture during click")
         matching = [
             (i, r)
-            for i, r in enumerate(engine.network_log()[mark:], mark)
+            for i, r in enumerate(network_since(engine, mark), mark)
             if r.method == rule.method and r.url == self.base + rule.write
         ]
         if len(matching) != 1 or matching[0][0] >= stop:
@@ -228,10 +233,12 @@ class PersistenceTracker:
                 timeout_ms=pending_ms,
                 predicate=lambda candidate: candidate is record,
             )
+            if capture_incomplete(engine, capture):
+                return ReadGuard(url, "", "incomplete network capture during response wait")
             if (
                 sum(
                     r.method == rule.method and r.url == self.base + rule.write
-                    for r in engine.network_log()[mark:]
+                    for r in network_since(engine, mark)
                 )
                 != 1
             ):
