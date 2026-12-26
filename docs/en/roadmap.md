@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-389](../audits/2026-12-23/playwright-diagnostics/state-budget.md) · 296 of 300 hidden checks used one
+Playwright wait. Kept the polling intervals. State checks now deduct
+lookup time and reject late frame confirmations. The 61 controls
+and end-to-end timing comparison await execution.
+
 [S8-388](../audits/2026-12-23/playwright-diagnostics/issued-row.md) · A reviewed POST and its fresh singleton
 list read can supply the ID for a later UI revocation. The 58 checks
 await execution. Next measure the S8-386 Playwright waits and review

@@ -27,7 +27,11 @@ before measuring anything that animates in: a drawer is visible from its first f
 so its width read after `expect_visible` is a width of the transition. The frames are
 counted in the page in one round trip; the wait is an `expect_settled` entry of the
 wait ledger. An element that never stops, or stays outside the viewport, fails as an
-assertion naming its last box.
+assertion naming its last box. Lookup, visibility, acquiring the element
+and receiving the frame result share one timeout. A reply received after
+the deadline fails even if the rectangle is stable. A blocked renderer
+can still delay return. Successful observations report the remaining
+time before releasing the element. Cleanup errors still fail the step.
 
 Use `ex.goto(url)` for a known server-rendered destination that needs a fresh
 document. It skips the router probe. Use `ex.open(route, intent=None)`

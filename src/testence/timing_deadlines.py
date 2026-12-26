@@ -8,6 +8,7 @@ from typing import Any
 OPERATIONS = frozenset(
     {
         "expect_visible",
+        "expect_settled",
         "expect_hidden",
         "expect_text",
         "expect_count",

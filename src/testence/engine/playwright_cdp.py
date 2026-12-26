@@ -82,7 +82,8 @@ _ENABLED_POLL_MS = (15,) * 6 + (30,) * 3 + (60,) * 2 + (120,) * 10
 #: well under a second; recorded video can take a few. ``TESTENCE_CLOSE_DEADLINE_S``
 #: overrides it for a slow host.
 _CLOSE_DEADLINE_S = 20.0
-_EARLY_TEXT_WINDOWS = (15, 85)
+_DEFAULT_TEXT_PREFIX = (15, 85)
+_EARLY_TEXT_WINDOWS = _DEFAULT_TEXT_PREFIX
 # Playwright 1.62 admits 500 ms polling once a wait reaches 2500 ms.
 # Limit the number of additional reads even for caller budgets above 10 s.
 _LONG_VISIBILITY_MS = 2450
@@ -90,8 +91,13 @@ _LONG_VISIBILITY_WINDOWS = (_LONG_VISIBILITY_MS,) * 3
 # The 1.49.0 driver polls at 0, 20, 70, 170 and 270 ms, then every
 # 500 ms. Bound the last gap in each slice and cap extra calls at 10 s.
 _FIXED_BACKOFF_WINDOWS = (375,) * 21
-_VISIBILITY_WINDOWS = (100,) * 3 + (250,) * 6 + _LONG_VISIBILITY_WINDOWS
-_FIXED_VISIBLE_WINDOWS = (100,) * 3 + (250,) * 6 + _FIXED_BACKOFF_WINDOWS
+_SHORT_WINDOWS = (100,) * 3 + (250,) * 6
+_VISIBILITY_WINDOWS = _SHORT_WINDOWS + _LONG_VISIBILITY_WINDOWS
+_FIXED_VISIBLE_WINDOWS = _SHORT_WINDOWS + _FIXED_BACKOFF_WINDOWS
+_TEXT_WINDOWS = _EARLY_TEXT_WINDOWS + _VISIBILITY_WINDOWS[1:]
+_FIXED_TEXT_WINDOWS = _EARLY_TEXT_WINDOWS + _FIXED_VISIBLE_WINDOWS[1:]
+# At 245 ms the 1.62 driver keeps 20 ms polls for delayed outcomes.
+_OUTCOME_WINDOWS = (100,) * 3 + (245,) + (250,) * 5
 #: Any scheme means the caller addressed a document directly: http(s), file, data,
 #: about. Matching only "http"/"file:" prefixed base_url onto everything else.
 _URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -266,9 +272,17 @@ _SETTLED_JS = """(element, timeout) => new Promise((resolve) => {
   let previous = null;
   let frames = 0;
   let done = false;
-  const finish = (result) => { if (!done) { done = true; resolve(result); } };
+  let pending;
+  const finish = (result) => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    cancelAnimationFrame(pending);
+    resolve(result);
+  };
   const deadline = performance.now() + timeout;
-  setTimeout(() => {
+  const timer = setTimeout(() => {
+    if (done) return;
     const last = box();
     finish({ok: false, rect: last, viewport: viewport(),
       reason: !inside(last) ? "outside" : (frames < 2 ? "frames" : "moving")});
@@ -277,14 +291,14 @@ _SETTLED_JS = """(element, timeout) => new Promise((resolve) => {
     if (done) return;
     frames += 1;
     const current = box();
-    if (same(previous, current) && inside(current)) {
+    if (same(previous, current) && inside(current) && performance.now() <= deadline) {
       finish({ok: true, rect: current, viewport: viewport(), frames});
       return;
     }
     previous = current;
-    if (performance.now() < deadline) requestAnimationFrame(frame);
+    if (performance.now() < deadline) pending = requestAnimationFrame(frame);
   };
-  requestAnimationFrame(frame);
+  pending = requestAnimationFrame(frame);
 })"""
 
 
@@ -1899,13 +1913,15 @@ class PlaywrightCdpEngine(Engine):
         fixed = plain and has_fixed_visibility_backoff(locator)
         if plain and not text:
             windows: tuple[int, ...] = _FIXED_VISIBLE_WINDOWS if fixed else _VISIBILITY_WINDOWS
+        elif not text:
+            windows = _OUTCOME_WINDOWS if outcome else _SHORT_WINDOWS
+        elif plain and _EARLY_TEXT_WINDOWS is _DEFAULT_TEXT_PREFIX:
+            windows = _FIXED_TEXT_WINDOWS if fixed else _TEXT_WINDOWS
         else:
-            # Text often changes just after the first selector lookup.
-            early = _EARLY_TEXT_WINDOWS if text else (100,)
-            # At 245 ms the 1.62 driver keeps 20 ms polls for delayed outcomes.
-            first_late = 245 if outcome else 250
+            # The paired text experiment can override only the early probes.
             tail = (_FIXED_BACKOFF_WINDOWS if fixed else _LONG_VISIBILITY_WINDOWS) if plain else ()
-            windows = (*early, 100, 100, first_late, 250, 250, 250, 250, 250, *tail)
+            short = _OUTCOME_WINDOWS if outcome else _SHORT_WINDOWS
+            windows = _EARLY_TEXT_WINDOWS + short[1:] + tail
         probes = (0, 0, 0)
         for window in windows:
             if remaining <= window or (window == _LONG_VISIBILITY_MS and remaining < 2500):
@@ -2094,20 +2110,43 @@ class PlaywrightCdpEngine(Engine):
 
         Settled means the same ``getBoundingClientRect`` in two consecutive animation
         frames, inside the viewport: a drawer still sliding in, or a panel mid-way
-        through its transition, measures a size it never keeps. The frames are
-        counted in the page, in one round trip; a page that paints no frames (a
-        hidden tab) fails at the deadline instead of hanging.
+        through its transition, measures a size it never keeps. Count frames in
+        the page and check delivery against the original host deadline.
         """
         timeout = timeout_ms or self.timeout_ms
-        with self._timed("expect_settled", target.describe()):
-            started = time.monotonic()
+        with self._timed("expect_settled", target.describe()) as record:
+            deadline = time.monotonic() + timeout / 1000
             locator = self._locate(target)
             try:
-                locator.wait_for(state="visible", timeout=timeout)
+                locator.wait_for(
+                    state="visible",
+                    timeout=self._remaining_read_budget(deadline, timeout, "visibility"),
+                )
             except PlaywrightTimeoutError as exc:
                 raise AssertionError(f"target did not become visible: {target.describe()}") from exc
-            remaining = max(int(timeout - (time.monotonic() - started) * 1000), 1)
-            result = locator.evaluate(_SETTLED_JS, remaining, timeout=timeout)
+            # Locator.evaluate resolves a handle first, but its JS argument is
+            # already fixed by then. Charge that lookup before starting the timer.
+            element = None
+            try:
+                remaining = self._remaining_read_budget(deadline, timeout, "settled box")
+                element = locator.element_handle(timeout=remaining)
+                remaining = self._remaining_read_budget(deadline, timeout, "animation frames")
+                result = element.evaluate(_SETTLED_JS, remaining)
+                received = time.monotonic()
+                if (
+                    result.get("ok")
+                    and timeout > 0
+                    and _late_confirmation(record, timeout, deadline, received)
+                ):
+                    raise PlaywrightTimeoutError("late settled box confirmation")
+            except PlaywrightTimeoutError as exc:
+                raise AssertionError(
+                    f"{target.describe()} did not settle within {timeout} ms"
+                ) from exc
+            finally:
+                # A cleanup timeout is a transport failure, not a moving box.
+                if element is not None:
+                    element.dispose()
             if not result.get("ok"):
                 rect = result.get("rect") or {}
                 viewport = result.get("viewport") or {}
@@ -2133,12 +2172,12 @@ class PlaywrightCdpEngine(Engine):
     # environment failure (the rule expect_text and expect_visible follow).
 
     def _assert_state(
-        self, op: str, detail: str, timeout_ms: int, check: Callable[[], None]
+        self, op: str, detail: str, timeout_ms: int, check: Callable[[float], None]
     ) -> None:
         with self._timed(op, detail) as record:
             deadline = time.monotonic() + timeout_ms / 1000
             try:
-                check()
+                check(deadline)
             except AssertionError as exc:
                 # Playwright appends its call log; the first lines carry the verdict.
                 lines = [line for line in str(exc).splitlines() if line.strip()]
@@ -2154,9 +2193,11 @@ class PlaywrightCdpEngine(Engine):
     def expect_hidden(self, target: Target, timeout_ms: int | None = None) -> None:
         timeout = timeout_ms or self.timeout_ms
 
-        def check() -> None:
+        def check(deadline: float) -> None:
             try:
-                self._wait_for_visibility(self._locate(target), timeout, "hidden")
+                locator = self._locate(target)
+                remaining = self._remaining_read_budget(deadline, timeout, "hidden")
+                self._wait_for_visibility(locator, remaining, "hidden")
             except PlaywrightTimeoutError as exc:
                 raise AssertionError(f"target did not become hidden within {timeout} ms") from exc
             except PlaywrightError as exc:
@@ -2170,10 +2211,11 @@ class PlaywrightCdpEngine(Engine):
     def expect_value(self, target: Target, value: str, timeout_ms: int | None = None) -> None:
         timeout = timeout_ms or self.timeout_ms
 
-        def check() -> None:
+        def check(deadline: float) -> None:
             locator = self._locate(target)
             self._wait_for_state(
                 timeout,
+                deadline,
                 f"value did not match within {timeout} ms",
                 lambda ms: locator.input_value(timeout=ms) == value,
                 lambda ms: pw_expect(locator).to_have_value(value, timeout=ms),
@@ -2227,11 +2269,15 @@ class PlaywrightCdpEngine(Engine):
         """Check exact value and visibility together, preserving strict locator semantics."""
         timeout = timeout_ms or self.timeout_ms
 
-        def check() -> None:
-            deadline = time.monotonic() + timeout / 1000
+        def check(deadline: float) -> None:
             locator = self._locate(target)
             index = 0
+            status = "no observation"
             while True:
+                # evaluate_all has no timeout. Never start a new round trip
+                # after lookup or the previous browser pause consumed the budget.
+                if timeout > 0 and time.monotonic() >= deadline:
+                    raise AssertionError(f"visible field value not confirmed ({status})")
                 status = locator.evaluate_all(self._VISIBLE_VALUE, value)
                 if status == "matched":
                     return
@@ -2362,21 +2408,25 @@ class PlaywrightCdpEngine(Engine):
     def expect_count(self, target: Target, count: int, timeout_ms: int | None = None) -> None:
         timeout = timeout_ms or self.timeout_ms
 
-        def check() -> None:
+        def check(deadline: float) -> None:
             locator = self._locate(target)
             # A native count may select the first of several matching frames.
             # Keep frame resolution strict even in a trace or short wait.
             native = self._scope is None and (timeout < 500 or self._tracing)
             if native or type(count) is not int or count < 0:
-                pw_expect(locator).to_have_count(count, timeout=timeout)
+                ms = self._remaining_state_budget(deadline, timeout, "count")
+                pw_expect(locator).to_have_count(count, timeout=ms)
                 return
             try:
                 if count:
                     # In one selector resolution, item N must exist and be last.
                     last = locator.nth(count - 1).and_(locator.last)
-                    self._wait_for_visibility(last, timeout, "attached")
+                    remaining = self._remaining_read_budget(deadline, timeout, "count")
+                    self._wait_for_visibility(last, remaining, "attached")
                 else:
-                    self._wait_for_visibility(locator.first, timeout, "detached")
+                    first = locator.first
+                    remaining = self._remaining_read_budget(deadline, timeout, "count")
+                    self._wait_for_visibility(first, remaining, "detached")
             except PlaywrightTimeoutError as exc:
                 raise AssertionError(f"count did not match within {timeout} ms") from exc
             except PlaywrightError as exc:
@@ -2411,14 +2461,19 @@ class PlaywrightCdpEngine(Engine):
             "expect_enabled" if enabled else "expect_disabled",
             target.describe(),
             timeout,
-            lambda: self._wait_for_enabled(self._locate(target), enabled, timeout),
+            lambda deadline: self._wait_for_enabled(
+                self._locate(target), enabled, timeout, deadline
+            ),
         )
 
-    def _wait_for_enabled(self, locator: Locator, enabled: bool, timeout_ms: int) -> None:
+    def _wait_for_enabled(
+        self, locator: Locator, enabled: bool, timeout_ms: int, deadline: float
+    ) -> None:
         state = "enabled" if enabled else "disabled"
         # A missing target never supplies evidence that the control is disabled.
         self._wait_for_state(
             timeout_ms,
+            deadline,
             f"target did not become {state} within {timeout_ms} ms",
             lambda ms: (
                 locator.is_enabled(timeout=ms) if enabled else locator.is_disabled(timeout=ms)
@@ -2427,9 +2482,16 @@ class PlaywrightCdpEngine(Engine):
             locator_errors_as_assertions=False,
         )
 
+    def _remaining_state_budget(self, deadline: float, budget: int, phase: str) -> int:
+        try:
+            return self._remaining_read_budget(deadline, budget, phase)
+        except PlaywrightTimeoutError as exc:
+            raise AssertionError(f"no confirmation within {budget} ms") from exc
+
     def _wait_for_state(
         self,
         timeout_ms: int,
+        deadline: float,
         failure: str,
         read: Callable[[int], bool],
         native: Callable[[int], None],
@@ -2437,8 +2499,7 @@ class PlaywrightCdpEngine(Engine):
         locator_errors_as_assertions: bool = True,
     ) -> None:
         """Check the same strict locator under one deadline, including driver time."""
-        deadline = time.monotonic() + timeout_ms / 1000
-        remaining = timeout_ms
+        remaining = self._remaining_state_budget(deadline, timeout_ms, "state")
         if timeout_ms >= 500 and not self._tracing:
             pending = False
             for gap in _ENABLED_POLL_MS:
@@ -2464,10 +2525,14 @@ class PlaywrightCdpEngine(Engine):
                     ):
                         raise AssertionError(str(exc)) from exc
                     raise
-                pause = min(gap, remaining) - (time.monotonic() - before) * 1000
+                now = time.monotonic()
+                if now >= deadline:
+                    raise AssertionError(failure)
+                pause = min((deadline - now) * 1000, gap - (now - before) * 1000)
                 if pause > 0:
                     self._require_page().wait_for_timeout(pause)
-                remaining = math.ceil((deadline - time.monotonic()) * 1000)
+                    now = time.monotonic()
+                remaining = math.ceil((deadline - now) * 1000)
                 if remaining <= 0:
                     raise AssertionError(failure)
         # Preserve native diagnostics, one operation in traces and the long
@@ -2482,10 +2547,11 @@ class PlaywrightCdpEngine(Engine):
     ) -> None:
         timeout = timeout_ms or self.timeout_ms
 
-        def check() -> None:
+        def check(deadline: float) -> None:
             locator = self._locate(target)
             self._wait_for_state(
                 timeout,
+                deadline,
                 f"checked state did not match within {timeout} ms",
                 lambda ms: locator.is_checked(timeout=ms) is checked,
                 lambda ms: pw_expect(locator).to_be_checked(checked=checked, timeout=ms),
@@ -2503,10 +2569,11 @@ class PlaywrightCdpEngine(Engine):
     ) -> None:
         timeout = timeout_ms or self.timeout_ms
 
-        def check() -> None:
+        def check(deadline: float) -> None:
             locator = self._locate(target)
             self._wait_for_state(
                 timeout,
+                deadline,
                 f"attribute did not match within {timeout} ms",
                 lambda ms: value is not None and locator.get_attribute(name, timeout=ms) == value,
                 lambda ms: pw_expect(locator).to_have_attribute(name, value, timeout=ms),
@@ -2545,15 +2612,17 @@ class PlaywrightCdpEngine(Engine):
             "expect_url",
             detail,
             timeout,
-            lambda: self._wait_for_url(expected, timeout),
+            lambda deadline: self._wait_for_url(expected, timeout, deadline),
         )
 
-    def _wait_for_url(self, expected: str | re.Pattern[str], timeout_ms: int) -> None:
+    def _wait_for_url(
+        self, expected: str | re.Pattern[str], timeout_ms: int, deadline: float
+    ) -> None:
         page = self._require_page()
         if timeout_ms < 500 or self._tracing:
-            pw_expect(page).to_have_url(expected, timeout=timeout_ms)
+            ms = self._remaining_state_budget(deadline, timeout_ms, "URL")
+            pw_expect(page).to_have_url(expected, timeout=ms)
             return
-        deadline = time.monotonic() + timeout_ms / 1000
 
         def budget() -> int:
             remaining = math.ceil((deadline - time.monotonic()) * 1000)
@@ -2568,12 +2637,12 @@ class PlaywrightCdpEngine(Engine):
 
         # A navigation event can wake us early. Only a fresh native expectation
         # on the top-level page can confirm a match, even for the current URL.
-        if not matches(page.url):
+        if not matches(page.url) and (event_budget := budget() - 150) > 0:
             try:
                 page.wait_for_event(
                     "framenavigated",
                     predicate=lambda frame: frame == page.main_frame and matches(frame.url),
-                    timeout=min(1500, timeout_ms - 150),
+                    timeout=min(1500, event_budget),
                 )
             except PlaywrightTimeoutError:
                 pass
