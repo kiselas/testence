@@ -82,6 +82,7 @@ _ENABLED_POLL_MS = (15,) * 6 + (30,) * 3 + (60,) * 2 + (120,) * 10
 #: well under a second; recorded video can take a few. ``TESTENCE_CLOSE_DEADLINE_S``
 #: overrides it for a slow host.
 _CLOSE_DEADLINE_S = 20.0
+_EARLY_TEXT_WINDOWS = (15, 85)
 # Playwright 1.62 admits 500 ms polling once a wait reaches 2500 ms.
 # Limit the number of additional reads even for caller budgets above 10 s.
 _LONG_VISIBILITY_MS = 2450
@@ -1859,7 +1860,7 @@ class PlaywrightCdpEngine(Engine):
         # debounced and server-driven UI. Bound the total number of calls.
         # A text update often lands just after the first selector lookup.
         # Split the first window so a fresh read can begin before backoff.
-        early = (15, 85) if text else (100,)
+        early = _EARLY_TEXT_WINDOWS if text else (100,)
         # Playwright 1.62 backs off to 50 ms for a 250 ms budget.
         # Keep one more window at 20 ms polls for delayed outcomes,
         # then return to the cheaper cadence for long waits.

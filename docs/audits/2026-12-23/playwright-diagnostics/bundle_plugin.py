@@ -130,8 +130,13 @@ def pytest_collection_finish(session):
     require(folder.resolve().parent == output.resolve() and folder.is_dir())
     mode = os.environ["S8293_MODE"]
     manifest = "bundle.json"
-    if "S8371_DASHBOARD" in os.environ:
-        require(os.environ["S8371_DASHBOARD"] == "1" and __debug__)
+    probes = [key for key in ("S8371_DASHBOARD", "S8375_POLL") if key in os.environ]
+    if probes:
+        require(len(probes) == 1 and __debug__)
+        if probes[0] == "S8375_POLL":
+            require(os.environ["S8375_POLL"] in ("split", "paced"))
+        else:
+            require(os.environ["S8371_DASHBOARD"] == "1")
         require(mode == "pairedcss" and os.environ.get("S8305_ARM") == "shell-port")
         require(
             all(
@@ -176,6 +181,10 @@ def pytest_collection_finish(session):
                             from dashboard_clock import install as watch_dashboard
 
                             watch_dashboard(session, folder)
+                        if "S8375_POLL" in os.environ:
+                            from poll_probe import install as watch_polls
+
+                            watch_polls(session, folder, os.environ["S8375_POLL"])
                         if os.environ.get("S8342_QR") == "1":
                             from qr_session import install as compare_qr
 

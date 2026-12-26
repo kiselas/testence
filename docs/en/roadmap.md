@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-375](../audits/2026-12-23/playwright-diagnostics/text-polls.md) · Across six NextDish runs, 101 of 475 text checks
+accounted for 84.2% of the time inside `send` for text assertions.
+An opt-in probe will compare polling counts, driver CPU and elapsed time.
+The default schedule is unchanged. No speedup has been measured.
+
 [S8-374](../audits/2026-12-23/collection-guard/typed-scope.md) · Strict UI review reuses
 attempt membership within one pass. Each 1,000-variant archive
 suggests 3,000 redundant scope lookups. Malformed parameter maps
