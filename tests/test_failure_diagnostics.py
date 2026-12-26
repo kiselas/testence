@@ -185,18 +185,18 @@ def test_match_summary_uses_one_isolated_read_in_the_active_frame(ex, monkeypatc
     frame.evaluate("""() => Object.defineProperty(HTMLElement.prototype, "innerText",
         {get: () => "page override"}) && true""")
     reads = []
-    original = Locator.get_attribute
+    original = Locator.input_value
 
     def read(self, *args, **kwargs):
-        reads.append(args)
+        reads.append((args, kwargs))
         return original(self, *args, **kwargs)
 
-    monkeypatch.setattr(Locator, "get_attribute", read)
+    monkeypatch.setattr(Locator, "input_value", read)
     target = Target("role", "button")
     with engine.frame(Target("css", "iframe")):
         reads.clear()
         assert "2 elements match (nth=0: 'One', nth=1: 'Two')" in engine.describe_matches(target)
-        assert reads == [("data-scan",)]
+        assert reads == [((), {"timeout": 500})]
         frame.set_content("<button>New</button>")
         assert engine.describe_matches(target) == "1 element matches, showing 'New'"
     assert engine.describe_matches(target) == "1 element matches, showing 'Outer'"

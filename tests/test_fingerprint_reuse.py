@@ -585,20 +585,20 @@ def test_role_capture_uses_native_name_and_one_isolated_read(browser, monkeypatc
       document.querySelector("article").attachShadow({mode:"open"}).innerHTML =
        '<button id=second aria-label=Save>Second</button>'
       </script>""")
-    original = Locator.get_attribute
+    original = Locator.input_value
     reads = []
 
-    def record(locator, name, **kwargs):
-        reads.append(name)
-        return original(locator, name, **kwargs)
+    def record(locator, **kwargs):
+        reads.append(kwargs)
+        return original(locator, **kwargs)
 
-    monkeypatch.setattr(Locator, "get_attribute", record)
+    monkeypatch.setattr(Locator, "input_value", record)
     for expected in ("main", "second", None):
         reference = browser._locate(SAVE).evaluate_all(browser._FIRST_FINGERPRINT) or {}
         assert reference.get("id") == expected
         reads.clear()
         assert browser.element_fingerprint(SAVE) == reference
-        assert reads == ["data-scan"]
+        assert reads == [{"timeout": 500}]
         if expected:
             page.locator("#" + expected).evaluate("el=>el.remove()")
     page.set_content("<button>Save</button>")
@@ -621,7 +621,7 @@ def test_failed_role_capture_never_falls_back(browser, monkeypatch, damage):
             raise RuntimeError("destroyed")
         return '{"id":"obsolete"}' if damage == "malformed" else ""
 
-    monkeypatch.setattr(Locator, "get_attribute", broken)
+    monkeypatch.setattr(Locator, "input_value", broken)
     monkeypatch.setattr(Locator, "evaluate_all", lambda *a, **kw: pytest.fail("replayed"))
     assert browser.element_fingerprint(SAVE) == {}
     assert calls == ["read"]
@@ -741,7 +741,7 @@ def test_scoped_diagnostic_never_replays_after_context_loss(browser, monkeypatch
         calls.append("scan")
         raise RuntimeError("execution context destroyed")
 
-    monkeypatch.setattr(Locator, "get_attribute", broken)
+    monkeypatch.setattr(Locator, "input_value", broken)
     monkeypatch.setattr(Locator, "evaluate_all", lambda *args: pytest.fail("replayed"))
     assert browser.element_fingerprint(target) == {}
     assert calls == ["scan"]
@@ -778,20 +778,20 @@ def test_complex_row_fields_preserve_the_native_scope(browser, monkeypatch, css)
     owner = Target("css", '.row:has(b:text-is("Order"))')
     target = Target("css", css, within=owner)
     original = browser._locate(target)
-    read = Locator.get_attribute
+    read = Locator.input_value
     calls = []
 
     def spy(self, *args, **kwargs):
-        calls.append(args)
+        calls.append((args, kwargs))
         return read(self, *args, **kwargs)
 
-    monkeypatch.setattr(Locator, "get_attribute", spy)
+    monkeypatch.setattr(Locator, "input_value", spy)
     for expected in ("outer", "inner", "second", "shadow", None):
         reference = original.evaluate_all(browser._FIRST_FINGERPRINT) or {}
         assert reference.get("id") == expected
         calls.clear()
         assert browser.element_fingerprint(target) == reference
-        assert calls == [("data-scan",)]
+        assert calls == [((), {"timeout": 500})]
         if expected:
             original.first.evaluate("el => el.closest('.actions').remove()")
 
@@ -852,14 +852,14 @@ def test_row_diagnostic_tracks_nested_matches_and_replacement(browser, monkeypat
     owner = Target("css", target.value.removesuffix(" .status"))
     row = browser._locate(owner)
     locator = browser._locate(target)
-    read = Locator.get_attribute
+    read = Locator.input_value
     queries = []
 
     def spy(self, *args, **kwargs):
         queries.append(self)
         return read(self, *args, **kwargs)
 
-    monkeypatch.setattr(Locator, "get_attribute", spy)
+    monkeypatch.setattr(Locator, "input_value", spy)
 
     def verify(expected_id):
         reference = locator.evaluate_all(browser._FIRST_FINGERPRINT) or {}
@@ -952,20 +952,20 @@ def test_scoped_row_diagnostics_use_live_fields_in_native_order(
     owner = Target("css", '.columns > div:last-child .row:has(b:text-is("Wanted"))')
     target = Target(kind, value, name=name, within=owner)
     original = browser._locate(target)
-    read = Locator.get_attribute
+    read = Locator.input_value
     calls = []
 
     def spy(self, *args, **kwargs):
-        calls.append(args)
+        calls.append((args, kwargs))
         return read(self, *args, **kwargs)
 
-    monkeypatch.setattr(Locator, "get_attribute", spy)
+    monkeypatch.setattr(Locator, "input_value", spy)
     for expected in ("first", "second", "shadow", None):
         reference = original.evaluate_all(browser._FIRST_FINGERPRINT) or {}
         assert reference.get("id") == (f"{prefix}-{expected}" if expected else None)
         calls.clear()
         assert browser.element_fingerprint(target) == reference
-        assert calls == [("data-scan",)]
+        assert calls == [((), {"timeout": 500})]
         if expected:
             original.first.evaluate("el => el.closest('.row').remove()")
 
@@ -1004,7 +1004,7 @@ def test_interrupted_scoped_row_is_never_replayed(browser, monkeypatch):
         calls.append("scan")
         raise RuntimeError("interrupted")
 
-    monkeypatch.setattr(Locator, "get_attribute", stop)
+    monkeypatch.setattr(Locator, "input_value", stop)
     monkeypatch.setattr(Locator, "evaluate_all", lambda *a: pytest.fail("replayed"))
     assert browser.element_fingerprint(target) == {}
     assert calls == ["scan"]

@@ -388,7 +388,9 @@ class Actions:
         fingerprint, reason = self._fingerprint(
             intent,
             target,
-            private_field=private_field or selection,
+            private_field=private_field
+            or selection
+            or (_operation is not None and _operation.method == "fill"),
             snapshot=_operation.snapshot if _operation else None,
         )
         if reason == "stored":
@@ -443,7 +445,8 @@ class Actions:
         if not fingerprint:
             return None, "empty"
         if private_field:
-            # A textarea may contain its initial value, a select its option labels.
+            # Text can include initial textarea content, a filled editable
+            # element's live value, or the labels of select options.
             fingerprint = {**fingerprint, "text": ""}
         if self.store is not None:
             # Remember what "working" looked like: the only baseline a heal

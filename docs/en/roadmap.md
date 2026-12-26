@@ -1,5 +1,19 @@
 # Roadmap
 
+[S8-325](../audits/2026-12-23/playwright-diagnostics/post-action.md) · A fresh isolated fingerprint now uses two selector
+branches. Across 2,880 synthetic reads, total time fell by 14.19%
+on Chromium and 13.07% on Headless Shell. Diagnostic text no longer
+travels in the attribute exposed by Playwright's node preview. Fresh
+post-fill fingerprints omit text in the ledger and the store.
+In NextDish, diagnostic time across 1,136 actions fell by 1.51% and
+8.85% respectively. Two extra empty reads after clicks in Shell
+remain unresolved in the strict fingerprint comparison.
+
+[S8-326](../audits/2026-12-23/playwright-diagnostics/read-deadline.md) · Reject the combined text and diagnostic deadline.
+An expensive diagnostic caused 12 false failures across 198 edge cases.
+[S8-327](../audits/2026-12-23/collection-guard/actor-writes.md) caught all five test client substitutions in two
+browser contexts during independent review with a pinned plan.
+
 [S8-320](../audits/2026-12-23/collection-guard/review-actions.md) · Review with `--ui-plan` now flags test client writes
 from the beginning of a reviewed sequence until the visible result.
 It caught 416 of 416 injected POSTs and produced no new errors for

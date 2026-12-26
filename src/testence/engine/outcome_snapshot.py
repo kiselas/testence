@@ -18,11 +18,26 @@ from testence.engine.protocol import Target
 # Every or_ arm runs synchronously in the same isolated selector world.
 # Only Playwright decides visibility, including open shadow roots. Each
 # matching arm records its index and returns no nodes. The final arm emits
-# one detached element so get_attribute reads the completed result without
-# re-reading the page. No page nodes or results survive a completed query.
+# one detached element. Keep text in a value property, never an attribute:
+# Playwright's pw:api preview includes attributes before Testence can redact.
+# Fingerprints fill the detached input from the second arm in the same query.
 SELECTOR = """(() => {
-    let events, count;
+    let events, count, sample;
     function queryAll(root, token) {
+        if (token === 'sample') {
+            sample = root.createElement("input");
+            queueMicrotask(() => { sample = undefined; });
+            return [sample];
+        }
+        if (token === 'fingerprint') {
+            sample.value = JSON.stringify((__CURRENT_FINGERPRINT__)(root));
+            return [];
+        }
+        if (token === 'ancestors') {
+            const result = [];
+            for (let p = root; (p = p.parentElement || p.getRootNode().host);) result.push(p);
+            return result;
+        }
         if (token === 'start' || token === 'preview') {
             events = [];
             count = token === 'preview' ? 0 : undefined;
@@ -30,20 +45,11 @@ SELECTOR = """(() => {
         }
         if (!events) throw new Error('incomplete outcome scan');
         if (token === 'end' || token === 'summary') {
-            const result = root.createElement("span");
-            const data = count === undefined ? events.join(",") : JSON.stringify([count, events]);
-            result.setAttribute("data-scan", data);
+            const result = root.createElement(token === 'end' ? "span" : "input");
+            if (token === 'end') result.setAttribute("data-scan", events.join(","));
+            else result.value = JSON.stringify([count, events]);
             events = undefined;
             return [result];
-        }
-        if (token === 'ancestors') {
-            const result = [];
-            for (let p = root; (p = p.parentElement || p.getRootNode().host);) result.push(p);
-            return result;
-        }
-        if (token === 'fingerprint') {
-            events.push(JSON.stringify((__CURRENT_FINGERPRINT__)(root)));
-            return [];
         }
         if (count === undefined) events.push(token);
         else if (++count <= 3) events.push(root.innerText ?? null);
@@ -110,7 +116,7 @@ def describe(scope: Page | FrameLocator, locator: Locator) -> tuple[int, list[st
         .or_(locator.locator("testence_scan=match"))
         .or_(scope.locator("testence_scan=summary"))
     )
-    raw = scan.get_attribute("data-scan", timeout=500)
+    raw = scan.input_value(timeout=500)
     if raw is None:
         raise ValueError("missing match summary")
     count, texts = json.loads(raw)
@@ -180,10 +186,8 @@ def fingerprint(scope: Page, locator: Locator, css: str | None = None) -> object
         row, marker, field = parts.groups()
         rows = _rows(scope, row, marker)
         locator = rows.locator(field).and_(scope.locator(field)) if field else rows
-    scan = (
-        scope.locator("testence_scan=start")
-        .or_(locator.first.locator("testence_scan=fingerprint"))
-        .or_(scope.locator("testence_scan=end"))
+    scan = scope.locator("testence_scan=sample").or_(
+        locator.first.locator("testence_scan=fingerprint")
     )
-    raw = scan.get_attribute("data-scan", timeout=500)
+    raw = scan.input_value(timeout=500)
     return json.loads(raw) if raw else None

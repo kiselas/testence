@@ -41,16 +41,14 @@ def exercise(engine, writer, url, mode, index):
     case = f"{mode}-{index}"
     actions = Actions(engine, writer, case)
     actions.goto(f"{url}?mode={mode}")
-    original = Locator.get_attribute
     faults = []
 
-    def fail_read(locator, name, *args, **kwargs):
-        if name == "data-scan":
-            faults.append(1)
-            raise PlaywrightTimeout("Synthetic failure inside diagnostic scan")
-        return original(locator, name, *args, **kwargs)
+    def fail_read(locator, *, timeout):
+        assert timeout == 500
+        faults.append(1)
+        raise PlaywrightTimeout("Synthetic failure inside diagnostic scan")
 
-    with patch.object(Locator, "get_attribute", fail_read) if mode == "fault" else nullcontext():
+    with patch.object(Locator, "input_value", fail_read) if mode == "fault" else nullcontext():
         actions.click(SAVE)
     assert len(faults) == int(mode == "fault")
     actions.expect_hidden(DIALOG)
@@ -106,6 +104,7 @@ def series(folder, channel):
         assert claim["outcome"] == ("failed" if mode == "broken" else "passed")
         assert click["seq"] < hidden["seq"] < claim["seq"]
         outcome = result[click["seq"]]
+        assert click.get("fingerprint_status") == {"empty": "empty", "raised": "error"}.get(outcome)
         if mode in ("sync", "broken"):
             assert outcome == "empty"
         elif mode == "fault":

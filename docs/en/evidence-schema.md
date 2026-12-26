@@ -125,6 +125,16 @@ It cannot establish who produced the evidence.
 
 ## Element fingerprints
 
+After `fill`, a fresh fingerprint has empty `text`. Initial textarea
+content and the new text in an editable element can both be private.
+Use a bound value check for the form result. A stored baseline or an
+old ledger can still contain text captured by an earlier release.
+
+The isolated Playwright fingerprint and match summary readers now
+transfer the result without copying its payload into a DOM attribute
+shown by `DEBUG=pw:api`. Playwright logs can still include selectors,
+action arguments and page content. Treat them as private.
+
 After a successful step with a target, `step.end` can include the element's
 `fingerprint`. With `evidence.fingerprints: once`, a stored fingerprint for
 the same step and target skips the read and sets `fingerprint_kept` to `stored`.
