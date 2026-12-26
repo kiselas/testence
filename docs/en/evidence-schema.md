@@ -342,7 +342,19 @@ test name as its own address and no tags.
 
 ## Evidence pack (per failed test)
 
-Directory `runs/<run>/<test>/pack/`, plain files so any agent can read them:
+Use the run-relative `pack.dir` or `test.end.pack` in the reconciled ledger.
+Each attempt claims a fresh directory on first use. When another worker,
+variant or retry already owns the readable name, the new directory has a
+unique suffix. For attachments and recordings use the recorded `path`.
+The built-in Playwright engine creates no folder just to discard a recording.
+
+Older runs can reference one pack from multiple attempts. The reconciler
+marks the run incomplete with integrity code `shared_pack`, removes those
+ambiguous references from the read model and marks them
+`pack_unavailable: shared_pack`. Even the last manifest can include earlier
+files. Attempt results, other packs and the original ledgers are preserved.
+
+Directory `runs/<run>/<attempt-folder>/pack/` contains the following files.
 
 | file | content | token budget |
 |---|---|---|

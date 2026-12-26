@@ -27,10 +27,13 @@ import hashlib
 import json
 import mimetypes
 import os
+import re
 import secrets
+import tempfile
 import threading
 from collections.abc import Mapping
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, TextIO
@@ -59,6 +62,7 @@ _MANIFEST_CHECKPOINTS = frozenset({"run.start", "collection.end", "run.end"})
 #: When the ledger is synced to disk; see the module docstring.
 DURABILITY_MODES = ("test", "step")
 _FAILED_STATUSES = frozenset({"fail", "failed", "broken", "error"})
+_DEVICE_NAME = re.compile(r"(?i)(?:con|prn|aux|nul|(?:com|lpt)[0-9¹²³])(?:\.|$)")
 # Only independent fields, never a name/value pair or mutable user parameters.
 _BOUND_STRINGS = frozenset(
     "project_id case_id variant_id attempt_id proof_id run_id plan_digest test_digest policy_digest".split()
@@ -67,6 +71,26 @@ _BOUND_STRINGS = frozenset(
 
 class _BoundPlan(dict[str, Any]):
     """A writer-owned copy, unlike a live mapping supplied inside identity."""
+
+
+@dataclass
+class _Artifacts:
+    label: str
+    directory: Path
+    next_attachment: int = 1
+
+
+def _claim_directory(root: Path, label: str) -> Path:
+    """Keep the familiar first name, never share a folder across writers or attempts."""
+    directory = root / label
+    try:
+        directory.mkdir()
+    except FileExistsError:
+        # Atomic creation also covers other workers racing for the same visible name.
+        # Preserve relative roots on Python versions where mkdtemp returns an absolute path.
+        claimed = tempfile.mkdtemp(prefix=label[:70] + "-", dir=root)
+        directory = root / Path(claimed).name
+    return directory
 
 
 def _records_failure(kind: str, payload: Mapping[str, Any]) -> bool:
@@ -167,6 +191,7 @@ class EvidenceWriter:
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
         self._timing_sink: Callable[[dict[str, Any]], None] | None = None
         self._test_context: dict[str, dict[str, Any]] = {}
+        self._artifacts: dict[str, _Artifacts] = {}
         self._masked_bindings: dict[str, tuple[str, dict[str, Any]]] = {}
         self._recorded_inventory: set[str] = set()
         self._pytest_nodeids: dict[str, str] = {}
@@ -237,6 +262,7 @@ class EvidenceWriter:
             # A custom oracle may pass request.node.nodeid with xdist's suffix.
             self._recorded_inventory.discard(test_id)
             self._masked_bindings.pop(test_id, None)
+            self._artifacts.pop(test_id, None)
             self._failed_oracle_diffs.pop(test_id, None)
             # Only the exact active pytest ID can refer to this attempt.
             if pytest_nodeid is not None and test_id in self._test_context:
@@ -282,6 +308,7 @@ class EvidenceWriter:
             test_id = self._pytest_nodeids.get(test_id, test_id)
             self._forget_nodeids(test_id)
             self._test_context.pop(test_id, None)
+            self._artifacts.pop(test_id, None)
             self._masked_bindings.pop(test_id, None)
             self._recorded_inventory.discard(test_id)
             self._failed_oracle_diffs.pop(test_id, None)
@@ -403,6 +430,9 @@ class EvidenceWriter:
             elif not self._closed:
                 self._pending.append((kind, line, event, merged))
             if test is not None and kind == "test.start":
+                if test not in self._test_context:
+                    # Standalone writers can delimit attempts without bind_test().
+                    self._artifacts.pop(test, None)
                 if "assertions" not in payload and merged.get("assertions"):
                     self._recorded_inventory.add(test)
                 else:
@@ -562,18 +592,33 @@ class EvidenceWriter:
         return self._policy
 
     def test_dir(self, test_id: str) -> Path:
-        """Per-test directory for large artifacts (screenshots, bodies, packs)."""
+        """Return the directory claimed by this attempt, including its pytest alias."""
+        return self._artifacts_for(test_id).directory
+
+    def _artifacts_for(self, test_id: str) -> _Artifacts:
         # An artifact on disk needs the ledger that points at it.
-        self.activate()
+        if not self.active:
+            self.activate()
         with self._lock:
             test_id = self._pytest_nodeids.get(test_id, test_id)
-        redacted_id = sanitize_text(
-            test_id, secrets=self._redact_values, policy=self._policy, limit=80
-        )
-        safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in redacted_id)[:80]
-        d = self.run_dir / safe
-        d.mkdir(parents=True, exist_ok=True)
-        return d
+            # A secret learned since the first attachment can change the safe name.
+            redacted_id = sanitize_text(
+                test_id, secrets=self._redact_values, policy=self._policy, limit=80
+            )
+            safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in redacted_id)[:80]
+            safe = safe.rstrip(".") or "test"
+            lower = safe.casefold()
+            if (
+                lower in {"manifest.json", "report.html"}
+                or (lower.startswith("run") and lower.endswith(".jsonl"))
+                or _DEVICE_NAME.match(safe)
+            ):
+                safe = "test-" + safe[:75]
+            current = self._artifacts.get(test_id)
+            if current is None or current.label != safe:
+                current = _Artifacts(safe, _claim_directory(self.run_dir, safe))
+                self._artifacts[test_id] = current
+            return current
 
     def attach(
         self,
@@ -600,8 +645,6 @@ class EvidenceWriter:
             )
         kind = media_type or mimetypes.guess_type(label)[0]
         kind = kind or ("text/plain" if isinstance(data, str) else "application/octet-stream")
-        directory = self.test_dir(test_id) / "attachments"
-        directory.mkdir(exist_ok=True)
         suffix = mimetypes.guess_extension(kind) or Path(label).suffix or ".bin"
         stem = "".join(c if c.isalnum() or c in "-_" else "_" for c in Path(label).stem)[:60]
         redaction = "none"
@@ -616,8 +659,22 @@ class EvidenceWriter:
                 text, suffix=suffix, policy=self._policy, secrets=self._redact_values
             ).encode("utf-8")
             redaction = "redacted"
-        target = directory / f"{len(list(directory.iterdir())) + 1:03d}-{stem or 'file'}{suffix}"
-        target.write_bytes(raw)
+        artifacts = self._artifacts_for(test_id)
+        directory = artifacts.directory / "attachments"
+        while True:
+            with self._lock:
+                number = artifacts.next_attachment
+                if number == 1:
+                    directory.mkdir(exist_ok=True)
+                artifacts.next_attachment += 1
+            target = directory / f"{number:03d}-{stem or 'file'}{suffix}"
+            try:
+                stream = target.open("xb")
+            except FileExistsError:
+                continue
+            with stream:
+                stream.write(raw)
+            break
         fields = {
             "name": label,
             "path": target.relative_to(self.run_dir).as_posix(),

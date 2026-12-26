@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-380](../audits/2026-12-23/collection-guard/attempt-artifacts.md) · Both failures pointed to the second pack in
+63 archived retry runs. Give each attempt its own directory and flag
+ambiguous old packs. Two 1,000-case runs left 996 empty folders each.
+Playwright now requests a destination only when saving a recording.
+Retry, export and browser regression checks are pending.
+
 [S8-379](../audits/2026-12-23/collection-guard/writer-binding.md) · In each large ledger, 27,004 events repeated
 the same labels and plans as their 1,000 attempt starts. Reuse masked
 labels and flat plan copies until the binding or secrets change. Clear

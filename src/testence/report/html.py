@@ -191,7 +191,7 @@ for (const events of byTest.values()) {
       <td class="oracle-diff">${detail}</td><td></td></tr>`;
   }).join("");
   const packHtml = pack ? `<div class="pack">
-      <b>Evidence pack:</b> <code>${esc(pack.dir)}</code> ·
+      <b>Evidence pack:</b> <code>${pack.pack_unavailable === "shared_pack" ? "unavailable (shared by attempts)" : esc(pack.dir)}</code> ·
       ${Object.entries(pack.sections_est_tokens || {})
         .map(([k, v]) => `${esc(k)} ~${v} tok`).join(" · ")}
       <div class="err">${esc(pack.error)}</div></div>` : "";

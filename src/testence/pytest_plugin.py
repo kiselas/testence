@@ -2166,6 +2166,17 @@ def _testence_browser_owner(
         _engine_phase_notes(testence_writer, "", owner, "browser.worker_close", start=mark)
 
 
+def _recording_destination(
+    engine: Engine, writer: EvidenceWriter, test_id: str
+) -> Path | Callable[[], Path]:
+    from testence.engine.playwright_cdp import PlaywrightCdpEngine
+
+    # Custom engines and subclasses still receive an existing Path.
+    if type(engine) is PlaywrightCdpEngine:
+        return lambda: writer.test_dir(test_id)
+    return writer.test_dir(test_id)
+
+
 @pytest.fixture
 def testence_engine(
     request: pytest.FixtureRequest,
@@ -2271,7 +2282,7 @@ def testence_engine(
                         }
                         for entry in finish(
                             failed=bool(state["any_failed"]),
-                            directory=testence_writer.test_dir(_test_id(request.node)),
+                            directory=_recording_destination(engine, testence_writer, test_id),
                         )
                     ]
             except Exception as exc:  # noqa: BLE001 - a recording never changes the result

@@ -128,6 +128,20 @@ def test_the_failure_pack_stays_with_the_attempt_that_failed(outcome):
     assert second["failure_capture"] == {"status": "not_requested"}
 
 
+def test_two_failures_keep_separate_browser_evidence(outcome, project):
+    _, events = outcome
+    first, second = _ends(events, "test_always_fails")
+    (root,) = (project / "runs").iterdir()
+    assert first["pack"] != second["pack"]
+    for end in (first, second):
+        pack = root / end["pack"]
+        for filename in ("pack.json", "manifest.json", "events.json"):
+            document = json.loads((pack / filename).read_bytes())
+            identity = document["binding"] if filename == "events.json" else document
+            assert identity["attempt_id"] == end["attempt_id"]
+            assert identity["proof_id"] == end["proof_id"]
+
+
 def test_steps_of_a_repeat_belong_to_the_repeat(outcome):
     _, events = outcome
     first, second = _ends(events, "test_flaky_once")

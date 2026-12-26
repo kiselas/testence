@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from itertools import chain
@@ -311,6 +312,7 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     crash_errors: dict[str, list[str]] = defaultdict(list)
     damage: list[dict[str, Any]] = []
     aliases: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+    packs: dict[str, list[tuple[AttemptKey, dict[str, Any]]]] = defaultdict(list)
 
     for source in events:
         event = dict(source)
@@ -439,7 +441,13 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     history.record(event, key in terminal)
                     terminal[key] = event
         if event.get("test"):
-            attempt_events[key or _case_key(event)].append(event)
+            key = key or _case_key(event)
+            attempt_events[key].append(event)
+            if kind in ("pack", "test.end"):
+                path = event.get("dir" if kind == "pack" else "pack")
+                if isinstance(path, str) and path:
+                    name = os.path.normcase(os.path.normpath(path.replace("\\", "/")))
+                    packs[name].append((key, event))
         normalized.append(event)
 
     worker_count = len(required)
@@ -619,6 +627,17 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             verdict["assurance_reasons"].append(PYTEST_PROOF_ERROR)
             verdict["observed_required_assertions"] = 0
         terminal_event.update(verdict)
+    # Older writers reused the same folder on retries. Even the last manifest
+    # may include files left by a previous attempt. Keep the outcomes and
+    # worker handoff accounting, but never offer the files to either proof.
+    for references in packs.values():
+        owners = {(key, str(row.get("worker") or "controller")) for key, row in references}
+        if len(owners) < 2:
+            continue
+        history.error("shared_pack", "different attempts reference the same evidence pack")
+        for _, record in references:
+            record.pop("dir" if record["kind"] == "pack" else "pack", None)
+            record["pack_unavailable"] = "shared_pack"
     damage.extend(history.errors)
 
     if run_ends:

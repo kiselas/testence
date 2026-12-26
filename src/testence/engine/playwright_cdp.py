@@ -832,27 +832,42 @@ class PlaywrightCdpEngine(Engine):
     def capabilities(self) -> frozenset[str]:
         return frozenset(cap.value for cap in Capability)
 
-    def finish_recording(self, *, failed: bool, directory: Path) -> list[dict[str, str]]:
+    def finish_recording(
+        self, *, failed: bool, directory: Path | Callable[[], Path]
+    ) -> list[dict[str, str]]:
         """Save or discard this context's trace and video; return what was saved.
 
         Called once per test, before the context closes: a video is complete only
         after its page closes, so this closes the context when video is on. Files are
         written raw — DOM snapshots, network and pixels as the page showed them — and
-        the returned entries say so (``redaction: none``).
+        the returned entries say so (``redaction: none``). A directory provider
+        creates and returns the attempt folder only when a file will be saved.
         """
         saved: list[dict[str, str]] = []
         context = self._context
-        if context is None:
+        if context is None or (not self._tracing and self.video == "off"):
             return saved
-        directory.mkdir(parents=True, exist_ok=True)
+        destination: Path | None = None
+
+        def output() -> Path:
+            nonlocal destination
+            if destination is None:
+                if callable(directory):
+                    destination = directory()
+                else:
+                    directory.mkdir(parents=True, exist_ok=True)
+                    destination = directory
+            return destination
+
         if self._tracing:
-            self._tracing = False
             if self.trace == "on" or failed:
-                target = directory / "trace.zip"
+                target = output() / "trace.zip"
+                self._tracing = False
                 with self._measure("trace.stop", nested_in="recording"):
                     context.tracing.stop(path=str(target))
                 saved.append({"kind": "trace", "path": str(target), "redaction": "none"})
             else:
+                self._tracing = False
                 with self._measure("trace.stop", nested_in="recording"):
                     context.tracing.stop()
         if self.video != "off":
@@ -865,7 +880,7 @@ class PlaywrightCdpEngine(Engine):
             keep = self.video == "on" or failed
             for index, video in enumerate(videos):
                 if keep:
-                    target = directory / f"video-{index + 1}.webm"
+                    target = output() / f"video-{index + 1}.webm"
                     video.save_as(str(target))
                     saved.append({"kind": "video", "path": str(target), "redaction": "none"})
                 with suppress(Exception):
