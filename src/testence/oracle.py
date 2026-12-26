@@ -143,30 +143,47 @@ class RequestExpectation:
             raise ValueError("request correlation and GraphQL operation cannot be empty")
 
     def matches(self, record: NetRecord) -> bool:
+        return self._match(record) is True
+
+    def _match(self, record: NetRecord) -> bool | None:
+        """None means the route matched but the mutation identity was ambiguous."""
         parsed = urllib.parse.urlsplit(record.url)
         if parsed.path != self.path or record.method.upper() != self.method.upper():
             return False
         if self.origin is not None and _origin(record.url) != _origin(self.origin):
             return False
+        if self.graphql_operation is not None or self.correlation_id is not None:
+            try:
+                if not self._matches_identity(record, parsed.query):
+                    return False
+            except (ValueError, RecursionError):
+                return None
+        return bool(self.predicate(record)) if self.predicate is not None else True
+
+    def _matches_identity(self, record: NetRecord, query: str) -> bool:
         body: Any = None
         if record.request_body:
             try:
-                body = json.loads(record.request_body)
-            except ValueError:
+                body = decode_evidence(record.request_body)
+            except json.JSONDecodeError:
+                # A non-JSON request can carry a plain text correlation id.
                 body = record.request_body
         if self.graphql_operation is not None:
             if not isinstance(body, dict) or body.get("operationName") != self.graphql_operation:
                 return False
-        if self.correlation_id is not None:
-            query = urllib.parse.parse_qs(parsed.query)
-            response = record.json_body()
-            if not any(
-                _contains_scalar(candidate, self.correlation_id)
-                for candidate in (query, body, response)
-                if candidate is not None
-            ):
-                return False
-        return self.predicate(record) if self.predicate is not None else True
+        if self.correlation_id is None:
+            return True
+        if query and _contains_scalar(urllib.parse.parse_qs(query), self.correlation_id):
+            return True
+        if body is not None and _contains_scalar(body, self.correlation_id):
+            return True
+        if not record.response_body:
+            return False
+        try:
+            response = decode_evidence(record.response_body)
+        except json.JSONDecodeError:
+            return False
+        return response is not None and _contains_scalar(response, self.correlation_id)
 
 
 _MISSING = object()
@@ -693,6 +710,14 @@ def save_and_verify_state(
             _never,
         )
     )
+
+    # Keep custom matches() overrides as a filter, including for the log scan.
+    def classify(record: NetRecord) -> bool | None:
+        result = request._match(record)
+        if result and type(request).matches is not RequestExpectation.matches:
+            return request.matches(record)
+        return result
+
     mark = actions.engine.net_mark()
     actions.click(save_target, intent=f"save {name}")
     response = actions.engine.wait_for_response(
@@ -700,9 +725,18 @@ def save_and_verify_state(
         method=request.method,
         since=mark,
         timeout_ms=request_timeout_ms,
-        predicate=request.matches,
+        # Stop waiting on an ambiguous candidate too. The full log below
+        # distinguishes unreliable evidence from a missing or duplicate save.
+        predicate=lambda record: classify(record) is not False,
     )
-    records = [record for record in actions.engine.network_log()[mark:] if request.matches(record)]
+    records = []
+    ambiguous = 0
+    for record in actions.engine.network_log()[mark:]:
+        match = classify(record)
+        if match is None:
+            ambiguous += 1
+        elif match:
+            records.append(record)
     operation = {
         "path": request.path,
         "method": request.method.upper(),
@@ -711,6 +745,8 @@ def save_and_verify_state(
         "matching_requests": len(records),
         "status": response.status if response is not None else None,
     }
+    if ambiguous:
+        operation["ambiguous_requests"] = ambiguous
     tracker = getattr(actions, "_persistence", None)
     guard = (
         tracker.begin(assertion_id, actions.engine, actions.writer, actions.test_id)
@@ -731,6 +767,10 @@ def save_and_verify_state(
             0,
             0.0,
         )
+    elif ambiguous:
+        observation = OracleObservation(
+            "inconclusive", "ambiguous JSON in mutation identity", operation, 0, 0.0
+        )
     elif response is None:
         if records:
             observation = OracleObservation(
@@ -744,6 +784,10 @@ def save_and_verify_state(
             observation = OracleObservation(
                 "failed", "matching mutation was not sent", operation, 0, 0.0
             )
+    elif not records or records[0] != response:
+        observation = OracleObservation(
+            "inconclusive", "mutation response does not match the capture log", operation, 0, 0.0
+        )
     elif response.status is None:
         observation = OracleObservation(
             "inconclusive", "matching mutation response was incomplete", operation, 0, 0.0

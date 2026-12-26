@@ -457,6 +457,148 @@ def _mutation(correlation="run-7"):
 
 
 @pytest.mark.parametrize(
+    "binding,valid,ambiguous",
+    [
+        (
+            {"graphql_operation": "Save"},
+            '{"operationName":"Save"}',
+            r'{"operationName":"Preview","operation\u004eame":"Save"}',
+        ),
+        (
+            {"graphql_operation": "Save"},
+            '{"operationName":"Save"}',
+            '{"operationName":"Save","operationName":"Preview"}',
+        ),
+        (
+            {"correlation_id": "run-7"},
+            '{"id":"run-7"}',
+            '{"data":[{"id":"run-7","id":"other"}]}',
+        ),
+        (
+            {"correlation_id": "run-7"},
+            '{"id":"run-7"}',
+            '{"id":"run-7","revision":Infinity}',
+        ),
+    ],
+)
+@pytest.mark.parametrize("with_valid", [False, True])
+def test_ambiguous_candidate_cannot_prove_or_hide_a_save(binding, valid, ambiguous, with_valid):
+    request = RequestExpectation("/api/widgets", "POST", **binding)
+    good, bad = _mutation(), _mutation()
+    good.request_body, bad.request_body = valid, ambiguous
+    actions = ActionsProbe([good, bad] if with_valid else [bad])
+    reads = []
+
+    def read():
+        reads.append(True)
+        return _response(_state())
+
+    with pytest.raises(OracleInconclusive, match="ambiguous"):
+        save_and_verify_state(
+            actions,
+            SimpleNamespace(),
+            name="widget",
+            request=request,
+            read=read,
+            expected=_expected(),
+            deadline_ms=0,
+            claim_id="widget",
+            assertion_id="persisted",
+        )
+
+    assert not request.matches(bad)
+    assert actions.clicks == 1 and not reads
+    oracle, assertion = [event for _, event in actions.writer.events]
+    assert oracle["operation"]["matching_requests"] == int(with_valid)
+    assert oracle["operation"]["ambiguous_requests"] == 1
+    assert oracle["observation"]["attempts"] == 0
+    assert assertion["outcome"] == "inconclusive" and assertion["assertion_id"] == "persisted"
+
+
+@pytest.mark.parametrize("logged", [False, True])
+def test_completed_response_must_agree_with_the_post_click_log(logged):
+    actions = ActionsProbe([_mutation()])
+    different = _mutation()
+    different.response_body = '{"id":"other"}'
+    actions.engine.network_log = lambda: [different] if logged else []
+
+    with pytest.raises(OracleInconclusive, match="capture log"):
+        save_and_verify_state(
+            actions,
+            SimpleNamespace(),
+            name="widget",
+            request=RequestExpectation("/api/widgets", "POST"),
+            read=lambda: pytest.fail("unbound mutation must not read state"),
+            expected=_expected(),
+            deadline_ms=0,
+        )
+    assert actions.clicks == 1
+
+
+def test_binding_checks_respect_route_and_graphql_scope_before_correlation():
+    request = RequestExpectation(
+        "/graphql", "POST", graphql_operation="Save", correlation_id="run-7"
+    )
+    record = _mutation()
+    record.url = "https://app.example/graphql?cid=run-7"
+    record.request_body = '{"operationName":"Preview"}'
+    assert not request.matches(record)
+    record.request_body = '{"operationName":"Save"}'
+    assert request.matches(record)
+    record.url = "https://app.example/graphql"
+    assert not request.matches(record)
+
+
+def test_save_respects_an_overridden_request_filter():
+    class OnlyDeletes(RequestExpectation):
+        def matches(self, record):
+            return record.request_body == "delete"
+
+    actions = ActionsProbe([_mutation()])
+    with pytest.raises(OracleFailed, match="expected_state"):
+        save_and_verify_state(
+            actions,
+            SimpleNamespace(),
+            name="widget",
+            request=OnlyDeletes("/api/widgets", "POST"),
+            read=lambda: pytest.fail("unrelated operation must not read state"),
+            expected=_expected(),
+            deadline_ms=0,
+        )
+    assert actions.clicks == 1
+
+
+def test_correlation_from_response_must_be_unambiguous():
+    request = RequestExpectation("/api/widgets", "POST", correlation_id="run-7")
+    record = _mutation("other")
+    record.response_body = '{"id":"other","id":"run-7"}'
+    assert not request.matches(record)
+    record.response_body = '{"id":"run-7"}'
+    assert request.matches(record)
+    record.response_body = None
+    record.request_body = "run-7"
+    assert request.matches(record)
+
+
+def test_matching_route_only_needs_no_json_and_still_runs_custom_predicate(monkeypatch):
+    record = _mutation()
+    calls = []
+
+    def predicate(actual):
+        calls.append(actual)
+        return False
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("matching a route must not parse a body")
+
+    request = RequestExpectation("/api/widgets", "POST", predicate=predicate)
+    monkeypatch.setattr(oracle_module, "decode_evidence", unexpected)
+    monkeypatch.setattr(json, "loads", unexpected)
+    assert not request.matches(record)
+    assert calls == [record]
+
+
+@pytest.mark.parametrize(
     "body",
     [
         '{"id":"other","id":"widget-42"}',
