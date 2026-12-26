@@ -14,7 +14,6 @@ import os
 import socket
 import sys
 import threading
-import time
 import urllib.error
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler
@@ -43,6 +42,8 @@ HUGE = [{"n": index, "label": "x" * 40} for index in range(400)]
 
 
 class _Handler(BaseHTTPRequestHandler):
+    stopped: threading.Event
+
     def log_message(self, *args: Any) -> None:
         pass
 
@@ -66,8 +67,10 @@ class _Handler(BaseHTTPRequestHandler):
         elif self.path == "/export.zip":
             self._send(200, b"PK\x03\x04" + bytes(range(256)), "application/zip")
         elif self.path == "/slow":
-            time.sleep(1.0)
-            self._json(200, {})
+            # Keep the late response if the client fails to time out. Once
+            # teardown starts, the client has already closed the connection.
+            if not self.stopped.wait(timeout=1.0):
+                self._json(200, {})
         else:
             self._send(500, b"upstream exploded", "text/plain")
 
@@ -79,13 +82,21 @@ class _Handler(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def server() -> Iterator[str]:
-    httpd = LoopbackHTTPServer(("127.0.0.1", 0), _Handler)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    class Handler(_Handler):
+        stopped = threading.Event()
+
+    httpd = LoopbackHTTPServer(("127.0.0.1", 0), Handler)
+    # The default 500 ms poll interval dominates teardown of short-lived fixtures.
+    thread = threading.Thread(
+        target=httpd.serve_forever, kwargs={"poll_interval": 0.025}, daemon=True
+    )
     thread.start()
     try:
         yield f"http://127.0.0.1:{httpd.server_address[1]}"
     finally:
+        Handler.stopped.set()
         httpd.shutdown()
+        thread.join()
         httpd.server_close()
 
 

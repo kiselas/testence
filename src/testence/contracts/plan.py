@@ -198,15 +198,15 @@ class PlanSpec:
         if not isinstance(raw_claims, list) or not raw_claims:
             raise ContractError("planspec.claims must be a non-empty array")
         claims = tuple(_claim(item, index) for index, item in enumerate(raw_claims))
-        claim_ids = [claim.id for claim in claims]
-        if len(set(claim_ids)) != len(claim_ids):
+        claim_ids = frozenset(claim.id for claim in claims)
+        if len(claim_ids) != len(claims):
             raise ContractError("planspec.claims must have unique IDs")
 
         raw_scenarios = doc.get("scenarios")
         if not isinstance(raw_scenarios, list) or not raw_scenarios:
             raise ContractError("planspec.scenarios must be a non-empty array")
         scenarios = tuple(
-            _scenario(item, index, frozenset(claim_ids)) for index, item in enumerate(raw_scenarios)
+            _scenario(item, index, claim_ids) for index, item in enumerate(raw_scenarios)
         )
         scenario_ids = [scenario.id for scenario in scenarios]
         if len(set(scenario_ids)) != len(scenario_ids):
@@ -224,8 +224,7 @@ class PlanSpec:
         if not isinstance(raw_assertions, list):
             raise ContractError("planspec.assertions must be an array")
         assertions = tuple(
-            _assertion(item, index, frozenset(claim_ids))
-            for index, item in enumerate(raw_assertions)
+            _assertion(item, index, claim_ids) for index, item in enumerate(raw_assertions)
         )
         assertion_ids = [assertion.id for assertion in assertions]
         if len(set(assertion_ids)) != len(assertion_ids):

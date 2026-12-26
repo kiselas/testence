@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 from ._outcome_labels import OutcomeLabels
@@ -17,7 +17,7 @@ from .assurance import (
     ui_steps,
 )
 from .contracts._validation import known_fields, mapping, text
-from .contracts.plan import PlanSpec
+from .contracts.plan import AssertionSpec, PlanSpec, Scenario
 from .engine import BUILTIN_ENGINE_TYPES
 from .export import LoadedRun, Test
 from .identity import PYTEST_PROOF_ERROR, invalid_pytest_proof
@@ -79,7 +79,7 @@ def _validate_transition(
 
 
 def _validate_contexts(
-    plan: PlanSpec,
+    scopes: defaultdict[str, set[int]],
     rules: Mapping[str, Any],
     required: dict[str, str],
     predecessors: dict[str, str],
@@ -108,10 +108,7 @@ def _validate_contexts(
             if (
                 ref != item["context_from"]
                 or ref not in rules
-                or any(
-                    required[aid] in case.claims and required[ref] not in case.claims
-                    for case in plan.scenarios
-                )
+                or not scopes[required[aid]] <= scopes[required[ref]]
             ):
                 raise ValueError(f"{aid}.context_from requires a UI rule in the same scenario")
             if ref != owner and ("together" in rule or "transition_from" in rule):
@@ -131,6 +128,13 @@ def ui_rules(plan: PlanSpec) -> dict[str, Any]:
     rules = mapping((plan.extensions or {}).get("x-testence-ui", {}), "x-testence-ui")
     required = {a.id: a.claim_id for a in plan.assertions if a.required and a.oracle == "ui"}
     known_fields(rules, set(required), "x-testence-ui")
+    # Every scenario using a result must also declare the referenced claim.
+    # Use ordinals so even two cases with identical claim lists stay distinct.
+    scopes: defaultdict[str, set[int]] = defaultdict(set)
+    if rules:
+        for i, case in enumerate(plan.scenarios):
+            for claim in case.claims:
+                scopes[claim].add(i)
     predecessors: dict[str, str] = {}
     scoped = False
     for aid, raw in rules.items():
@@ -156,10 +160,7 @@ def ui_rules(plan: PlanSpec) -> dict[str, Any]:
             previous = text(spec, field, aid)
             if not actions:
                 raise ValueError(f"{aid}.{field} requires actions")
-            if previous not in required or any(
-                required[aid] in case.claims and required[previous] not in case.claims
-                for case in plan.scenarios
-            ):
+            if previous not in required or not scopes[required[aid]] <= scopes[required[previous]]:
                 raise ValueError(
                     f"{aid}.{field} must name a required UI assertion in the same scenario"
                 )
@@ -178,7 +179,7 @@ def ui_rules(plan: PlanSpec) -> dict[str, Any]:
     expected = {a.id: a.expected for a in plan.assertions}
     validate_groups(rules, required, expected)
     if scoped:
-        _validate_contexts(plan, rules, required, predecessors)
+        _validate_contexts(scopes, rules, required, predecessors)
     for aid, rule in rules.items():
         if rule["check"] == "expect_table" and expected[aid] is not None:
             raise ValueError(f"{aid}: declare the expected cells only in rows")
@@ -486,20 +487,60 @@ def _plan_issues(run: LoadedRun, plans: Sequence[PlanSpec]) -> list[list[str | t
     by_proof: dict[str, list[dict[str, Any]]] = defaultdict(list)
     by_case: dict[tuple[str, str], list[Test]] = defaultdict(list)
     recorded: dict[tuple[str, str], set[str]] = defaultdict(set)
+    active: dict[str, str] = {}
+    misbound_writes: set[str] = set()
     collected = False
     for event in run.events:
-        if proof_id := event.get("proof_id"):
+        kind = event.get("kind")
+        proof_id = event.get("proof_id")
+        if kind == "test.start" and proof_id and (worker := event.get("worker")):
+            active[worker] = proof_id
+        elif kind == "test.end":
+            active.pop(event.get("worker", ""), None)
+        elif kind == "api.request" and event.get("method") not in UI_READ_METHODS:
+            # A broken client binding must not hide a write or charge it to
+            # another worker. Do not repair the event or use it as evidence.
+            owner = active.get(event.get("worker", ""))
+            if owner and proof_id != owner:
+                misbound_writes.add(owner)
+                continue
+        if proof_id:
             by_proof[proof_id].append(event)
-            if event["kind"] == "test.start" and isinstance(event.get("plan"), dict):
+            if kind == "test.start" and isinstance(event.get("plan"), dict):
                 recorded[str(event["plan"].get("id")), str(event.get("case_id"))].add(proof_id)
-        elif not collected and event.get("kind") == "collection.end" and event.get("cases"):
+        elif not collected and kind == "collection.end" and event.get("cases"):
             collected = True
     for test in run.tests:
         by_case[test.plan_id, test.case_id].append(test)
     return [
-        _review_plan(run.project_id, plan, by_proof, by_case, recorded, run.run_id, collected)
+        _review_plan(
+            run.project_id,
+            plan,
+            by_proof,
+            by_case,
+            recorded,
+            run.run_id,
+            collected,
+            misbound_writes,
+        )
         for plan in plans
     ]
+
+
+def _scenario_specs(plan: PlanSpec) -> Iterator[tuple[Scenario, list[AssertionSpec]]]:
+    """Keep declaration order across shared claims without scanning the plan per case."""
+    if len(plan.scenarios) == 1:
+        case = plan.scenarios[0]
+        claims = set(case.claims)
+        yield case, [a for a in plan.assertions if a.required and a.claim_id in claims]
+        return
+    positions: dict[str, list[int]] = defaultdict(list)
+    for i, spec in enumerate(plan.assertions):
+        if spec.required:
+            positions[spec.claim_id].append(i)
+    for case in plan.scenarios:
+        indices = sorted(i for claim in set(case.claims) for i in positions.get(claim, ()))
+        yield case, [plan.assertions[i] for i in indices]
 
 
 def _review_plan(
@@ -510,6 +551,7 @@ def _review_plan(
     recorded: Mapping[tuple[str, str], set[str]],
     run_id: str,
     collected: bool,
+    misbound_writes: set[str],
 ) -> list[str | tuple[Test, str]]:
     rules = ui_rules(plan)
     persistence = persistence_rules(plan)
@@ -519,8 +561,7 @@ def _review_plan(
     for cid in sorted(missing_ui_claims(plan)):
         errors.append(f"{cid}: approved UI claim has no required UI assertion")
     needs_actions = any(rule.get("actions") or "context_from" in rule for rule in rules.values())
-    for case in plan.scenarios:
-        specs = [a for a in plan.assertions if a.required and a.claim_id in case.claims]
+    for case, specs in _scenario_specs(plan):
         if not any(a.oracle == "ui" for a in specs):
             errors.append(f"{case.id}: approved scenario has no required UI assertion")
         tests = by_case.get((plan.id, case.id), [])
@@ -547,6 +588,8 @@ def _review_plan(
                 errors.append((test, ": missing or changed approved UI plan"))
                 continue
             start = starts[0]
+            if test.proof_id in misbound_writes:
+                errors.append((test, ": test API write does not match the active UI attempt"))
             if invalid_pytest_proof(start, run_id, collected=collected):
                 errors.append((test, f": {PYTEST_PROOF_ERROR}"))
             if (

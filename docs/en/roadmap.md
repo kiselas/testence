@@ -1,5 +1,22 @@
 # Roadmap
 
+[S8-334](../audits/2026-12-23/collection-guard/fixture-stop.md) · Faster local server shutdown saved an average
+of 7.32 seconds in a 19-test API module. Only that fixture uses
+the shorter polling interval.
+
+[S8-332](../audits/2026-12-23/collection-guard/scenario-scale.md) · Parsing a synthetic 1,000-scenario plan fell
+from 44.4 to 10.3 ms. Listing all missing cases in an empty report took
+6.0 ms instead of 209.3. Reviewing a populated 35,000-event model
+took 60.8 ms instead of 162.1. [S8-330](../audits/2026-12-23/collection-guard/attempt-writes.md) catches a test API write with
+a missing or foreign attempt binding in independent UI review. Combined
+review time across 24 small NextDish plans rose by a paired median of 1.44%.
+
+[S8-328](../audits/2026-12-23/playwright-diagnostics/click-boundary.md) · Both buttons were removed before the delayed diagnostic
+read in a new NextDish experiment. Visible and independent checks passed.
+[S8-329](../audits/2026-12-23/playwright-diagnostics/row-scope.md) cut a synthetic 500-row flow by 11.58%, with slower small forms.
+[S8-331](../audits/2026-12-23/playwright-diagnostics/fieldset-budget.md) bounds the potential savings in NextDish.
+[S8-333](../audits/2026-12-23/playwright-diagnostics/step-budget.md) accounts for 28–37 s inside composite steps after subtracting their children.
+
 [S8-325](../audits/2026-12-23/playwright-diagnostics/post-action.md) · A fresh isolated fingerprint now uses two selector
 branches. Across 2,880 synthetic reads, total time fell by 14.19%
 on Chromium and 13.07% on Headless Shell. Diagnostic text no longer

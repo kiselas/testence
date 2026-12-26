@@ -1,5 +1,13 @@
 # Reviewing a UI test
 
+For `test API write does not match the active UI attempt`, locate
+`test.start` and `test.end` for the same `worker`. Between those events,
+each `api.request` other than GET, HEAD or OPTIONS must carry the active
+attempt's `proof_id`. This includes setup inside that attempt. Fix the
+client binding in the fixture and record a new run. Do not edit the
+ledger or move the request to another test. Independent `--ui-plan`
+review detects this error even when pytest reports `passed`.
+
 With `--ui-plan` and an `actions` list, review also covers the interval
 from the start of the first matching action to the result check. With
 `actions_after` or `transition_from`, it starts as soon as the earlier

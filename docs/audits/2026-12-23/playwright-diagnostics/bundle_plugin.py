@@ -149,6 +149,11 @@ def pytest_collection_finish(session):
                     from fingerprint_trace import install as watch_scan
 
                     watch_scan(session, folder)
+                    if mode328 := os.environ.get("S8328_BOUNDARY"):
+                        from click_boundary import install as watch_boundary
+
+                        require(os.environ["S8305_ARM"] == "shell-port")
+                        watch_boundary(session, folder, mode328)
     if output.name.startswith("s8296-"):
         from presence_probe import instrument
 
