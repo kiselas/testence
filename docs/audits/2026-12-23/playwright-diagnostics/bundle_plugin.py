@@ -149,6 +149,22 @@ def pytest_collection_finish(session):
                     from fingerprint_trace import install as watch_scan
 
                     watch_scan(session, folder)
+                    if os.environ.get("S8335_CLOCK") == "1":
+                        from step_clock import install as watch_steps
+
+                        require(not os.environ.get("S8328_BOUNDARY"))
+                        watch_steps(
+                            session, folder, stand, detail=os.environ.get("S8339_DETAIL") == "1"
+                        )
+                        if os.environ.get("S8342_QR") == "1":
+                            from qr_session import install as compare_qr
+
+                            require(os.environ.get("S8339_DETAIL") == "1")
+                            compare_qr(session.config, folder)
+                        if os.environ.get("S8344_PORT") == "1":
+                            from port_ready import install as probe_port
+
+                            probe_port(session.config, folder)
                     if mode328 := os.environ.get("S8328_BOUNDARY"):
                         from click_boundary import install as watch_boundary
 

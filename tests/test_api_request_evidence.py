@@ -85,19 +85,11 @@ def server() -> Iterator[str]:
     class Handler(_Handler):
         stopped = threading.Event()
 
-    httpd = LoopbackHTTPServer(("127.0.0.1", 0), Handler)
-    # The default 500 ms poll interval dominates teardown of short-lived fixtures.
-    thread = threading.Thread(
-        target=httpd.serve_forever, kwargs={"poll_interval": 0.025}, daemon=True
-    )
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{httpd.server_address[1]}"
-    finally:
-        Handler.stopped.set()
-        httpd.shutdown()
-        thread.join()
-        httpd.server_close()
+    with LoopbackHTTPServer(("127.0.0.1", 0), Handler).serving_fixture() as httpd:
+        try:
+            yield f"http://127.0.0.1:{httpd.server_address[1]}"
+        finally:
+            Handler.stopped.set()
 
 
 def _events(writer: EvidenceWriter, kind: str = "api.request") -> list[dict[str, Any]]:

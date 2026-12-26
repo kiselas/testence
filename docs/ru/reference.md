@@ -141,6 +141,35 @@ ex.wait_for_view([
 | `testence_control` | негативный контроль прогона или `None` |
 | `testence_fingerprints` | хранилище отпечатков элементов |
 
+### Локальный HTTP-сервер для одного теста
+
+Для каждого теста создаётся новый сервер. Свободный порт выбирает ОС.
+Фикстура отдаёт временную страницу по адресу `site_url` и закрывает
+слушающий сокет даже при падении теста.
+
+```python
+from functools import partial
+from http.server import SimpleHTTPRequestHandler
+
+import pytest
+from testence.loopback import LoopbackHTTPServer
+
+
+@pytest.fixture
+def site_url(tmp_path):
+    (tmp_path / "index.html").write_text("<h1>Ready</h1>", encoding="utf-8")
+    handler = partial(SimpleHTTPRequestHandler, directory=str(tmp_path))
+    with LoopbackHTTPServer(("127.0.0.1", 0), handler).serving_fixture() as server:
+        yield f"http://127.0.0.1:{server.server_port}/"
+```
+
+По умолчанию `serving_fixture()` проверяет сигнал остановки каждые 25 мс.
+Для интервала 100 мс укажите `serving_fixture(poll_interval=0.1)`.
+Перед выходом из блока освободите ожидающие обработчики. Для этого
+режима нужны стандартные методы `serve_forever` и `shutdown`. Если сервер
+работает долго, сохраняйте обычный цикл `serve_forever()`, чтобы поток
+реже просыпался в простое.
+
 ### Два независимых сервиса
 
 Если основное время уходит на запуск и остановку двух независимых

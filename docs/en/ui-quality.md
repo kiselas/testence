@@ -1,5 +1,18 @@
 # Reviewing a UI test
 
+Start with `run_status` and `integrity_errors`. With `--dist each`,
+every worker runs the same cases. If a worker ledger disappears,
+the remaining workers may cover every variant and standalone plan
+review may show no errors. An `incomplete` run leaves coverage
+uncertain even when `not_run = 0`. Reconcile the worker ledgers
+with the manifest and check `ci evaluate --quality assurance`.
+
+For a write after `test.end`, check the original attempt, including
+earlier attempts folded into a rerun. On `test API write without a matching active worker attempt`,
+check that background work finishes before the attempt closes.
+If `test.start` is missing, check the collection, variant, plan ID and
+digest. Never assign that write to the next test on the worker.
+
 For `test API write does not match the active UI attempt`, locate
 `test.start` and `test.end` for the same `worker`. Between those events,
 each `api.request` other than GET, HEAD or OPTIONS must carry the active

@@ -140,6 +140,33 @@ document's light DOM.
 | `testence_control` | the negative control of this run, or `None` |
 | `testence_fingerprints` | the element fingerprint store |
 
+### A local HTTP server for one test
+
+Use a fresh server and let the OS choose a free port. This fixture serves
+a temporary page at `site_url` and closes the listener even if the test fails.
+
+```python
+from functools import partial
+from http.server import SimpleHTTPRequestHandler
+
+import pytest
+from testence.loopback import LoopbackHTTPServer
+
+
+@pytest.fixture
+def site_url(tmp_path):
+    (tmp_path / "index.html").write_text("<h1>Ready</h1>", encoding="utf-8")
+    handler = partial(SimpleHTTPRequestHandler, directory=str(tmp_path))
+    with LoopbackHTTPServer(("127.0.0.1", 0), handler).serving_fixture() as server:
+        yield f"http://127.0.0.1:{server.server_port}/"
+```
+
+`serving_fixture()` checks for shutdown every 25 ms by default. Use
+`serving_fixture(poll_interval=0.1)` for a 100 ms interval. Release any
+waiting handlers before leaving the block. The helper requires the standard
+`serve_forever` and `shutdown` methods. For long-lived servers, keep the
+usual `serve_forever()` loop to reduce idle wakeups.
+
 ### Two independent services
 
 If two independent services dominate setup and cleanup, try

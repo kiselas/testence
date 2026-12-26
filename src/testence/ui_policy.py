@@ -123,20 +123,27 @@ def _validate_contexts(
         raise ValueError("cycle in context_from or UI action boundaries") from exc
 
 
-def ui_rules(plan: PlanSpec) -> dict[str, Any]:
-    """Optional exact action and result constraints, keyed by required UI assertion."""
-    rules = mapping((plan.extensions or {}).get("x-testence-ui", {}), "x-testence-ui")
-    required = {a.id: a.claim_id for a in plan.assertions if a.required and a.oracle == "ui"}
-    known_fields(rules, set(required), "x-testence-ui")
+def _claim_scopes(plan: PlanSpec) -> defaultdict[str, set[int]]:
     # Every scenario using a result must also declare the referenced claim.
     # Use ordinals so even two cases with identical claim lists stay distinct.
     scopes: defaultdict[str, set[int]] = defaultdict(set)
-    if rules:
-        for i, case in enumerate(plan.scenarios):
-            for claim in case.claims:
-                scopes[claim].add(i)
+    for i, case in enumerate(plan.scenarios):
+        for claim in case.claims:
+            scopes[claim].add(i)
+    return scopes
+
+
+def ui_rules(plan: PlanSpec) -> dict[str, Any]:
+    """Optional exact action and result constraints, keyed by required UI assertion."""
+    rules = mapping((plan.extensions or {}).get("x-testence-ui", {}), "x-testence-ui")
+    if type(rules) is dict and not rules:
+        return {}
+    required = {a.id: a.claim_id for a in plan.assertions if a.required and a.oracle == "ui"}
+    known_fields(rules, set(required), "x-testence-ui")
+    scopes = None
     predecessors: dict[str, str] = {}
     scoped = False
+    grouped = False
     for aid, raw in rules.items():
         spec = mapping(raw, aid)
         check = text(spec, "check", aid)
@@ -150,6 +157,8 @@ def ui_rules(plan: PlanSpec) -> dict[str, Any]:
             validate_table(aid, spec)
         if "context_from" in spec:
             scoped = True
+        if "together" in spec:
+            grouped = True
         actions = spec.get("actions", [])
         if not isinstance(actions, list):
             raise ValueError(f"{aid}.actions must be an array")
@@ -160,6 +169,8 @@ def ui_rules(plan: PlanSpec) -> dict[str, Any]:
             previous = text(spec, field, aid)
             if not actions:
                 raise ValueError(f"{aid}.{field} requires actions")
+            if scopes is None:
+                scopes = _claim_scopes(plan)
             if previous not in required or not scopes[required[aid]] <= scopes[required[previous]]:
                 raise ValueError(
                     f"{aid}.{field} must name a required UI assertion in the same scenario"
@@ -177,14 +188,19 @@ def ui_rules(plan: PlanSpec) -> dict[str, Any]:
                 raise ValueError(f"{aid}: select requires by=value or by=label")
             text(item, "target", aid)
     expected = {a.id: a.expected for a in plan.assertions}
-    validate_groups(rules, required, expected)
+    if grouped:
+        validate_groups(rules, required, expected)
     if scoped:
+        if scopes is None:
+            scopes = _claim_scopes(plan)
         _validate_contexts(scopes, rules, required, predecessors)
     for aid, rule in rules.items():
         if rule["check"] == "expect_table" and expected[aid] is not None:
             raise ValueError(f"{aid}: declare the expected cells only in rows")
         if rule["check"] == "expect_value" and not expected[aid]:
             raise ValueError(f"{aid}: expect_value requires exact plan value")
+    if not predecessors:
+        return dict(rules)
     consumed: set[str] = set()
     for aid, previous in predecessors.items():
         if "transition_from" in rules[aid]:
@@ -482,6 +498,46 @@ def review_ui_plans(
     ]
 
 
+def _unstarted(
+    tests: list[Test],
+    orphan_writes: set[tuple[str, ...]],
+    collections: list[dict[str, Any]],
+    run: LoadedRun,
+) -> tuple[dict[tuple[str, str], list[str | tuple[Test, str]]], bool]:
+    """Use collection only to report a missing start, never as executed proof."""
+    issues: dict[tuple[str, str], list[str | tuple[Test, str]]] = defaultdict(list)
+    missing: dict[tuple[str, ...], Test] = {
+        (t.project_id, t.case_id, t.variant_id, t.nodeid): t for t in tests
+    }
+    bindings: dict[tuple[str, ...], set[tuple[str, str]]] = defaultdict(set)
+    reason = ": missing UI attempt start"
+    if any(error.get("code") == "manifest_shards" for error in run.integrity_errors):
+        reason += " (worker ledgers do not match the manifest)"
+    for collection in collections:
+        if not isinstance(collection["cases"], list):
+            continue
+        for case in collection["cases"]:
+            if not isinstance(case, dict) or not isinstance(plan := case.get("plan"), dict):
+                continue
+            key = tuple(str(case.get(k)) for k in ("project_id", "case_id", "variant_id", "nodeid"))
+            if (
+                (key in missing or key in orphan_writes)
+                and plan.get("id")
+                and case.get("plan_digest")
+            ):
+                bindings[key].add((str(plan.get("id")), str(case.get("plan_digest"))))
+    for key, candidates in bindings.items():
+        for binding in candidates:
+            if len(candidates) != 1:
+                issues[binding].append("ambiguous UI plan for an attempt without a recorded start")
+                continue
+            if key in missing:
+                issues[binding].append((missing[key], reason))
+            if key in orphan_writes:
+                issues[binding].append("test API write without a matching active worker attempt")
+    return issues, not orphan_writes.issubset(bindings)
+
+
 def _plan_issues(run: LoadedRun, plans: Sequence[PlanSpec]) -> list[list[str | tuple[Test, str]]]:
     """Release the full event index before resolving diagnostic addresses."""
     by_proof: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -489,30 +545,56 @@ def _plan_issues(run: LoadedRun, plans: Sequence[PlanSpec]) -> list[list[str | t
     recorded: dict[tuple[str, str], set[str]] = defaultdict(set)
     active: dict[str, str] = {}
     misbound_writes: set[str] = set()
-    collected = False
+    late: set[str] = set()
+    orphan_writes: set[tuple[str, ...]] = set()
+    collections: list[dict[str, Any]] = []
     for event in run.events:
         kind = event.get("kind")
         proof_id = event.get("proof_id")
-        if kind == "test.start" and proof_id and (worker := event.get("worker")):
-            active[worker] = proof_id
+        if kind == "test.start" and (worker := event.get("worker")):
+            active[worker] = proof_id or ""
         elif kind == "test.end":
             active.pop(event.get("worker", ""), None)
         elif kind == "api.request" and event.get("method") not in UI_READ_METHODS:
             # A broken client binding must not hide a write or charge it to
             # another worker. Do not repair the event or use it as evidence.
             owner = active.get(event.get("worker", ""))
-            if owner and proof_id != owner:
-                misbound_writes.add(owner)
+            if not owner and proof_id and proof_id in active.values():
+                # Missing test.start on one worker. Never insert its write
+                # into an overlapping action on a different worker.
+                orphan_writes.add(
+                    (
+                        str(event.get("project_id")),
+                        str(event.get("case_id")),
+                        str(event.get("variant_id")),
+                        str(event.get("nodeid") or event.get("test")),
+                    )
+                )
                 continue
+            if proof_id != owner:
+                # The previous callback can arrive in the gap between
+                # attempts or after the next occupant has already started.
+                if proof_id and any(
+                    e["kind"] == "test.start" and _same_attempt(e, event)
+                    for e in by_proof.get(proof_id, ())
+                ):
+                    late.add(proof_id)
+                    continue
+                if owner:
+                    misbound_writes.add(owner)
+                    continue
         if proof_id:
             by_proof[proof_id].append(event)
             if kind == "test.start" and isinstance(event.get("plan"), dict):
                 recorded[str(event["plan"].get("id")), str(event.get("case_id"))].add(proof_id)
-        elif not collected and kind == "collection.end" and event.get("cases"):
-            collected = True
+        elif kind == "collection.end" and event.get("cases"):
+            collections.append(event)
+    unbound = []
     for test in run.tests:
         by_case[test.plan_id, test.case_id].append(test)
-    return [
+        if not test.plan_id and not test.start:
+            unbound.append(test)
+    results = [
         _review_plan(
             run.project_id,
             plan,
@@ -520,11 +602,19 @@ def _plan_issues(run: LoadedRun, plans: Sequence[PlanSpec]) -> list[list[str | t
             by_case,
             recorded,
             run.run_id,
-            collected,
+            bool(collections),
             misbound_writes,
+            late,
         )
         for plan in plans
     ]
+    if unbound or orphan_writes:
+        missing, unattributed = _unstarted(unbound, orphan_writes, collections, run)
+        for plan, issues in zip(plans, results, strict=True):
+            issues.extend(missing.get((plan.id, plan.digest), []))
+            if unattributed:
+                issues.append("run contains a test API write with no verifiable collection binding")
+    return results
 
 
 def _scenario_specs(plan: PlanSpec) -> Iterator[tuple[Scenario, list[AssertionSpec]]]:
@@ -552,6 +642,7 @@ def _review_plan(
     run_id: str,
     collected: bool,
     misbound_writes: set[str],
+    late: set[str],
 ) -> list[str | tuple[Test, str]]:
     rules = ui_rules(plan)
     persistence = persistence_rules(plan)
@@ -579,6 +670,12 @@ def _review_plan(
                     for e in by_proof.get(retry.proof_id, ())
                 ):
                     covered.add(retry.proof_id)
+                    if retry.proof_id in misbound_writes:
+                        errors.append(
+                            f"{case.id}: test API write does not match the active UI attempt"
+                        )
+        if late and not late.isdisjoint(covered):
+            errors.append(f"{case.id}: test API write without a matching active worker attempt")
         if recorded.get((plan.id, case.id), set()) - covered:
             errors.append(f"{case.id}: missing recorded UI attempt in report")
         for test in tests:

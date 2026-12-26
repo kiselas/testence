@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import pytest
 
+from testence import ui_policy
 from testence.contracts import PlanSpec
 from testence.contracts._validation import ContractError
 from testence.export import LoadedRun
@@ -89,3 +90,43 @@ def test_plan_claim_inventory_cannot_be_reused_after_source_change(where):
         doc["assertions"][-1]["claim_id"] = "unknown"
     with pytest.raises(ContractError, match="unique IDs|unknown claim"):
         PlanSpec.from_dict(doc)
+
+
+def test_only_cross_references_build_scopes_and_each_review_starts_fresh(monkeypatch):
+    plan = PlanSpec.from_dict(document())
+    calls = []
+    original = ui_policy._claim_scopes
+
+    def counted(current):
+        calls.append(current)
+        return original(current)
+
+    monkeypatch.setattr(ui_policy, "_claim_scopes", counted)
+    rules = plan.extensions["x-testence-ui"]
+    assert ui_rules(plan) == rules
+    assert not calls
+    rules["done"].update(actions_after="start", context_from="start")
+    assert ui_rules(plan) == rules and calls == [plan]
+    rules["done"]["context_from"] = "missing"
+    with pytest.raises(ValueError, match="same scenario"):
+        ui_rules(plan)
+    assert calls == [plan, plan]
+
+
+def test_empty_rules_do_not_hide_missing_proof_or_later_invalid_rules():
+    plan = PlanSpec.from_dict(document())
+    rules = plan.extensions["x-testence-ui"]
+    rules.clear()
+    assert ui_rules(plan) == {}
+    assert len(ui_plan_errors(LoadedRun(project_id="shop"), plan)) == 3
+    rules["extra"] = dict(check="expect_text", target="testid='note'")
+    with pytest.raises(ContractError, match="unknown field"):
+        ui_rules(plan)
+    rules.clear()
+    rules["done"] = dict(check="expect_text", target="testid='status'", together="row")
+    with pytest.raises(ValueError, match="2 to 8 assertions"):
+        ui_rules(plan)
+    del rules["done"]["together"]
+    rules["done"]["actions"] = [dict(method="post", target="testid='save'")]
+    with pytest.raises(ValueError, match="only click, fill and select"):
+        ui_rules(plan)

@@ -505,6 +505,14 @@ def index_attempt(
         issue = None
         if not active:
             issue = "evidence outside attempt boundaries"
+        elif (
+            kind == "test.end"
+            and event.get("synthetic") is True
+            and event.get("status") == "aborted"
+        ):
+            # Reconciliation can only describe the interruption. It has no
+            # recorded end with which to compare the attempt's identity.
+            issue = "missing attempt end"
         elif attempt_scope(event) != identity:
             issue = "evidence belongs to a different attempt"
         if kind == "test.end":

@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 import urllib.request
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -38,17 +39,132 @@ def _no_reverse_lookup(monkeypatch):
 
 def test_loopback_server_binds_and_serves_without_a_reverse_lookup(monkeypatch):
     _no_reverse_lookup(monkeypatch)
-    server = LoopbackHTTPServer(("127.0.0.1", 0), _Hello)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
+    with LoopbackHTTPServer(("127.0.0.1", 0), _Hello).serving_fixture() as server:
         with urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/", timeout=5) as r:
             assert r.read() == b"hello"
         assert server.server_name == "127.0.0.1"
+
+
+def test_long_lived_servers_keep_stdlib_wait_and_shutdown():
+    assert LoopbackHTTPServer.serve_forever is ThreadingHTTPServer.serve_forever
+    assert LoopbackHTTPServer.shutdown is ThreadingHTTPServer.shutdown
+
+
+@pytest.mark.parametrize(("options", "expected"), [({}, 0.025), ({"poll_interval": 0.007}, 0.007)])
+def test_fixture_joins_on_exception_without_a_wakeup_request(options, expected, monkeypatch):
+    observed = []
+    original = ThreadingHTTPServer.serve_forever
+
+    def observe(server, poll_interval=0.5):
+        observed.append((threading.current_thread(), poll_interval))
+        original(server, poll_interval)
+
+    monkeypatch.setattr(ThreadingHTTPServer, "serve_forever", observe)
+
+    class Observed(LoopbackHTTPServer):
+        accepted = 0
+
+        def get_request(self):
+            self.accepted += 1
+            return super().get_request()
+
+    server = Observed(("127.0.0.1", 0), _Hello)
+    with pytest.raises(LookupError, match="fixture failed"):
+        with server.serving_fixture(**options) as active:
+            assert active is server
+            with pytest.raises(RuntimeError, match="fresh server"), server.serving_fixture():
+                pytest.fail("double start")
+            raise LookupError("fixture failed")
+    (record,) = observed
+    assert not record[0].is_alive()
+    assert record[1] == expected
+    assert server.accepted == 0
+    assert server.fileno() == -1
+    with pytest.raises(RuntimeError, match="fresh server"), server.serving_fixture():
+        pytest.fail("reused a closed listener")
+
+
+@pytest.mark.parametrize("poll", [-1, 0, float("inf"), float("nan")])
+def test_fixture_rejects_an_invalid_interval_and_closes_the_socket(poll):
+    server = LoopbackHTTPServer(("127.0.0.1", 0), _Hello)
+    with (
+        pytest.raises(ValueError, match="poll_interval"),
+        server.serving_fixture(poll_interval=poll),
+    ):
+        pytest.fail("invalid poll interval")
+    assert server.fileno() == -1
+
+
+def test_fixture_rejects_an_overridden_loop_before_starting_it():
+    class Broken(LoopbackHTTPServer):
+        def serve_forever(self, poll_interval=0.5):
+            raise RuntimeError("never reached the stdlib shutdown handshake")
+
+    server = Broken(("127.0.0.1", 0), _Hello)
+    with pytest.raises(TypeError, match="serve_forever"), server.serving_fixture():
+        pytest.fail("started an unsupported loop")
+    assert server.fileno() == -1
+
+
+def test_fixture_rejects_an_overridden_shutdown_before_starting_it():
+    class Broken(LoopbackHTTPServer):
+        def shutdown(self):
+            pass
+
+    server = Broken(("127.0.0.1", 0), _Hello)
+    with pytest.raises(TypeError, match="shutdown"), server.serving_fixture():
+        pytest.fail("started with an unsupported shutdown method")
+    assert server.fileno() == -1
+
+
+def test_fixture_closes_if_the_thread_cannot_start(monkeypatch):
+    def fail(_thread):
+        raise RuntimeError("thread unavailable")
+
+    server = LoopbackHTTPServer(("127.0.0.1", 0), _Hello)
+    monkeypatch.setattr(threading.Thread, "start", fail)
+    with pytest.raises(RuntimeError, match="thread unavailable"), server.serving_fixture():
+        pytest.fail("started without a listener")
+    assert server.fileno() == -1
+
+
+def test_fixture_keeps_an_accepted_request_alive_and_joins_non_daemon_handlers():
+    entered, release, completed = threading.Event(), threading.Event(), threading.Event()
+    errors = []
+    requests = []
+
+    class Waiting(_Hello):
+        def do_GET(self):  # noqa: N802
+            requests.append(self.path)
+            entered.set()
+            assert release.wait(5)
+            super().do_GET()
+            completed.set()
+
+    class Joining(LoopbackHTTPServer):
+        daemon_threads = False
+
+        def handle_error(self, request, client_address):
+            errors.append(sys.exc_info()[1])
+            super().handle_error(request, client_address)
+
+    server = Joining(("127.0.0.1", 0), Waiting)
+    client = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    try:
+        with server.serving_fixture():
+            try:
+                client.request("GET", "/waiting")
+                assert entered.wait(5)
+                assert not completed.is_set()
+            finally:
+                release.set()
+        assert server.fileno() == -1
+        assert not errors and requests == ["/waiting"]
+        assert completed.is_set()
+        with client.getresponse() as response:
+            assert response.status == 200 and response.read() == b"hello"
     finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+        client.close()
 
 
 def test_the_stdlib_server_does_the_reverse_lookup_this_module_avoids(monkeypatch):

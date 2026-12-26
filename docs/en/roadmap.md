@@ -1,5 +1,27 @@
 # Roadmap
 
+[S8-342](../audits/2026-12-23/playwright-diagnostics/qr-session.md) · A dedicated session reduced decoding time
+for 14 NextDish screenshots from 4.04 s to 0.49 s. Both readers ran
+in the same experiment. [S8-344](../audits/2026-12-23/playwright-diagnostics/port-ready.md) · All 1,063 results
+were present after three injected Chromium port file access errors.
+Both experiments remain in the local plugin.
+
+[S8-336](../audits/2026-12-23/collection-guard/loopback.md) · Shorter HTTP fixture shutdown reduced the time
+for 47 tests across four modules from 16.17 s to 10.98 s in one comparison.
+[S8-338](../audits/2026-12-23/collection-guard/small-rules.md) · Simple UI rules now take less work.
+With the new safeguards, median paired review savings were 1.14%
+on 24 small NextDish plans.
+
+[S8-337](../audits/2026-12-23/collection-guard/interrupted-writes.md) · UI plan review detects misbound API
+writes across interruptions and reruns. Both CI modes rejected all ten
+damaged copies in [S8-340](../audits/2026-12-23/collection-guard/each-probe.md). The [report prototype](../audits/2026-12-23/collection-guard/each-coverage.md)
+shows 24/48 verified results when two of four worker ledgers disappear.
+
+[S8-335 and S8-339](../audits/2026-12-23/playwright-diagnostics/step-clock.md) · Cross-checked 2,450 steps in each
+of two local NextDish runs. Run v spent 16.88 s in 150 Manager queries.
+[S8-341](../audits/2026-12-23/playwright-diagnostics/input-budget.md) · Diagnostic reads took 5.42 s of 199.19 s.
+Next priorities include first independent reads and [QR decoding](../audits/2026-12-23/playwright-diagnostics/qr-session.md).
+
 [S8-334](../audits/2026-12-23/collection-guard/fixture-stop.md) · Faster local server shutdown saved an average
 of 7.32 seconds in a 19-test API module. Only that fixture uses
 the shorter polling interval.
