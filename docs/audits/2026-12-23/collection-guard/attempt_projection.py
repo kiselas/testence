@@ -64,7 +64,9 @@ def measure(label, functions, rounds):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("series", type=Path)
-    parser.add_argument("--base", choices=(BASE, "5b0ff28", "bf2ac07"), default=BASE)
+    parser.add_argument(
+        "--base", choices=(BASE, "5b0ff28", "bf2ac07", "52e124c", "a1e435e"), default=BASE
+    )
     args = parser.parse_args()
     print("baseline", args.base, flush=True)
     base = prior("export/_model", args.base)

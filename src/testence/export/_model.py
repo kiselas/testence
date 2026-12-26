@@ -359,7 +359,6 @@ class LoadedRun:
         events = reconcile_events(events)
         run = cls(events=events, run_dir=Path(run_dir))
         projections: dict[AttemptKey, _Attempt] = {}
-        aliases: dict[str, AttemptKey] = {}
 
         for doc in events:
             kind = doc.get("kind")
@@ -409,15 +408,9 @@ class LoadedRun:
             if not raw_test_id:
                 continue
             identity_key = attempt_coordinates(doc)
-            if kind == "test.start":
-                test_id: AttemptKey = identity_key or str(doc.get("nodeid") or raw_test_id)
-                aliases[str(raw_test_id)] = test_id
-            else:
-                test_id = (
-                    identity_key
-                    or str(doc.get("nodeid") or "")
-                    or aliases.get(str(raw_test_id), str(raw_test_id))
-                )
+            # Reconciliation has already resolved any unambiguous aliases.
+            # A second name lookup here would undo worker isolation.
+            test_id: AttemptKey = identity_key or str(doc.get("nodeid") or raw_test_id)
             current = projections.get(test_id)
             if current is None:
                 test = Test(name=str(doc.get("display_name") or raw_test_id))

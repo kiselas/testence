@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-372 and S8-373](../audits/2026-12-23/collection-guard/attempt-parameters.md) · Export now materializes
+parameters once per attempt. Each archived 1,000-variant run previously
+required 27,004 conversions. Events missing a node ID now use the matching
+attempt, with worker-scoped lookup for imported names. Mixed-ledger tests
+and end-to-end report measurements remain open.
+
 [S8-371](../audits/2026-12-23/playwright-diagnostics/dashboard-clock.md) · The first menu click took a median
 444.7 ms across 20 saved runs. The remaining 460 clicks took a median
 279.7 ms. CORE-460 always ran first. Separate order from scenario effects.

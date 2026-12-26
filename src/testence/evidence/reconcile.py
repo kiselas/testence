@@ -305,12 +305,12 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     shared_mode = False
     details: dict[_Selection, dict[str, Any]] = {}
     history = _AttemptHistory(details)
-    attempt_events: dict[AttemptKey, list[dict[str, Any]]] = {}
+    attempt_events: dict[AttemptKey, list[dict[str, Any]]] = defaultdict(list)
     started: dict[AttemptKey, dict[str, Any]] = {}
     terminal: dict[AttemptKey, dict[str, Any]] = {}
     crash_errors: dict[str, list[str]] = defaultdict(list)
     damage: list[dict[str, Any]] = []
-    aliases: dict[str, dict[str, Any]] = {}
+    aliases: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
 
     for source in events:
         event = dict(source)
@@ -383,17 +383,38 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if key:
                 raw_test = str(event.get("test") or _fallback_name(key))
                 locator = str(event.get("nodeid") or raw_test)
-                aliases[raw_test] = event
+                aliases[raw_test][str(event.get("worker") or "")] = event
                 event.setdefault("nodeid", locator)
                 event.setdefault("display_name", _display_name(locator))
                 history.record(event, key in started)
                 started[key] = event
                 selected.setdefault(locator, str(event["display_name"]))
         elif event.get("test"):
-            raw_test = str(event["test"])
-            start = aliases.get(raw_test)
+            # Shards may interleave two identical short names. Resolve modern
+            # rows by attempt, even if a different worker started more recently.
+            # Imported /1 coordinates can be derived from the short name alone.
+            coordinates = attempt_coordinates(event)
+            imported = event.get("source_schema") == "testence/1" and (
+                not coordinates or (coordinates[0] == "legacy" and coordinates[3] == "legacy-1")
+            )
+            if coordinates and not imported:
+                key = coordinates
+                start = started.get(key) if "nodeid" not in event else None
+            else:
+                choices = aliases.get(str(event["test"]))
+                start = None
+                if choices:
+                    owner = str(event.get("worker") or "")
+                    if owner:
+                        start = choices.get(owner)
+                    elif len(choices) == 1:
+                        start = next(iter(choices.values()))
+                    if start and event.get("nodeid") and event["nodeid"] != start["nodeid"]:
+                        start = None
+                    if imported and start is None:
+                        history.error("ambiguous_alias", "imported test name has no unique owner")
             if start is not None:
-                if event.get("source_schema"):
+                if imported:
                     for field in (
                         "project_id",
                         "case_id",
@@ -404,13 +425,13 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     ):
                         if field in start:
                             event[field] = start[field]
-                event.setdefault("nodeid", start["nodeid"] or raw_test)
+                event.setdefault("nodeid", start["nodeid"] or str(event["test"]))
             if kind in {"test.phase", "test.end"}:
-                key = _case_key(event)
+                key = key or _case_key(event)
                 if key:
                     if "nodeid" not in event:
                         event["nodeid"] = _fallback_name(key)
-                    locator = str(event.get("nodeid") or raw_test)
+                    locator = str(event.get("nodeid") or event["test"])
                     if "display_name" not in event:
                         event["display_name"] = selected.get(locator) or _display_name(locator)
                 if kind == "test.end":
@@ -418,7 +439,7 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     history.record(event, key in terminal)
                     terminal[key] = event
         if event.get("test"):
-            attempt_events.setdefault(key or _case_key(event), []).append(event)
+            attempt_events[key or _case_key(event)].append(event)
         normalized.append(event)
 
     worker_count = len(required)
@@ -511,7 +532,7 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             event["worker"] = worker
         case_key = _case_key(event)
         terminal[case_key] = event
-        attempt_events.setdefault(case_key, []).append(event)
+        attempt_events[case_key].append(event)
         return event
 
     # Full inventories are reconciled by selection below. Only legacy names
