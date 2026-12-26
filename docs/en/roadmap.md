@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-382](../audits/2026-12-23/playwright-diagnostics/oracle-hints.md) · In 126 archived control runs the suggestion
+tool could treat mocked saves as real. Track individual response
+provenance and match the actual GET before grouping. Separate parent
+and entity ids and reuse path templates per digest. The 34 new cases
+and replay of 882 archived writes are pending.
+
 [S8-381](../audits/2026-12-23/playwright-diagnostics/network-taps.md) · Six NextDish archives imply at least 12,068
 header dictionaries built with body capture off. Skip those reads
 in the Playwright listeners. Keep request metadata and the response

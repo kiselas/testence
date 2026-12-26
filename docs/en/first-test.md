@@ -76,8 +76,9 @@ A UI can say "saved" over a write that never happened. Ask the run what the app 
 testence oracle suggest runs/<run id>
 ```
 
-It lists, for each mutation the test made, the API read that proves it and a
-`save_and_verify_state` call to complete ([testing a feature](testing-a-feature.md)).
+Review the suggested reads for eligible writes and complete the
+`save_and_verify_state` call ([testing a feature](testing-a-feature.md)).
+Keep a separate assertion for the visible result of the same click.
 Ids and field names need `"capture_policy": {"network_bodies": true}` for an app with
 synthetic data.
 

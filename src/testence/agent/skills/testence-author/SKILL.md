@@ -101,9 +101,11 @@ Before running cases in parallel against one shared target, or marking one
   each differing field. `ex.verify_state` proves a state, not which action caused it: a
   read of a row that already matched is `verified` without any save, so use it only when
   the checked fields cannot hold before the action. `ex.verify` compares two views taken once.
-  Do not guess an oracle's endpoint: run the test once, then `testence oracle suggest
-  <run dir> --json` lists the reads that prove each mutation the run made and a
-  `save_and_verify_state` call to complete.
+  Run the test once and use `testence oracle suggest <run dir> --json` to find
+  candidate reads for the relevant variant and attempt. Check warnings. Confirm
+  legacy hints without mocks. Even a strong traffic match only identifies a route.
+  Complete the `save_and_verify_state` call with a fresh read and expectations
+  from the seed or plan. Assert the visible result of the same click separately.
 - Prefer the DSL. Check state with its exact checks — `expect_text`, `expect_value`,
   `expect_count`, `expect_visible`/`expect_hidden`, `expect_enabled`/`expect_disabled`,
   `expect_checked`, `expect_attribute`, `expect_url`, `expect_settled` (before measuring

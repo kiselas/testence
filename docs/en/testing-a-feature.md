@@ -55,12 +55,18 @@ Once a first version of the test has run, ask the run what the application sent:
 testence oracle suggest runs/r-local
 ```
 
-For every mutation the run made (`POST`, `PUT`, `PATCH`, `DELETE` answered 2xx) it prints
-the read that would prove it, where that read came from (the app's own traffic or the
-mutation's path), the fields worth comparing, and a `save_and_verify_state(...)` call to
-complete. A delete comes with `ExpectedState.absent(...)`. `--json` prints the same for an
-agent. The suggestion is a starting point: `SAVE_TARGET`, `sent` and `entity_id` are yours
-to bind, and a create whose response has no id is read from the collection.
+For eligible 2xx writes, review the suggested read, fields and draft
+`save_and_verify_state(...)` call. Use `--json` to see the variant and attempt.
+Mocked writes are excluded. In older logs a route event can rule out the entire
+attempt. Confirm any remaining legacy hints on an unmocked run.
+
+`read_source=traffic` requires an unmocked GET with status 200 on the same origin
+and exact path, started after the write started and before the next write.
+Query-dependent routes need manual review. Even a strong match only identifies
+a possible endpoint. Bind the actual control and seeded values, verify the visible
+result of that click and read the authoritative state afresh. For a create without
+an id, match a unique seed in the collection. For a deletion by id, review
+`ExpectedState.absent(...)`.
 
 The run records paths with identifiers templated and the keys of each body, never values.
 Request and response keys need `"capture_policy": {"network_bodies": true}` for an
