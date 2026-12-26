@@ -1,5 +1,19 @@
 # Roadmap
 
+[S8-320](../audits/2026-12-23/collection-guard/review-actions.md) · Review with `--ui-plan` now flags test client writes
+from the beginning of a reviewed sequence until the visible result.
+It caught 416 of 416 injected POSTs and produced no new errors for
+416 GETs. In-memory review time fell by a paired median of 3.97% over
+24 cases. [S8-322](../audits/2026-12-23/playwright-diagnostics/fingerprint-status.md) distinguishes empty, malformed and failed
+fingerprint reads without an extra browser request.
+
+[S8-321](../audits/2026-12-23/playwright-diagnostics/read-cost.md) · Combining text and fingerprint reads cut elapsed
+time by 41–50% in three synthetic trials. [S8-323–324](../audits/2026-12-23/playwright-diagnostics/read-budget.md)
+examine the scope. Separate fingerprint reads on 169 eligible NextDish
+checks took 0.226–0.243% of session time. After isolating diagnostic
+failures, synthetic trials saved 33–41%. Keep the prototype in the lab.
+Next measure fresh diagnostics after click, fill and select.
+
 [S8-318](../audits/2026-12-23/collection-guard/compare-proof-guard.md) · Replay comparison caught all 28 previously missed
 UI substitutions and changes in action order. With 1,000 variants
 per run, the event analysis took about 27 ms longer. Each ledger

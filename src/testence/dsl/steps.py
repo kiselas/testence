@@ -29,6 +29,7 @@ from testence.engine import (
     require_capabilities,
     secondary_waits,
 )
+from testence.engine._fingerprint import FingerprintFailure
 from testence.evidence import EvidenceWriter
 from testence.fingerprints import FingerprintStore
 
@@ -384,14 +385,16 @@ class Actions:
         finally:
             if token is not None:
                 secondary_waits.active.reset(token)
-        fingerprint, kept = self._fingerprint(
+        fingerprint, reason = self._fingerprint(
             intent,
             target,
             private_field=private_field or selection,
             snapshot=_operation.snapshot if _operation else None,
         )
-        if kept:
-            self._annotations[-1]["fingerprint_kept"] = kept
+        if reason == "stored":
+            self._annotations[-1]["fingerprint_kept"] = reason
+        elif reason:
+            self._annotations[-1]["fingerprint_status"] = reason
         self.writer.emit(
             "step.end",
             test=self.test_id,
@@ -431,14 +434,22 @@ class Actions:
         ):
             return None, "stored"
         fingerprint = snapshot if snapshot is not None else self.engine.element_fingerprint(target)
-        if private_field and fingerprint:
+        if isinstance(fingerprint, FingerprintFailure):
+            return None, "invalid" if fingerprint.invalid else "error"
+        # Older adapters can return None for an empty read. Never publish an
+        # unexpected scalar or derive a reason from untrusted diagnostic text.
+        if fingerprint is not None and not isinstance(fingerprint, dict):
+            return None, "invalid"
+        if not fingerprint:
+            return None, "empty"
+        if private_field:
             # A textarea may contain its initial value, a select its option labels.
             fingerprint = {**fingerprint, "text": ""}
-        if fingerprint and self.store is not None:
+        if self.store is not None:
             # Remember what "working" looked like: the only baseline a heal
             # proposal can honestly be measured against.
             self.store.record(self.test_id, intent, target.describe(), fingerprint)
-        return fingerprint or None, ""
+        return fingerprint, ""
 
     def _render_probe(self, target: Target | None) -> None:
         """Settle a goto's deferred render probe before this step starts.

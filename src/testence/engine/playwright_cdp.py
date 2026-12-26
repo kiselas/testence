@@ -55,6 +55,7 @@ from testence.engine.playwright_wait import (
 )
 from testence.engine.rendered_text import SELECTOR, rendered_text, text_collection
 
+from ._fingerprint import FingerprintFailure
 from .capabilities import Capability
 from .native_routes import NativeRoutes
 from .protocol import Engine, NetRecord, RowCheck, Target
@@ -3308,8 +3309,10 @@ class PlaywrightCdpEngine(Engine):
                 fingerprint = self._require_page().evaluate(
                     self._DIRECT_FINGERPRINT, [target.value, None]
                 )
-                if not isinstance(fingerprint, dict) or fingerprint.get("testid") != target.value:
-                    return {}
+                if fingerprint is not None and (
+                    not isinstance(fingerprint, dict) or fingerprint.get("testid") != target.value
+                ):
+                    return FingerprintFailure(invalid=True)
             elif direct and target.kind == "css" and is_simple_css(locator, target.value):
                 fingerprint = self._require_page().evaluate(
                     self._DIRECT_FINGERPRINT, [None, target.value]
@@ -3334,9 +3337,14 @@ class PlaywrightCdpEngine(Engine):
                 )
             else:
                 fingerprint = locator.evaluate_all(self._FIRST_FINGERPRINT)
-            return fingerprint if self._valid_fingerprint(fingerprint) else {}
+            if fingerprint is None:
+                # Missing or detached is an ordinary result, including after a click.
+                return {}
+            if not self._valid_fingerprint(fingerprint):
+                return FingerprintFailure(invalid=True)
+            return fingerprint
         except Exception:  # noqa: BLE001 - browser evidence is best-effort
-            return {}
+            return FingerprintFailure()
 
     def candidate_elements(self) -> list[dict[str, Any]]:
         script = """fpOf => {

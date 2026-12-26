@@ -107,7 +107,7 @@ It cannot establish who produced the evidence.
 | `test.deadline` | `phase` (`setup`/`call`/`teardown`), `deadline_s`, `in_driver` (the test was inside a browser call), `killed` (process trees killed), `stack` (where the test was) |
 | `test.waits` | `waited_ms`, `ops` (count), `by_op` {op: {ms, n, outcomes?}}, `top` (5 slowest). Browserless API tests use `api.request`. Each present outcome (`ok`, `failed`, `unknown`) has its own `ms` and `n` for top-level engine calls. The Boolean recorded by the engine describes the call only. Test verdicts and HTTP status are separate. |
 | `step.start` | `step` (id), `intent` (human sentence), `target`? (described), `depth` |
-| `step.end` | `step`, `status`, `duration_ms`, `depth`, `children`, `fingerprint`? (green runs; with `evidence.fingerprints: once` only the first time per step and target), `fingerprint_kept`? (`stored`: not taken again, `once`), `error`?, `navigation`? (`navigate`/`goto`, `ex.open`), `read`? (a reader: what it read in size, never the value) |
+| `step.end` | `step`, `status`, `duration_ms`, `depth`, `children`, `fingerprint`?, `fingerprint_kept`?, `fingerprint_status`?, `error`?, `navigation`? (`navigate`/`goto`, `ex.open`), `read`? (size only, never the value) |
 | `net` | one per test with a browser, at the end of its call phase: `mutations` [{`method`, `origin`, `path` (identifiers templated as `{id}`), `status`, `failure`?, `request_keys`, `response_keys`, `id_path`?, `reads_after`}], `reads` [{`method`, `path`, `n`, `status`}], `bodies` (whether body capture was on). Names and shapes only; `testence oracle suggest` reads it |
 | `console` | reserved (same) |
 | `oracle` | `name`, `ok`, `oracle_kind`? (declared source), `diff`? or typed `expected`/`actual` plus `observation` and bound `operation`. The wire keys `diff[].ui` and `diff[].api` hold expected and actual values even for custom checks. Without `oracle_kind` the source is unknown. |
@@ -122,6 +122,25 @@ It cannot establish who produced the evidence.
 | `note` | `text` + free fields |
 | `attachment` | a file of the test's own (`ex.attach`, `allure.attach`): `name`, `path` (run-relative, under the test directory's `attachments/`), `media_type`, `size`, `redaction` (`redacted` for text, `none` for binary) |
 | `ledger.damage` | reader-created `integrity_code`, `error`, optional shard `path`; raw ledgers remain unchanged |
+
+## Element fingerprints
+
+After a successful step with a target, `step.end` can include the element's
+`fingerprint`. With `evidence.fingerprints: once`, a stored fingerprint for
+the same step and target skips the read and sets `fingerprint_kept` to `stored`.
+
+If a read yields no usable fingerprint, `fingerprint_status` gives the reason.
+
+* `empty` means the read returned nothing. This is normal after a button
+  removes itself or a check confirms that an element is hidden.
+* `invalid` means the result failed validation, for example when a direct
+  test ID lookup returned an element with a different ID.
+* `error` means Playwright's diagnostic read raised an exception.
+
+These values leave the step status and the stored fingerprint unchanged.
+The field carries no exception details or selectors. Older logs can omit it.
+An adapter that returns an empty dictionary for every failed read can only
+report `empty`.
 
 ## Fixture timing
 

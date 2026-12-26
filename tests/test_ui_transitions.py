@@ -67,6 +67,23 @@ def test_exact_transition_and_intermediate_api_read_are_valid(valid):
     assert not ui_plan_errors(LoadedRun.from_events(events), plan)
 
 
+def test_client_write_after_transition_anchor_invalidates_only_that_variant(valid):
+    root, events = valid
+    plan = load_plan(root / "plan.json")
+    run = LoadedRun.from_events(deepcopy(events))
+    # Replace the second variant's setup read, before its reviewed click.
+    second = run.tests[1]
+    request = next(
+        e for e in run.events if e.get("proof_id") == second.proof_id and e["kind"] == "api.request"
+    )
+    assert request["method"] == "GET"
+    request["method"] = "POST"
+    errors = ui_plan_errors(run, plan)
+    assert len(errors) == 1
+    assert "setup-read" in errors[0]
+    assert "a.visible: unexpected test API request during reviewed UI actions" in errors[0]
+
+
 @pytest.mark.parametrize("aid", ["a.visible", "a.stored"])
 @pytest.mark.parametrize("field", ["variant_id", "worker", "parameters", "attempt_id"])
 def test_other_variant_cannot_supply_a_whole_ui_check_or_api_observation(valid, aid, field):

@@ -18,6 +18,7 @@ from testence.identity import proof_id
 from testence.loopback import LoopbackHTTPServer
 from testence.metrics import load_run
 from testence.ui_policy import ui_plan_errors, ui_plan_errors_batch
+from testence.variant_comparison import compare_all
 
 
 def plan():
@@ -55,8 +56,8 @@ def project(tmp_path_factory):
             pass
 
         def do_GET(self):
-            if self.path == "/during":
-                title = "Saved" if "/api/during" in records else "Waiting"
+            if self.path == "/during" or self.path.startswith("/between/"):
+                title = "Saved" if "/api" + self.path in records else "Waiting"
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
                 self.end_headers()
@@ -109,6 +110,20 @@ def test_during(ex,testence_api,monkeypatch):
     monkeypatch.setattr(ex.engine,"expect_text",inject)
     ex.expect_text(Target("testid","message"),"Saved",assertion_id="a.visible",claim_id="visible")
     ex.verify("record",{"id":7},testence_api.get_fresh("/api/during").json,assertion_id="a.stored",claim_id="stored")
+
+@pytest.mark.testence(plan="approved.json",case_id="save",claims=["visible","stored"])
+def test_between(ex,testence_api):
+    from uuid import uuid4
+    page = "/between/" + uuid4().hex
+    path = "/api" + page
+    assert testence_api.get_fresh(path).status == 404
+    ex.goto(page)
+    ex.click(Target("role","button",name="Save"))
+    assert testence_api.get_fresh(path).status == 404
+    assert testence_api.post(path,{"id":7}).status == 201
+    ex.goto(page)
+    ex.expect_text(Target("testid","message"),"Saved",assertion_id="a.visible",claim_id="visible")
+    ex.verify("record",{"id":7},testence_api.get_fresh(path).json,assertion_id="a.stored",claim_id="stored")
 
 @pytest.mark.testence(plan="approved.json",case_id="save",claims=["visible","stored"])
 def test_relabelled(testence_writer,request):
@@ -376,3 +391,28 @@ def test_save_injected_inside_ui_check_is_not_ui_proof(project):
     assert "a.visible" in counts["assurance_reasons"][0]
     errors = ui_plan_errors(run, load_plan(project / "approved.json"))
     assert len(errors) == 1 and "a.visible: unexpected test API request" in errors[0]
+
+
+def test_identical_api_saves_after_inert_click_fail_independent_review(project):
+    runs = [debug(project, "test_save.py::test_between") for _ in range(2)]
+    for result in runs:
+        assert result["exit_code"] == 0, result["output_tail"]
+    assert runs[0]["run_id"] != runs[1]["run_id"]
+    assert not compare_all(*(Path(r["run_dir"]) for r in runs))["changed"]
+    for result in runs:
+        receipt = evaluate_ci(
+            run_dir=result["run_dir"],
+            run_id=result["run_id"],
+            test_exit=0,
+            ui_plan=project / "approved.json",
+        )
+        assert receipt["final_exit"] == QUALITY_FAILURE_EXIT
+        errors = receipt["quality"]["errors"]
+        assert len(errors) == 1 and "a.visible: unexpected test API request" in errors[0]
+        assert "(api.request #3 in attempt)" in errors[0]
+        assert "/between/" not in errors[0]
+        # With the gesture entirely absent, keep the actionable missing-click diagnosis.
+        run = LoadedRun.from_events(load_run(Path(result["run_dir"])))
+        run.events = [e for e in run.events if e.get("operation", {}).get("method") != "click"]
+        errors = ui_plan_errors(run, load_plan(project / "approved.json"))
+        assert len(errors) == 1 and "a.visible: missing ordered UI action click" in errors[0]

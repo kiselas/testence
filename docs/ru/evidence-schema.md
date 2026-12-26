@@ -110,7 +110,7 @@ pytest учитывается формат номера попытки с име
 | `test.deadline` | `phase` (`setup`/`call`/`teardown`), `deadline_s`, `in_driver` (тест стоял в вызове браузера), `killed` (сколько деревьев процессов убито), `stack` (где стоял тест) |
 | `test.waits` | `waited_ms`, `ops` (число операций), `by_op` {op: {ms, n, outcomes?}}, `top` (5 самых медленных). У API-теста без браузера операция называется `api.request`. Для каждого встреченного исхода (`ok`, `failed`, `unknown`) записаны `ms` и `n` вызовов движка без вложенных операций. Признак успеха относится только к вызову. Вердикт теста и HTTP-статус учитываются отдельно. |
 | `step.start` | `step` (id), `intent` (фраза человека), `target`? (описание), `depth` |
-| `step.end` | `step`, `status`, `duration_ms`, `depth`, `children`, `fingerprint`? (зелёный путь; при `evidence.fingerprints: once` только впервые для шага и target), `fingerprint_kept`? (`stored`: не снимался повторно, `once`), `error`?, `navigation`? (`navigate`/`goto`, `ex.open`), `read`? (читалка: сколько прочитано, без самого значения) |
+| `step.end` | `step`, `status`, `duration_ms`, `depth`, `children`, `fingerprint`?, `fingerprint_kept`?, `fingerprint_status`?, `error`?, `navigation`? (`navigate`/`goto`, `ex.open`), `read`? (объём прочитанного без самого значения) |
 | `net` | одно на тест с браузером, в конце фазы call: `mutations` [{`method`, `origin`, `path` (идентификаторы как `{id}`), `status`, `failure`?, `request_keys`, `response_keys`, `id_path`?, `reads_after`}], `reads` [{`method`, `path`, `n`, `status`}], `bodies` (был ли включён захват тел). Только имена и формы; читает `testence oracle suggest` |
 | `console` | зарезервировано по той же причине |
 | `oracle` | `name`, `ok`, `oracle_kind`? (заявленный источник), `diff`? либо типизированные `expected`/`actual`, `observation` и связанная `operation`. В том числе для `custom` ключи `diff[].ui` и `diff[].api` содержат ожидаемое и фактическое значения. Без `oracle_kind` источник неизвестен. |
@@ -125,6 +125,27 @@ pytest учитывается формат номера попытки с име
 | `note` | `text` и произвольные поля |
 | `attachment` | собственный файл теста (`ex.attach`, `allure.attach`): `name`, `path` (относительно запуска, в `attachments/` каталога теста), `media_type`, `size`, `redaction` (`redacted` для текста, `none` для бинарных) |
 | `ledger.damage` | созданные reader поля `integrity_code`, `error` и optional shard `path`; raw ledgers не меняются |
+
+## Отпечатки элементов
+
+После успешного шага с целью в событии `step.end` может появиться
+отпечаток элемента `fingerprint`. В режиме `evidence.fingerprints: once`,
+если для того же шага и той же цели уже есть отпечаток, движок пропускает
+чтение и записывает `fingerprint_kept` со значением `stored`.
+
+Если при чтении не удалось получить отпечаток, причину показывает
+`fingerprint_status`.
+
+* `empty` означает пустой результат. Это нормально, когда кнопка исчезла
+  после клика или проверка подтвердила отсутствие элемента.
+* `invalid` означает, что результат не прошёл проверку. Например, при
+  прямом поиске по test ID вернулся элемент с другим идентификатором.
+* `error` означает, что при чтении отпечатка в Playwright возникло исключение.
+
+Статус шага и сохранённый отпечаток остаются прежними. Поле не содержит
+текста исключения или селектора. В старых журналах поле может отсутствовать.
+Если адаптер при любом сбое возвращает пустой словарь, в журнале будет
+только `empty`.
 
 ## Время фикстур
 

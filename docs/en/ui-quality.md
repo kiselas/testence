@@ -1,5 +1,22 @@
 # Reviewing a UI test
 
+With `--ui-plan` and an `actions` list, review also covers the interval
+from the start of the first matching action to the result check. With
+`actions_after` or `transition_from`, it starts as soon as the earlier
+successful check ends. A recorded test client request in this interval
+fails review unless it uses GET, HEAD or OPTIONS. This includes a POST
+between a real click and a page reload, even if the screen and a fresh
+read both show the expected values. Set up data before the interval.
+The rule applies within one attempt, across browser contexts.
+For `api.request #3 in attempt`, count all `api.request` events with
+that attempt's `proof_id` from one, including setup and reads. The
+number points to the first disallowed request in the interval.
+
+Keep the plan under separate review. Comparing two runs cannot detect
+the same substitution in both. Unrecorded clients and writes disguised
+as reads remain outside this check. For a required server-side change
+use a persistence rule and a fresh independent read as well.
+
 Since S8-272 a test client request inside a bound UI check invalidates
 the evidence unless its method is GET, HEAD or OPTIONS. An unknown
 method invalidates the check too. For a simultaneous read, the whole

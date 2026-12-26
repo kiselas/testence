@@ -10,6 +10,7 @@ from typing import Any
 from ._outcome_labels import OutcomeLabels
 from .assurance import (
     UI_CHECKS,
+    UI_READ_METHODS,
     assertion_inventory,
     attempt_scope,
     index_attempt,
@@ -204,20 +205,37 @@ def ui_rules(plan: PlanSpec) -> dict[str, Any]:
 
 _ActionKey = tuple[str | None, str | None, str | None, str, str]
 _Span = tuple[int, int]
+_RequestPosition = tuple[int, int]  # Event offset and one-based api.request number.
 
 
 def _action_index(
     events: list[dict[str, Any]],
+    *,
+    writes: list[_RequestPosition] | None = None,
+    single_attempt: bool = False,
 ) -> tuple[dict[int, _Span], dict[_ActionKey, list[_Span]]]:
     """Pair steps once per attempt. Retain both ends to exclude straddling actions."""
     spans: dict[int, _Span] = {}
     actions: dict[_ActionKey, list[_Span]] = defaultdict(list)
     opened = {}
+    requests = 0
     for index, e in enumerate(events):
-        if e["kind"] not in ("step.start", "step.end") or not e.get("step"):
+        kind = e["kind"]
+        if kind == "api.request":
+            requests += 1
+            if writes is not None and e.get("method") not in UI_READ_METHODS:
+                writes.append((index, requests))
             continue
-        key = (e.get("worker"), e.get("test"), e.get("attempt_id"), e["step"])
-        if e["kind"] == "step.start":
+        if kind not in ("step.start", "step.end") or not e.get("step"):
+            continue
+        # index_attempt already compared every edge with the attempt identity.
+        # Keep the full key for broken ledgers and independent callers.
+        key = (
+            e["step"]
+            if single_attempt
+            else (e.get("worker"), e.get("test"), e.get("attempt_id"), e["step"])
+        )
+        if kind == "step.start":
             opened[key] = (index, e)
         elif key in opened:
             first, start = opened.pop(key)
@@ -320,6 +338,7 @@ def _action_error(
     actions: dict[_ActionKey, list[_Span]],
     events: list[dict[str, Any]],
     *,
+    writes: list[_RequestPosition],
     failed_check: bool = False,
 ) -> str | None:
     stop = spans.get(id(step))
@@ -339,7 +358,7 @@ def _action_error(
             context = contexts[owner][0]
     required_edges: list[int] = []
     scope = attempt_scope(step)
-    first = 0
+    first = None
     if previous:
         anchor = steps.get(previous)
         boundary = spans.get(id(anchor))
@@ -390,10 +409,22 @@ def _action_error(
             prefix = "transition: " if transition else ""
             actor = f" in the browser context of {ref}" if owner else ""
             return f"{prefix}missing ordered UI action {action['method']} {window}{actor}"
+        if first is None:
+            first = entries[pos][0]
         if transition:
             required_edges.extend(entries[pos])
         cursor = entries[pos][1] + 1
+    # Protect the whole approved window, including the gap after the last
+    # gesture. ui_steps separately handles writes inside the result check.
+    if writes and first is not None:
+        index = bisect_left(writes, (first, 0))
+        if index < len(writes) and writes[index][0] < stop[0]:
+            return (
+                "unexpected test API request during reviewed UI actions"
+                f" (api.request #{writes[index][1]} in attempt)"
+            )
     if transition:
+        assert first is not None
         # A previous screen or an earlier click cannot supply half of a change.
         # Match both edges of every DSL step, including untyped navigation.
         # API reads, notes and other non-step events are not UI gestures.
@@ -552,7 +583,12 @@ def _review_plan(
                         errors.append((test, f" / {aid}: unverified persistence: {reason}"))
             # Retain chronology for later action windows, never as proof.
             boundaries = steps | interrupted if interrupted else steps
-            index = _action_index(events) if needs_actions else None
+            writes: list[_RequestPosition] = []
+            index = (
+                _action_index(events, writes=writes, single_attempt=evidence.error is None)
+                if needs_actions
+                else None
+            )
             for spec in specs:
                 observation = seen.get(spec.id, {})
                 item = declared.get(spec.id, {})
@@ -626,7 +662,14 @@ def _review_plan(
                         errors.append((test, f" / {spec.id}: missing matching enabled state"))
                 if index and (rule.get("actions") or "context_from" in rule):
                     error = _action_error(
-                        rule, step, boundaries, seen, *index, events, failed_check=failed
+                        rule,
+                        step,
+                        boundaries,
+                        seen,
+                        *index,
+                        events,
+                        writes=writes,
+                        failed_check=failed,
                     )
                     if error:
                         errors.append((test, f" / {spec.id}: {error}"))

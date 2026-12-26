@@ -31,6 +31,8 @@ _PREVIOUS_DIGEST = _digest(_PREVIOUS_POLICY)
 DEFAULT_POLICY = {**_PREVIOUS_POLICY, "ui_proof": "bound-check-step"}
 POLICY_DIGEST = _digest(DEFAULT_POLICY)
 
+# An absent or unknown method cannot establish that the client only read state.
+UI_READ_METHODS = ("GET", "HEAD", "OPTIONS")
 UI_CHECKS = frozenset(
     {
         "expect_text",
@@ -272,7 +274,7 @@ def ui_steps(
     writes = 0
     for event in events:
         kind = event.get("kind")
-        if kind == "api.request" and event.get("method") not in ("GET", "HEAD", "OPTIONS"):
+        if kind == "api.request" and event.get("method") not in UI_READ_METHODS:
             writes += 1
             continue
         if kind == "test.end":
