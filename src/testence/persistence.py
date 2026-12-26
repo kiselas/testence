@@ -8,10 +8,12 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from .assurance import attempt_scope
 from .contracts._validation import ContractError, known_fields, mapping, text
 from .engine.protocol import NetworkCaptureError, network_incomplete
+from .identity import parameter_fingerprints
 
 if TYPE_CHECKING:
     from .api import Response
@@ -58,10 +60,15 @@ class Rule:
     write: str
     read: str
     digest: str
+    row_id: str | None = None
+    row_value: str | int | None = None
 
     def declaration(self) -> dict[str, str]:
         # Keep the resolved parameters and the endpoint URLs out of this metadata.
-        return dict(ui=self.ui, click=self.click, method=self.method, rule_digest=self.digest)
+        result = dict(ui=self.ui, click=self.click, method=self.method, rule_digest=self.digest)
+        if self.row_id is not None:
+            result["row_id"] = self.row_id
+        return result
 
 
 def persistence_rules(
@@ -84,7 +91,7 @@ def persistence_rules(
     rules = {}
     for aid, spec in raw.items():
         item = mapping(spec, aid)
-        known_fields(item, {"ui", "method", "write", "read"}, aid)
+        known_fields(item, {"ui", "method", "write", "read", "row_id"}, aid)
         anchor = text(item, "ui", aid)
         actions = ui.get(anchor, {}).get("actions", [])
         if not actions or actions[-1]["method"] != "click":
@@ -102,11 +109,27 @@ def persistence_rules(
         method = text(item, "method", aid)
         if method not in {"POST", "PUT", "PATCH", "DELETE"}:
             raise ContractError(f"{aid}: expected a mutation method")
-        write, write_keys = _path(text(item, "write", aid), params)
-        read, read_keys = _path(text(item, "read", aid), params)
-        if write_keys != read_keys:
+        write_template = text(item, "write", aid)
+        read_template = text(item, "read", aid)
+        write, write_keys = _path(write_template, params)
+        read, read_keys = _path(read_template, params)
+        row_id = text(item, "row_id", aid) if "row_id" in item else None
+        if row_id is not None:
+            if (
+                method != "DELETE"
+                or write_template != read_template + "/{" + row_id + "}"
+                or row_id in read_keys
+                or write_keys != read_keys | {row_id}
+            ):
+                raise ContractError(
+                    f"{aid}: row_id requires DELETE on a distinct final parameter of the exact read collection"
+                )
+        elif write_keys != read_keys:
             raise ContractError(f"{aid}: write and read must bind the same parameters")
-        rules[aid] = Rule(anchor, actions[-1]["target"], method, write, read, _digest([aid, item]))
+        value = params[row_id] if params is not None and row_id is not None else None
+        rules[aid] = Rule(
+            anchor, actions[-1]["target"], method, write, read, _digest([aid, item]), row_id, value
+        )
     return rules
 
 
@@ -194,6 +217,24 @@ class PersistenceTracker:
     def clicked(self, step: str, target: str, start: int, stop: int) -> None:
         self.click = (step, target, start, stop)
 
+    def collection_preflight(
+        self, assertion_id: str | None, url: str, write: str, entity: Any, entity_path: str
+    ) -> ReadGuard | None:
+        rule = self.rules.get(assertion_id or "")
+        if not rule or rule.row_id is None:
+            return None
+        if (
+            entity_path != "id"
+            or type(entity) is not type(rule.row_value)
+            or entity != rule.row_value
+            or write != rule.write
+            or url != self.base + rule.read
+        ):
+            raise ValueError(
+                "the collection, DELETE path and typed row ID must match the reviewed rule"
+            )
+        return ReadGuard(url, "")
+
     def begin(
         self,
         assertion_id: str | None,
@@ -269,6 +310,129 @@ _IDENTITY = (
     "attempt_id",
     "proof_id",
 )
+
+
+def _same_json(left: Any, right: Any) -> bool:
+    """Compare recorded JSON without serializing it or aliasing true, 1 and 1.0."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(_same_json(v, right[k]) for k, v in left.items())
+    if isinstance(left, list):
+        return len(left) == len(right) and all(
+            _same_json(a, b) for a, b in zip(left, right, strict=True)
+        )
+    return bool(left == right)
+
+
+def _recorded_row(read: dict[str, Any], entity: str | int) -> dict[str, Any] | None:
+    """Recheck the selected row on recorded JSON. Clipped lists cannot verify it."""
+    response = read.get("response")
+    rows = response.get("body") if isinstance(response, dict) else None
+    if (
+        type(read.get("status")) is not int
+        or read["status"] != 200
+        or "error" in read
+        or not isinstance(rows, list)
+    ):
+        return None
+    selected = None
+    for row in rows:
+        if not isinstance(row, dict) or type(row.get("id")) is not type(entity):
+            return None
+        if row["id"] == entity:
+            if selected is not None:
+                return None
+            selected = row
+    return selected
+
+
+def _collection_error(
+    parameter: Any,
+    start: dict[str, Any],
+    click: dict[str, Any],
+    oracle: dict[str, Any],
+    assertion: dict[str, Any],
+    read: dict[str, Any],
+    by_id: dict[str, dict[str, Any]],
+    positions: dict[int, int],
+) -> str:
+    operation = oracle.get("operation")
+    if (
+        not isinstance(operation, dict)
+        or not isinstance(parameter, str)
+        or not _PARAMETER.fullmatch("{" + parameter + "}")
+        or oracle.get("oracle_kind") != "api"
+        or assertion.get("oracle_kind") != "api"
+        or oracle.get("ok") is not (assertion.get("outcome") == "passed")
+    ):
+        return "missing reviewed collection operation"
+    link = operation.get("preflight")
+    key = link.get("read_id") if isinstance(link, dict) else None
+    before = by_id.get(key) if isinstance(key, str) else None
+    if (
+        not before
+        or not isinstance(link, dict)
+        or before.get("kind") != "api.request"
+        or before.get("method") != "GET"
+        or "write_id" in before
+        or "attempts" in before
+        or not positions[id(start)] < positions[id(before)] < positions[id(click)]
+        or link.get("read_digest") != _read_digest(before)
+        or before.get("url") != read.get("url")
+    ):
+        return "missing or changed pre-click collection read"
+    prior, expected = operation.get("before"), oracle.get("expected")
+    params = start.get("parameters")
+    entity = expected.get("entity_id") if isinstance(expected, dict) else None
+    if (
+        type(entity) not in (str, int)
+        or not _SEGMENT.fullmatch(str(entity))
+        or str(entity) in {".", ".."}
+        or not isinstance(params, dict)
+        or params.get(parameter) != parameter_fingerprints({parameter: entity})[parameter]
+        or not isinstance(prior, dict)
+        or type(prior.get("entity_id")) is not type(entity)
+        or prior["entity_id"] != entity
+        or not _same_json(expected, assertion.get("expected"))
+    ):
+        return "wrong typed collection parameter"
+    url = read.get("url")
+    try:
+        parts = urlsplit(url) if isinstance(url, str) else None
+    except ValueError:
+        parts = None
+    if (
+        not parts
+        or parts.scheme not in {"http", "https"}
+        or not parts.netloc
+        or parts.query
+        or parts.fragment
+        or not parts.path
+        or operation.get("method") != "DELETE"
+        or type(operation.get("status")) is not int
+        or operation["status"] != 204
+        or type(operation.get("matching_requests")) is not int
+        or operation["matching_requests"] != 1
+        or operation.get("present_before") is not True
+        or operation.get("collection_path") != parts.path
+        or operation.get("path") != parts.path + "/" + str(entity)
+    ):
+        return "collection read does not match the reviewed DELETE"
+    initial = _recorded_row(before, entity)
+    if initial is None:
+        return "missing unique initial collection row"
+    if assertion.get("outcome") != "inconclusive":
+        final = _recorded_row(read, entity)
+        if (
+            final is None
+            or not _same_json(final, oracle.get("actual"))
+            or not _same_json(final, assertion.get("actual"))
+        ):
+            return "missing or changed final collection row"
+        if assertion.get("outcome") == "passed" and _same_json(initial, final):
+            return "no recorded transition of the selected row"
+    return ""
 
 
 def persistence_errors(
@@ -359,6 +523,7 @@ def persistence_errors(
             or _read_digest(read) != link.get("read_digest")
             or type(calls) is not int
             or calls < 1
+            or type(read.get("attempts", 1)) is not int
             or read.get("attempts", 1) != calls
             or len(ids) != min(calls, 2)
             or ids[-1] != read_id
@@ -401,6 +566,7 @@ def persistence_errors(
             or oracle.get("actual") != observation.get("actual")
             or oracle.get("expected") != observation.get("expected")
             or detail.get("outcome") != observation.get("outcome")
+            or type(detail.get("attempts")) is not int
             or detail.get("attempts") != calls
         ):
             return "missing matching oracle"
@@ -415,6 +581,15 @@ def persistence_errors(
             < at
         ):
             return "invalid click, write, read or assertion order"
+        if "row_id" in declaration:
+            if status != 204 or write.get("method") != "DELETE":
+                return "expected a reviewed collection DELETE 204"
+            return _collection_error(
+                declaration["row_id"], start, click, oracle, observation, read, by_id, positions
+            )
+        operation = oracle.get("operation")
+        if isinstance(operation, dict) and "preflight" in operation:
+            return "missing collection parameter declaration"
         return ""
 
     errors = {}

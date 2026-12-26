@@ -479,6 +479,35 @@ strings, generated IDs and deferred writes outside the click are unsupported.
 This checks provenance. Keep negative controls for wrong values and UI
 messages that were already visible before the click.
 
+### Prove a revocation in a list
+
+For a DELETE 204 that retains a record, use a reviewed `row_id` rule.
+Bind `a.visible` to the actual confirmation click and visible result.
+Use the [collection helper](testing-a-feature.md) with the matching
+claim and assertion IDs from this plan.
+
+```json
+{
+  "x-testence-persistence": {
+    "a.stored": {
+      "ui": "a.visible",
+      "method": "DELETE",
+      "write": "/api/shops/{shop}/passes/{pass_id}",
+      "read": "/api/shops/{shop}/passes",
+      "row_id": "pass_id"
+    }
+  }
+}
+```
+
+`row_id` names a separate pytest parameter for the last path segment.
+The GET path must equal the parent template exactly. Supply the same
+typed `pass_id` as `entity_id` in both states. Each fresh GET must
+return a JSON array with a unique matching top-level `id`. An initial
+read without a recorder blocks the click. Clipped lists or a transition
+hidden by masking cannot verify the result. Keep redaction enabled.
+Review the expected fields separately. An unrelated field can also change.
+
 ## Verify a field after saving
 
 After reloading, check the exact value and the visibility of one control

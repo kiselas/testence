@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-387](../audits/2026-12-23/playwright-diagnostics/collection-proof.md) · For DELETE 204 followed by a list read,
+a reviewed rule now binds a pytest parameter to the retained row.
+The 49 cases and seven browser variants await execution. A generated
+ID still needs a link to the independent read after creation.
+
 [S8-386](../audits/2026-12-23/playwright-diagnostics/visibility-probes.md) · 144 dashboard checks involved
 406 native waits. Timing reports now distinguish intermediate timeouts
 from failed checks. Keep default intervals while the two schedules await

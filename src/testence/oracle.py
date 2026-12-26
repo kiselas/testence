@@ -889,6 +889,12 @@ def _verify_delete(
         previous = response
         return response
 
+    tracker = getattr(actions, "_persistence", None)
+    preflight = (
+        tracker.collection_preflight(assertion_id, url, request.path, entity, expected.entity_path)
+        if collection and tracker
+        else None
+    )
     initial = observe_expected_state(
         fresh,
         before
@@ -900,8 +906,11 @@ def _verify_delete(
         ),
         deadline_ms=0,
         _collection_item=collection,
+        _guard=preflight,
     )
     problem = initial.reason if initial.outcome != "passed" else None
+    if preflight is not None and (preflight.error or not preflight.read_id or preflight.calls != 1):
+        problem = preflight.error or "missing recorded preflight GET"
     if collection and problem is None:
         try:
             if expected.evaluate(initial.actual)[0]:
@@ -948,6 +957,7 @@ def _verify_delete(
         assertion_source=source,
         deletion=True,
         collection_before=before,
+        preflight=preflight,
     )
 
 
@@ -967,6 +977,7 @@ def _verify_mutation(
     assertion_source: str,
     deletion: bool = False,
     collection_before: ExpectedState | None = None,
+    preflight: ReadGuard | None = None,
 ) -> OracleObservation:
     _assertion_identity(assertion_id, claim_id)
     # A misconfigured window must fail before the mutation, not after it was sent.
@@ -1009,6 +1020,11 @@ def _verify_mutation(
         if collection_before is not None:
             operation["collection_path"] = request.path.rpartition("/")[0]
             operation["before"] = collection_before.public()
+            if preflight is not None:
+                operation["preflight"] = {
+                    "read_id": preflight.read_id,
+                    "read_digest": preflight.digest,
+                }
     tracker = getattr(actions, "_persistence", None)
     guard = (
         tracker.begin(assertion_id, actions.engine, actions.writer, actions.test_id)

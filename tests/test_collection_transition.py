@@ -15,7 +15,7 @@ from testence.oracle import (
     delete_and_verify_collection_update,
 )
 from testence.oracle_suggest import suggest
-from testence.persistence import ReadGuard
+from testence.persistence import PersistenceTracker, ReadGuard
 from tests.test_delete_oracle import BASE, PATH, deletion, hint, owner, reply
 
 LIST = PATH.rpartition("/")[0]
@@ -60,8 +60,8 @@ def test_original_collection_reads_reach_the_guard_only_after_the_click(monkeypa
             guard.recorded(str(len(events)), fields)
 
     actions = owner(monkeypatch, [rows(ACTIVE), rows(ACTIVE), rows(OTHER, REVOKED)], deletion())
-    actions._persistence = Mock()
-    actions._persistence.begin.return_value = guard
+    actions._persistence = PersistenceTracker({}, BASE)
+    monkeypatch.setattr(actions._persistence, "begin", Mock(return_value=guard))
     result = revoke(actions, recorder=record, deadline_ms=2000, poll_ms=1)
     assert result.attempts == 2 and result.actual == REVOKED
     actions.click.assert_called_once()
