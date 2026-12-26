@@ -1,4 +1,4 @@
-"""Compare the complete attempt projection with S8-351, using local S8-306 ledgers."""
+"""Compare the complete attempt projection with a pinned baseline on S8-306 ledgers."""
 
 import argparse
 import gc
@@ -17,8 +17,8 @@ from testence.metrics import read_raw_run
 BASE = "da9b5d5"
 
 
-def prior(path):
-    source = subprocess.check_output(["git", "show", f"{BASE}:src/testence/{path}.py"])
+def prior(path, revision=BASE):
+    source = subprocess.check_output(["git", "show", f"{revision}:src/testence/{path}.py"])
     module = ModuleType("testence." + path.replace("/", ".") + "_prior")
     sys.modules[module.__name__] = module
     exec(compile(source, path, "exec"), module.__dict__)
@@ -62,9 +62,11 @@ def measure(label, functions, rounds):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("series", type=Path)
+    parser.add_argument("--base", choices=(BASE, "5b0ff28"), default=BASE)
     args = parser.parse_args()
-    base = prior("export/_model")
-    base.reconcile_events = prior("evidence/reconcile").reconcile_events
+    print("baseline", args.base, flush=True)
+    base = prior("export/_model", args.base)
+    base.reconcile_events = prior("evidence/reconcile", args.base).reconcile_events
     for channel in ("0-full", "0-shell"):
         (root,) = (args.series / channel / "runs").iterdir()
         rows = read_raw_run(root)

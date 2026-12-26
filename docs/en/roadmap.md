@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-366](../audits/2026-12-23/collection-guard/worker-replacement.md) · The report now matches a crash to its worker.
+Complete inventories avoid another scan of attempt boundaries. Twelve
+regression cases and a separate xdist replacement probe await execution.
+Static checks passed. Timing and reassigned copy counts remain open.
+
 [S8-365](../audits/2026-12-23/collection-guard/envelope-cost.md) · Reading two 1,000-variant reports
 took 8.33% and 3.42% less time. Arrays of pairs are rejected as ledger
 events. [S8-363](../audits/2026-12-23/collection-guard/retry-workers.md) · Corrected missing copy attribution

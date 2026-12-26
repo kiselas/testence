@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable
+from itertools import chain
 from typing import Any
 
 from testence.assurance import evaluate_attempt
@@ -183,7 +184,7 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     attempt_events: dict[AttemptKey, list[dict[str, Any]]] = {}
     started: dict[AttemptKey, dict[str, Any]] = {}
     terminal: dict[AttemptKey, dict[str, Any]] = {}
-    crashes: list[dict[str, Any]] = []
+    crash_errors: dict[str, list[str]] = defaultdict(list)
     damage: list[dict[str, Any]] = []
     aliases: dict[str, dict[str, Any]] = {}
 
@@ -241,7 +242,11 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 # Repeated load inventories share a single obligation.
                 required[""] |= inventory
         if kind == "worker.crash":
-            crashes.append(event)
+            # The reporter is normally the controller. Only the named worker
+            # can explain an open attempt, even if it has since been replaced.
+            crashed = event.get("crashed_worker")
+            if isinstance(crashed, str) and crashed:
+                crash_errors[crashed].append(str(event.get("error") or "worker crashed"))
         if kind == "ledger.damage":
             damage.append(event)
         key: AttemptKey = ""
@@ -361,14 +366,17 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         attempt_events.setdefault(case_key, []).append(event)
         return event
 
-    crash_reason = "; ".join(str(event.get("error") or "worker crashed") for event in crashes)
-    observed_nodeids = {item[3] for item in details} | {
-        str(event.get("nodeid") or event.get("test") or "")
-        for event in (*started.values(), *terminal.values())
-    }
-    for nodeid in selected:
-        if nodeid in observed_nodeids:
-            continue
+    # Full inventories are reconciled by selection below. Only legacy names
+    # can need an additional scan of the attempt boundaries. Keep input order.
+    unresolved = dict.fromkeys(selected)
+    for item in details:
+        unresolved.pop(item[3], None)
+    if unresolved:
+        for boundary in chain(started.values(), terminal.values()):
+            unresolved.pop(str(boundary.get("nodeid") or boundary.get("test") or ""), None)
+            if not unresolved:
+                break
+    for nodeid in unresolved:
         normalized.append(
             synthetic(
                 nodeid,
@@ -387,13 +395,16 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             selected.setdefault(
                 nodeid, str(start_event.get("display_name") or _display_name(nodeid))
             )
+            owner_id = start_event.get("worker")
+            worker = owner_id if isinstance(owner_id, str) else ""
+            reason = "; ".join(crash_errors.get(worker, ()))
             normalized.append(
                 synthetic(
                     nodeid,
                     "aborted",
-                    crash_reason or "test started but no terminal event was recorded",
+                    reason or "test started but no terminal event was recorded",
                     start_event,
-                    worker=str(start_event.get("worker") or "") if each else "",
+                    worker=worker,
                 )
             )
 
@@ -493,7 +504,7 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         counts[normalize_execution_status(event.get("status"))] += 1
     final.update(counts)
     final["reruns"] = reruns
-    status_values = [status for status, count in counts.items() for _ in range(count)]
+    status_values = (status for status, count in counts.items() if count)
     final["run_status"] = _logical_run_status(run_ends, status_values)
     # A missing run.end must never become a successful logical run.
     if not run_ends:
