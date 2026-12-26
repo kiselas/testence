@@ -1,5 +1,9 @@
 # Roadmap
 
+[S8-390](../audits/2026-12-23/playwright-diagnostics/text-layout.md) · A hidden separator can no longer join
+visible words. Multi-part labels reuse one Range within a single sample.
+The 71 browser controls and four paired DOM shapes await execution.
+
 [S8-389](../audits/2026-12-23/playwright-diagnostics/state-budget.md) · 296 of 300 hidden checks used one
 Playwright wait. Kept the polling intervals. State checks now deduct
 lookup time and reject late frame confirmations. The 61 controls

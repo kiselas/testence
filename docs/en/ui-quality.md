@@ -227,6 +227,13 @@ put the row in `within`. Playwright checks the rendered text, target
 and every declared scope in the same selector query. A later visibility
 check alone can miss a conflicting copy that disappears between reads.
 
+An internal space supplied only by a hidden child cannot join two
+visible words. With `Order<i hidden> </i>saved`, a check for
+`Order saved` must fail even when the container is visible. This applies
+to exact and substring checks and to text fields in a grouped row.
+Outer whitespace is still trimmed. The original content filter also
+applies, so removing hidden text does not create a new candidate.
+
 Prefer a stable role, label or test ID. On a large flat list with one
 unique heading per row, you can also start at the exact heading and
 select its nearest enclosing list item. Use an isolated region, re-resolve

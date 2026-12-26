@@ -11,25 +11,42 @@ from testence.engine.protocol import Target
 # For collections, ambiguity must be checked before discarding hidden text.
 # The expected value is selector data, never interpolated into the script.
 SELECTOR = r"""(() => {
-    function painted(node) {
-        const el = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
-        if (el && getComputedStyle(el).visibility !== 'visible') return false;
-        for (let p = node; p; p = p.assignedSlot || p.parentNode || p.host) {
-            if (p.nodeType === Node.ELEMENT_NODE && getComputedStyle(p).opacity === '0')
-                return false;
+    function painted(node, sample) {
+        const text = node.nodeType === Node.TEXT_NODE;
+        const el = text ? node.parentElement || node.parentNode?.host : node;
+        const style = el && getComputedStyle(el);
+        if (style && style.visibility !== 'visible') return false;
+        const slot = text && node.assignedSlot;
+        let crossedRoot = false;
+        for (let p = text ? slot || node.parentNode : node; p; p = p.assignedSlot || p.parentNode || p.host) {
+            if (p.nodeType !== Node.ELEMENT_NODE) continue;
+            // Share only the verified opacity chain from this exact root up.
+            // Each descendant keeps its own visibility, slot and range checks.
+            if (sample && p === sample.root) {
+                if (sample.clear && p !== slot) break;
+                crossedRoot = true;
+            }
+            const current = p === el ? style : getComputedStyle(p);
+            if (current.opacity === '0' || (p === slot && current.visibility !== 'visible')) return false;
         }
-        const range = document.createRange();
-        if (node.nodeType === Node.TEXT_NODE) range.selectNodeContents(node);
+        if (crossedRoot) sample.clear = true;
+        const range = sample ? sample.range : document.createRange();
+        if (text) range.selectNodeContents(node);
         else range.selectNode(node);
-        return Array.from(range.getClientRects()).some(r => r.width > 0 && r.height > 0);
+        const rects = range.getClientRects();
+        for (let i = 0; i < rects.length; ++i) {
+            const r = rects[i];
+            if (r.width > 0 && r.height > 0) return true;
+        }
+        return false;
     }
     function collect(node, fragments, needle) {
         if (node.nodeType === Node.TEXT_NODE) {
             const value = node.data;
             // A whole substring in one rendered node suffices. Capital sigma
             // can lowercase differently when adjacent fragments are joined.
-            if (needle && !value.includes('\u03a3') && normalize(value).includes(needle)
-                    && painted(node)) return true;
+            if (needle && !value.includes('\u03a3') && normalize(value).includes(needle))
+                return painted(node);
             fragments.push(node);
             return false;
         }
@@ -40,7 +57,7 @@ SELECTOR = r"""(() => {
             fragments.push(node);
             return false;
         }
-        for (const child of node.childNodes)
+        for (let child = node.firstChild; child; child = child.nextSibling)
             if (collect(child, fragments, needle)) return true;
         return node.shadowRoot && collect(node.shadowRoot, fragments, needle);
     }
@@ -65,17 +82,35 @@ SELECTOR = r"""(() => {
         }
         if (root.nodeType !== Node.ELEMENT_NODE) return null;
         const expected = JSON.parse(token.slice(1));
+        const exact = token[0] === 'x';
+        const child = root.firstChild;
+        // A single literal needs neither fragment collection nor concatenation.
+        // Leave shadow content and non-text sources on the complete traversal.
+        if (exact && child && child.nodeType === Node.TEXT_NODE && !child.nextSibling
+                && !root.shadowRoot && !['STYLE','SCRIPT','NOSCRIPT','INPUT'].includes(root.nodeName)) {
+            const value = child.data.trim();
+            return value === expected.trim() && (!value || painted(child)) ? root : null;
+        }
         const fragments = [];
-        const needle = token[0] === 'x' ? '' : normalize(expected);
+        const needle = exact ? '' : normalize(expected);
         if (collect(root, fragments, needle)) return root;
         const parts = [];
-        for (const node of fragments) {
-            if (node.nodeType === Node.TEXT_NODE) {
-                if (!node.data.trim() || painted(node)) parts.push(node.data);
-            } else if (painted(node)) parts.push(node.value);
+        // Only this synchronous sample owns the range. Even a whitespace-only
+        // separator can originate in a hidden node between two visible words.
+        let start = 0, end = fragments.length;
+        while (start < end && fragments[start].nodeType === Node.TEXT_NODE
+                && !fragments[start].data.trim()) ++start;
+        while (end > start && fragments[end-1].nodeType === Node.TEXT_NODE
+                && !fragments[end-1].data.trim()) --end;
+        const sample = end - start > 1
+            ? {root, range: document.createRange(), clear: false} : null;
+        for (let i = start; i < end; ++i) {
+            const node = fragments[i];
+            if (painted(node, sample))
+                parts.push(node.nodeType === Node.TEXT_NODE ? node.data : node.value);
         }
         const actual = parts.join('');
-        const matches = token[0] === 'x'
+        const matches = exact
             ? actual.trim() === expected.trim()
             : normalize(actual).includes(needle);
         return matches ? root : null;
