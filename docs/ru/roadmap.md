@@ -1,5 +1,19 @@
 # Дорожная карта
 
+[S8-345 и S8-348](../audits/2026-12-23/playwright-diagnostics/reader-clock.md) · В двух парах прогонов 24 сценариев NextDish
+ранний запуск процесса чтения и общий для модуля декодер QR сократили
+среднее время pytest на 9,23 с (4,70%). Все 1 063 результата совпали,
+включая четыре нарушения. Оба режима экспериментальные.
+[Блокировка порта](../audits/2026-12-23/playwright-diagnostics/port-sharing.md) и [остановка декодера](../audits/2026-12-23/playwright-diagnostics/owned-decoder.md) проверены в Windows.
+
+[S8-346](../audits/2026-12-23/collection-guard/fixture-pilot.md) · В двух модулях собственных тестов переход на быстрое
+закрытие серверов дал 2,53 с экономии на 78 тестах в одной паре.
+[S8-350](../audits/2026-12-23/collection-guard/each-review.md) и
+[S8-351](../audits/2026-12-23/collection-guard/retry-review.md) · Прямая сверка UI-плана
+сообщает о потере журнала xdist в режиме each и неполной истории
+повтора, даже когда все оставшиеся варианты подтверждены.
+[Проверки серии](../audits/2026-12-23/collection-guard/series350.md).
+
 [S8-342](../audits/2026-12-23/playwright-diagnostics/qr-session.md) · На 14 снимках NextDish отдельная сессия
 сократила время декодирования с 4,04 до 0,49 с. Полевой режим
 измеряет оба способа. [S8-344](../audits/2026-12-23/playwright-diagnostics/port-ready.md) · На трёх искусственных

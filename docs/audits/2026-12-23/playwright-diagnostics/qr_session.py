@@ -5,7 +5,6 @@ import os
 import runpy
 import shutil
 import struct
-import subprocess
 import sys
 import warnings
 import zlib
@@ -57,6 +56,8 @@ def reply(frame, seq):
 
 @contextmanager
 def session(path):
+    from owned_decoder import owned
+
     command = [
         shutil.which("uv"),
         "run",
@@ -77,16 +78,7 @@ def session(path):
     ]
     require(command[0])
     env = {k: v for k, v in os.environ.items() if k.upper() != "PYTHONPATH"}
-    with (
-        ThreadPoolExecutor(max_workers=1) as pipe,
-        subprocess.Popen(
-            command,
-            env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        ) as worker,
-    ):
+    with ThreadPoolExecutor(max_workers=1) as pipe, owned(command, env) as worker:
         seq = 0
         ready = True
 
@@ -109,23 +101,11 @@ def session(path):
 
         try:
             yield read
+            require(ready)
+            worker.stdin.close()
+            require(worker.wait(timeout=30) == 0)
         finally:
-            healthy = ready
             ready = False
-            try:
-                # Do not try to flush a blocked pipe if an exchange timed out.
-                if not healthy:
-                    if worker.poll() is None:
-                        worker.kill()
-                    worker.wait()
-                    raise ValueError("Incomplete QR exchange")
-                worker.stdin.close()
-                require(worker.wait(timeout=30) == 0 and not worker.stdout.read(1))
-            except BaseException:
-                if worker.poll() is None:
-                    worker.kill()
-                    worker.wait()
-                raise
 
 
 def blank():

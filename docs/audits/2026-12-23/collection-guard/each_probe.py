@@ -47,6 +47,8 @@ def check_copy(directory, plan_path, missing, expected):
 
     errors = ui_plan_errors(run, plan)
     assert not any("API" in message for message in errors), errors
+    if missing:
+        assert errors == ["run: incomplete xdist each worker evidence (each_count)"], errors
     exits = []
     for mode, approved in (("execution", None), ("assurance", None), ("assurance", plan_path)):
         receipt = evaluate_ci(

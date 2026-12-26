@@ -8,6 +8,7 @@ from testence.ci import QUALITY_FAILURE_EXIT, evaluate_ci
 from testence.contracts import PlanSpec, load_plan
 from testence.evidence.reconcile import reconcile_events
 from testence.export import LoadedRun
+from testence.identity import proof_id
 from testence.metrics import read_raw_run
 from testence.ui_policy import ui_plan_errors, ui_plan_errors_batch
 from tests.test_ui_attempt_writes import observed as observed
@@ -180,13 +181,29 @@ def test_late_write_from_folded_retry_is_not_lost(observed, timing):
     if timing == "misbound":
         post["proof_id"] = source["proof_id"]
     rows.insert(index + {"during-next": 3, "between": 2, "misbound": 1, "setup": 1}[timing], post)
-    run = LoadedRun.from_events(rows)
-    assert any(r.proof_id == "earlier" for test in run.tests for r in test.reruns)
+    inconsistent = LoadedRun.from_events(rows)
+    assert any(r.proof_id == "earlier" for test in inconsistent.tests for r in test.reruns)
     expected = []
     if timing == "misbound":
         expected.append("save: test API write does not match the active UI attempt")
     elif timing != "setup":
         expected.append("save: test API write without a matching active worker attempt")
+    assert ui_plan_errors(inconsistent, approved) == expected + baseline + [
+        "run: inconsistent pytest retry evidence (retry_count)"
+    ]
+
+    # Keep the same late request and provide a coherent retry chain as a control.
+    final = next(e for e in rows if e["kind"] == "test.end" and e["proof_id"] == source["proof_id"])
+    final.update(retries=1, flaky=True)
+    earlier = proof_id(
+        source["run_id"], source["case_id"], source["variant_id"], prior["attempt_id"]
+    )
+    prior["proof_id"] = end["proof_id"] = earlier
+    if timing != "misbound":
+        post["proof_id"] = earlier
+    run = LoadedRun.from_events(rows)
+    assert not run.integrity_errors
+    assert any(r.proof_id == earlier for test in run.tests for r in test.reruns)
     assert ui_plan_errors(run, approved) == expected + baseline
 
 

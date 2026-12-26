@@ -161,10 +161,23 @@ def pytest_collection_finish(session):
 
                             require(os.environ.get("S8339_DETAIL") == "1")
                             compare_qr(session.config, folder)
-                        if os.environ.get("S8344_PORT") == "1":
+                        if qr := os.environ.get("S8345_READER"):
+                            from reader_clock import install as probe_reader
+
+                            require(not os.environ.get("S8342_QR"))
+                            require(os.environ.get("S8339_DETAIL") == "1")
+                            if os.environ.get("S8348_EARLY") == "1":
+                                from early_reader import install as early
+
+                                require(os.environ.get("ND058_BANQUET_READS") == "1")
+                                early(session.config, folder, stand)
+                            probe_reader(session.config, folder, stand, qr)
+                        if os.environ.get("S8344_PORT") in {"1", "normal"}:
                             from port_ready import install as probe_port
 
-                            probe_port(session.config, folder)
+                            probe_port(
+                                session.config, folder, inject=os.environ["S8344_PORT"] == "1"
+                            )
                     if mode328 := os.environ.get("S8328_BOUNDARY"):
                         from click_boundary import install as watch_boundary
 

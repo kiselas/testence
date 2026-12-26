@@ -198,5 +198,5 @@ if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Enable assertions")
     for tag in sys.argv[3:]:
-        assert len(tag) == 1 and tag.isalpha()
+        assert 1 <= len(tag) <= 2 and tag.isascii() and tag.islower() and tag.isalpha()
         check(Path(sys.argv[1]), Path(sys.argv[2]), tag)

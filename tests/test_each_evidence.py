@@ -10,7 +10,9 @@ from tests.test_reconcile_variants import attempt, case, collection, project
 
 
 def test_real_xdist_each_records_the_dispatch_contract_and_detects_one_lost_copy(tmp_path):
+    from testence.contracts import load_plan
     from testence.evidence.reader import read_run_ledgers
+    from testence.ui_policy import ui_plan_errors
     from tests.test_variant_collection import inventory, run
     from tests.test_variant_collection import project as prepare
 
@@ -35,6 +37,12 @@ def test_real_xdist_each_records_the_dispatch_contract_and_detects_one_lost_copy
     assert changed[-1]["run_status"] == "incomplete" and changed[-1]["passed"] == 7
     (missing,) = [e for e in changed if e.get("status") == "not_run"]
     assert missing["worker"] == "gw1" and missing["variant_id"] == lost["variant_id"]
+    incomplete = LoadedRun.from_events(
+        reconcile_events([e for e in events if e.get("worker") != "gw1"])
+    )
+    assert incomplete.run_status == "incomplete" and len(incomplete.tests) == 4
+    errors = ui_plan_errors(incomplete, load_plan(tmp_path / "plan.json"))
+    assert "run: incomplete xdist each worker evidence (each_count)" in errors
 
 
 def each(worker, *rows, workers=2):

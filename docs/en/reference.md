@@ -167,6 +167,33 @@ waiting handlers before leaving the block. The helper requires the standard
 `serve_forever` and `shutdown` methods. For long-lived servers, keep the
 usual `serve_forever()` loop to reduce idle wakeups.
 
+### Starting a local reader while preparing a case
+
+Measure setup, the first independent read and subsequent reads separately.
+If the reader launches a new interpreter for every case, it may be able to
+load its libraries while a separate process seeds the fixture. The example
+uses a project fixture `order_case` that owns a unique case and its cleanup.
+Its `reader_process()` returns as soon as the process starts. The process
+waits for a request before opening a database connection.
+
+```python
+import pytest
+
+
+@pytest.fixture
+def read_order(order_case):
+    with order_case.reader_process() as reader:
+        order_case.seed_and_commit()
+        yield reader.read_order
+```
+
+Invoke `read_order()` after the UI action and the required visible check.
+Each call must open a fresh read-only transaction for the same case.
+Reject responses for a different request, and close the reader on setup
+failure or timeout. Test the fixture by changing a value in another process
+between reads. Compare **setup plus the first read**, including process
+startup, then check total suite time. See the [local experiment](../audits/2026-12-23/playwright-diagnostics/reader-clock.md).
+
 ### Two independent services
 
 If two independent services dominate setup and cleanup, try

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import threading
 from email.parser import BytesParser
 from email.policy import default
 from http.server import BaseHTTPRequestHandler
@@ -75,13 +74,8 @@ def receiver():
             self.end_headers()
             self.wfile.write(payload)
 
-    server = LoopbackHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    yield f"http://127.0.0.1:{server.server_port}", uploads
-    server.shutdown()
-    server.server_close()
-    thread.join(timeout=5)
+    with LoopbackHTTPServer(("127.0.0.1", 0), Handler).serving_fixture() as server:
+        yield f"http://127.0.0.1:{server.server_port}", uploads
 
 
 @pytest.fixture

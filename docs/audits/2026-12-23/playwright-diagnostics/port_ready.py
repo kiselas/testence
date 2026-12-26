@@ -37,7 +37,7 @@ def endpoint(read, poll, *, clock=monotonic, pause=sleep):
     raise TimeoutError("Local Chromium debug port unavailable") from denied
 
 
-def install(config, folder):
+def install(config, folder, *, inject=True):
     from stand import banquet_tab
 
     rows = []
@@ -50,7 +50,7 @@ def install(config, folder):
 
         def read():
             nonlocal forced, denied
-            if not forced:
+            if inject and not forced:
                 if not file.is_file():
                     raise FileNotFoundError
                 forced = True

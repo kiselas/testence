@@ -1,5 +1,18 @@
 # Roadmap
 
+[S8-345 and S8-348](../audits/2026-12-23/playwright-diagnostics/reader-clock.md) · Across two pairs of 24 NextDish scenarios,
+starting the reader during setup and sharing the QR decoder within a
+module reduced mean pytest time by 9.23 s (4.70%). All 1,063 results
+matched, including four violations. Both modes are experimental.
+[Port file contention](../audits/2026-12-23/playwright-diagnostics/port-sharing.md) and [decoder shutdown](../audits/2026-12-23/playwright-diagnostics/owned-decoder.md) were tested on Windows.
+
+[S8-346](../audits/2026-12-23/collection-guard/fixture-pilot.md) · Faster server teardown saved 2.53 s across 78 Testence tests
+in a single comparison. [S8-350](../audits/2026-12-23/collection-guard/each-review.md)
+and [S8-351](../audits/2026-12-23/collection-guard/retry-review.md) · Direct UI plan review
+now reports missing xdist each worker evidence and incomplete retry history
+even if every surviving variant is verified.
+[Regression checks](../audits/2026-12-23/collection-guard/series350.md).
+
 [S8-342](../audits/2026-12-23/playwright-diagnostics/qr-session.md) · A dedicated session reduced decoding time
 for 14 NextDish screenshots from 4.04 s to 0.49 s. Both readers ran
 in the same experiment. [S8-344](../audits/2026-12-23/playwright-diagnostics/port-ready.md) · All 1,063 results

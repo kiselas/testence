@@ -479,12 +479,38 @@ def ui_plan_errors_batch(run: LoadedRun, plans: Sequence[PlanSpec]) -> list[list
     return review_ui_plans(run, plans, OutcomeLabels(run))
 
 
+_EACH_ERRORS = {"each_count", "each_worker", "each_selection", "each_mode", "each_unexpected"}
+_RETRY_ERRORS = {"retry_count", "invalid_retry", "incomplete_retry"}
+
+
+def _run_evidence_issues(run: LoadedRun) -> list[str]:
+    # A missing worker or retry may leave no specific test to report.
+    # Only emit known codes, never raw ledger diagnostics.
+    observed = {
+        code for issue in run.integrity_errors if isinstance(code := issue.get("code"), str)
+    }
+    each = sorted(_EACH_ERRORS & observed)
+    if any(code.startswith("each_") and code not in _EACH_ERRORS for code in observed):
+        each.append("other")
+    retries = sorted(_RETRY_ERRORS & observed)
+    errors = []
+    if each:
+        errors.append(f"run: incomplete xdist each worker evidence ({', '.join(each)})")
+    if retries:
+        errors.append(f"run: inconsistent pytest retry evidence ({', '.join(retries)})")
+    return errors
+
+
 def review_ui_plans(
     run: LoadedRun, plans: Sequence[PlanSpec], labels: OutcomeLabels
 ) -> list[list[str]]:
     if not plans:
         return []
     issues = _plan_issues(run, plans)
+    if run.integrity_errors and (errors := _run_evidence_issues(run)):
+        for plan, group in zip(plans, issues, strict=True):
+            if plan.project_id == run.project_id:
+                group.extend(errors)
     # Keep test objects separate from literal messages until all plans have
     # been checked. User-controlled names must never act as placeholders.
     requested = {

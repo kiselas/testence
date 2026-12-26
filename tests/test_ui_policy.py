@@ -170,6 +170,74 @@ def test_wrong_proof_does_not_hide_the_missing_independent_read(project, real):
     assert ui_plan_errors_batch(run, [approved] * 2) == [errors, errors]
 
 
+@pytest.mark.parametrize(
+    "code", ["each_count", "each_worker", "each_selection", "each_mode", "each_unexpected"]
+)
+def test_each_integrity_is_not_hidden_by_all_visible_results(project, real, code):
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    assert not ui_plan_errors(run, approved)
+    run.integrity_errors = [{"code": code, "error": "must not echo raw details"}] * 2
+    reason = f"run: incomplete xdist each worker evidence ({code})"
+    assert ui_plan_errors_batch(run, [approved, approved]) == [[reason], [reason]]
+    run.events = [e for e in run.events if e.get("assertion_id") != "a.stored"]
+    missing = f"{run.tests[0].nodeid} / a.stored: missing approved api proof"
+    assert ui_plan_errors(run, approved) == [missing, reason]
+    run.integrity_errors.clear()
+    assert ui_plan_errors(run, approved) == [missing]
+
+
+def test_missing_retry_history_fails_direct_review_even_after_visible_success(project, real):
+    from testence.evidence.reconcile import reconcile_events
+
+    events = load_run(Path(real["run_dir"]))
+    approved = load_plan(project / "approved.json")
+    (end,) = [event for event in events if event["kind"] == "test.end"]
+    end.update(retries=1, flaky=True)
+    run = LoadedRun.from_events(reconcile_events(events))
+    assert {issue["code"] for issue in run.integrity_errors} == {"retry_count"}
+    assert run.run_status == "incomplete"
+    assert [(t.status, t.assurance) for t in run.tests] == [("passed", "verified")]
+    assert ui_plan_errors(run, approved) == [
+        "run: inconsistent pytest retry evidence (retry_count)"
+    ]
+
+
+def test_retry_evidence_and_worker_loss_are_reported_separately(project, real):
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    run.integrity_errors = [
+        {"code": code, "error": "must not echo raw details"}
+        for code in ["invalid_retry", "each_count", "incomplete_retry", "invalid_retry"]
+    ]
+    expected = [
+        "run: incomplete xdist each worker evidence (each_count)",
+        "run: inconsistent pytest retry evidence (incomplete_retry, invalid_retry)",
+    ]
+    assert ui_plan_errors_batch(run, [approved] * 2) == [expected, expected]
+    run.integrity_errors.clear()
+    assert not ui_plan_errors(run, approved)
+
+
+def test_each_integrity_does_not_name_another_project_or_publish_raw_errors(project, real):
+    from testence.contracts import PlanSpec
+
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    foreign = PlanSpec.from_dict({**plan(), "project_id": "unrelated"})
+    run.integrity_errors = [
+        {"code": "each_selection", "error": "private text"},
+        {"code": "each_count", "error": "private text"},
+        {"code": "each_untrusted", "error": "private text"},
+    ]
+    assert ui_plan_errors_batch(run, [foreign, approved]) == [
+        ["UI plan belongs to a different project"],
+        ["run: incomplete xdist each worker evidence (each_count, each_selection, other)"],
+    ]
+    run.integrity_errors = [{"code": "each_untrusted", "error": "private text"}]
+    assert ui_plan_errors(run, approved) == ["run: incomplete xdist each worker evidence (other)"]
+
+
 def test_batch_preserves_order_repeated_plan_ids_and_all_variants(project, real, tmp_path):
     run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
     approved = load_plan(project / "approved.json")

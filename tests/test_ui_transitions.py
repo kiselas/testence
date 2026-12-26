@@ -13,6 +13,7 @@ from testence.contracts import PlanSpec, load_plan
 from testence.contracts._validation import ContractError
 from testence.debug import debug
 from testence.export import LoadedRun
+from testence.identity import proof_id
 from testence.metrics import load_run
 from testence.ui_policy import ui_plan_errors
 
@@ -174,7 +175,17 @@ def test_report_preserves_a_recorded_rerun_under_the_same_variant(valid):
     end = dict(prior, kind="test.end", event_id="prior-end", rerun=True, status="failed")
     pos = rows.index(start)
     rows[pos:pos] = [prior, end]
+    inconsistent = LoadedRun.from_events(rows)
+    assert ui_plan_errors(inconsistent, plan) == [
+        "run: inconsistent pytest retry evidence (retry_count)"
+    ]
+    final = next(e for e in rows if e["kind"] == "test.end" and e["proof_id"] == start["proof_id"])
+    final.update(retries=1, flaky=True)
+    prior["proof_id"] = end["proof_id"] = proof_id(
+        start["run_id"], start["case_id"], start["variant_id"], prior["attempt_id"]
+    )
     run = LoadedRun.from_events(rows)
+    assert not run.integrity_errors
     assert len(run.tests) == 2 and sum(len(t.reruns) for t in run.tests) == 1
     assert next(t.reruns[0] for t in run.tests if t.reruns).status == "failed"
     assert not ui_plan_errors(run, plan)

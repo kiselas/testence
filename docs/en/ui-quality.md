@@ -2,10 +2,17 @@
 
 Start with `run_status` and `integrity_errors`. With `--dist each`,
 every worker runs the same cases. If a worker ledger disappears,
-the remaining workers may cover every variant and standalone plan
-review may show no errors. An `incomplete` run leaves coverage
-uncertain even when `not_run = 0`. Reconcile the worker ledgers
+the remaining workers may cover every variant even with `not_run = 0`.
+On `run: incomplete xdist each worker evidence`, reconcile worker ledgers
 with the manifest and check `ci evaluate --quality assurance`.
+The code `each_count` means the worker inventory count could not
+be verified. This is a run-level issue. Assign a missing variant to
+a worker only if you have evidence of that worker's selection.
+
+On `run: inconsistent pytest retry evidence`, check the attempt history
+of each worker separately. A final success with `retries=1` requires a
+matching failed or broken attempt marked for retry on the same worker.
+Check the sequence even if every surviving result says `verified`.
 
 For a write after `test.end`, check the original attempt, including
 earlier attempts folded into a rerun. On `test API write without a matching active worker attempt`,
