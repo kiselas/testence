@@ -111,17 +111,17 @@ def intervals(py, node):
         )
 
 
-def wire(rows, py, node, cycles):
+def wire(rows, py, node, cycles, *, previews=30):
     lo, hi = align(py, node)
     shift = (lo + hi) / 2
     index = {(case, step, kind): stamp for case, step, kind, stamp, _ in py["steps"]}
-    by_case = {r["case"]: r for r in rows if r["step"] == "s35"}
+    by_case = {r["case"]: r for r in rows if r["step"] == f"s{previews + 5}"}
     assert len(py["posts"]) == len(node["fetches"]) == len(cycles)
     for r, (request, response, begin, finish, headers) in zip(cycles, node["fetches"], strict=True):
         case = r["case"]
         line, entry, sent = py["posts"][case]
-        click = index[case, "s34", "step.start"]
-        stop = index[case, "s35", "step.end"]
+        click = index[case, f"s{previews + 4}", "step.start"]
+        stop = index[case, f"s{previews + 5}", "step.end"]
         assert click <= line <= entry <= sent <= stop
         assert (
             click <= request + shift <= response + shift <= stop and 0 <= begin <= finish <= headers

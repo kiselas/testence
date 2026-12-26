@@ -18,14 +18,14 @@ def check_content(rows, log):
         assert len({(e["case_id"], e["proof_id"], e["attempt_id"]) for e in events}) == 1
         value = f"box {row['direction']} {row['i'] + 1} {row['fault']}"
         field = f"{row['key']} {value}"
-        ui = [("unit", field)] + [(f"preview{i}", f"{i} {value}") for i in range(30)]
+        ui = [("unit", field)] + [(f"preview{i}", f"{i} {value}") for i in range(cycle.COUNT)]
         ui.append(("result", f"Сохранено {field}"))
         assertions = [e for e in events if e["kind"] == "assertion"]
         steps = {e["step"]: e for e in events if e["kind"] == "step.end"}
         starts = {e["step"]: e for e in events if e["kind"] == "step.start"}
-        assert starts["s34"]["target"] == "role='button' name='Сохранить'"
-        assert steps["s34"]["fingerprint"]["role"] == "button"
-        for e, (slot, text) in zip(assertions[:32], ui, strict=True):
+        assert starts[f"s{cycle.COUNT + 4}"]["target"] == "role='button' name='Сохранить'"
+        assert steps[f"s{cycle.COUNT + 4}"]["fingerprint"]["role"] == "button"
+        for e, (slot, text) in zip(assertions[: cycle.COUNT + 2], ui, strict=True):
             start, end = starts[e["step"]], steps[e["step"]]
             assert start["seq"] < e["seq"] < end["seq"]
             target = f"css='#{slot}'"
@@ -42,7 +42,7 @@ def check_content(rows, log):
             continue
         (read,) = reads
         bound = assertions[-1]
-        assert steps["s35"]["seq"] < read["seq"] < bound["seq"]
+        assert steps[f"s{cycle.COUNT + 5}"]["seq"] < read["seq"] < bound["seq"]
         assert read["oracle_kind"] == "api" and read["observation"]["attempts"] == 1
         assert read["observation"]["outcome"] == bound["outcome"]
         seed = {f"unit{k}": "шт" for k in range(row["n"])}
@@ -63,15 +63,15 @@ def phases(rows, log):
     selected = [r for r in rows if r["fault"] == "ok" and r["i"] >= 0]
     totals = [[], []]
     for row in selected:
-        times = [steps[row["case"], f"s{i}"] for i in range(1, 36)]
-        groups = [*times[:3], sum(times[3:33]), *times[33:], row["cycle"] - sum(times)]
+        times = [steps[row["case"], f"s{i}"] for i in range(1, cycle.COUNT + 6)]
+        groups = [*times[:3], sum(times[3:-2]), *times[-2:], row["cycle"] - sum(times)]
         totals[row["arm"]].append(groups)
     print(
-        "s35 >=200 ms (position, arm, ms)",
+        f"s{cycle.COUNT + 5} >=200 ms (position, arm, ms)",
         [
-            (i + 1, r["arm"], steps[r["case"], "s35"])
+            (i + 1, r["arm"], steps[r["case"], f"s{cycle.COUNT + 5}"])
             for i, r in enumerate(rows[:44])
-            if steps[r["case"], "s35"] >= 200
+            if steps[r["case"], f"s{cycle.COUNT + 5}"] >= 200
         ],
     )
     print("summed ms: goto, fill, updated, preview, click, saved, outside steps")
@@ -130,7 +130,11 @@ def review(path, balanced=False):
         elif fault == "api":
             preview["oracle_kind"] = "api"
         elif fault == "skip-click":
-            events = [e for e in events if not (e["test"] == case and e.get("step") == "s34")]
+            events = [
+                e
+                for e in events
+                if not (e["test"] == case and e.get("step") == f"s{cycle.COUNT + 4}")
+            ]
         elif fault == "skip-read":
             events.remove(checks[-1])
         elif fault == "stale":

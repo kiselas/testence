@@ -15,11 +15,13 @@ def inspect_receipts(rows, log):
         events = list(group)
         starts = [e for e in events if e["kind"] == "step.start"]
         ends = [e for e in events if e["kind"] == "step.end"]
-        assert len(starts) == len(ends) == 35
+        assert len(starts) == len(ends) == cycle.COUNT + 5
         for number, (start, end) in enumerate(zip(starts[1:], ends[1:], strict=True), 2):
             assert start["step"] == end["step"] == f"s{number}"
-            method = {2: "fill", 34: "click"}.get(number, "expect_text")
-            dispatch = "raised" if number == 35 and row["fault"] == "wrong-ui" else "returned"
+            method = {2: "fill", cycle.COUNT + 4: "click"}.get(number, "expect_text")
+            dispatch = (
+                "raised" if number == cycle.COUNT + 5 and row["fault"] == "wrong-ui" else "returned"
+            )
             assert start["weakenings"] == [] and end.get("weakenings", []) == []
             for event, state in ((start, "not_called"), (end, dispatch)):
                 assert event["operation"] == {
@@ -28,7 +30,7 @@ def inspect_receipts(rows, log):
                     "method": method,
                     "dispatch": state,
                 }
-            if 4 <= number <= 33:
+            if 4 <= number <= cycle.COUNT + 3:
                 k = number - 4
                 assert end["fingerprint"] == preview(
                     k, f"{k} box {row['direction']} {row['i'] + 1} {row['fault']}"
@@ -46,12 +48,18 @@ def inspect_receipts(rows, log):
 def challenge(path):
     rows = cycle.lines(path / "cycles.jsonl")
     log = cycle.lines(path / "source/run.jsonl")
-    assert len(rows) == 48 and len(log) == 4988
+    assert len(rows) == 48 and len(log) == 48 * (14 + 3 * cycle.COUNT) - 4
     inspect_receipts(rows, log)
     # Each edit must first pass the historical content checks on the same log.
     edits = [
-        ("step.start", "s34", "operation", "producer", "testence.api.ApiClient.post"),
-        ("step.end", "s34", "operation", "engine_type", "testence.api.ApiClient"),
+        (
+            "step.start",
+            f"s{cycle.COUNT + 4}",
+            "operation",
+            "producer",
+            "testence.api.ApiClient.post",
+        ),
+        ("step.end", f"s{cycle.COUNT + 4}", "operation", "engine_type", "testence.api.ApiClient"),
         ("step.start", "s2", None, "weakenings", ["optional"]),
         ("step.end", "s4", "fingerprint", "role", "button"),
         ("assertion", "s4", "expected", "exact", 1),

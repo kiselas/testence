@@ -54,7 +54,7 @@ def measure(path, tables, size, bound):
                 writer.unbind_test(name)
         assert row["case"] == name
         if fault == "ok":
-            assert writer.count == 104
+            assert writer.count == 14 + 3 * cycle.COUNT
         row.update(write=writer.elapsed / 1e6, count=writer.count)
         return row
 
