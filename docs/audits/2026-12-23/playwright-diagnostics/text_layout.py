@@ -14,25 +14,28 @@ from playwright.sync_api import sync_playwright
 BASE = "c8f6bc40079e91836402ce63f956dfdf76659e42"
 SOURCE = "src/testence/engine/rendered_text.py"
 ROOT = Path(__file__).resolve().parents[4]
+WRAPPED = '<div style="font:16px monospace;width:6ch"><span>Order</span> <span>saved</span></div>'
 SHAPES = {
     "one": "Order saved",
     "two": "<b>Order </b><i>saved</i>",
     "gap": "<b>Order</b> <i>saved</i>",
     "many": "".join(f"<span>{c}</span>" for c in "Order saved"),
+    "wrap": WRAPPED,
 }
 LOOPS = 200
 BLOCKS = 12
 SAMPLE = """([loops,token])=>{
-    let styles=0, ranges=0;
+    let styles=0, ranges=0, spellings=0;
     function countStyle390(el){ ++styles; return window.getComputedStyle(el); }
     function countRange390(){ ++ranges; return document.createRange(); }
+    function countText391(el){ ++spellings; return el.innerText; }
     const selector=__SELECTOR__;
     const root=document.querySelector('#target');
     const start=performance.now();
     let matches=0;
     for(let i=0;i<loops;++i)
         if(selector.query(root,token)===root) ++matches;
-    return {styles,ranges,matches,ms:performance.now()-start};
+    return {styles,ranges,spellings,matches,ms:performance.now()-start};
 }"""
 
 
@@ -51,9 +54,14 @@ def selector(data):
 
 def sample(page, script, loops, *, meter=False):
     if meter:
-        assert "countStyle390" not in script and "countRange390" not in script
-        script = script.replace("getComputedStyle(", "countStyle390(").replace(
-            "document.createRange()", "countRange390()"
+        assert all(
+            name not in script for name in ("countStyle390", "countRange390", "countText391")
+        )
+        assert script.count(".innerText") == script.count("parent.innerText")
+        script = (
+            script.replace("getComputedStyle(", "countStyle390(")
+            .replace("document.createRange()", "countRange390()")
+            .replace("parent.innerText", "countText391(parent)")
         )
     return page.evaluate(SAMPLE.replace("__SELECTOR__", script), [loops, 'x"Order saved"'])
 
@@ -64,7 +72,7 @@ def paired(page, scripts, markup, reverse):
     for key, script in scripts.items():
         counter = sample(page, script, 1, meter=True)
         assert counter["matches"] == 1 and counter["styles"] > 0 and counter["ranges"] > 0
-        counts[key] = {k: counter[k] for k in ("styles", "ranges")}
+        counts[key] = {k: counter[k] for k in ("styles", "ranges", "spellings")}
         assert sample(page, script, 100)["matches"] == 100
     pairs = []
     for block in range(BLOCKS):
@@ -92,22 +100,23 @@ def run(page, reverse):
     page.set_content('<div id="target">Order<i hidden> </i>saved</div>')
     defect = {k: sample(page, s, 1)["matches"] for k, s in scripts.items()}
     assert defect == dict(base=1, candidate=0), defect
-    page.set_content(
-        '<div id="target" style="font:16px monospace;width:6ch">'
-        "<span>Order</span> <span>saved</span></div>"
-    )
+    page.set_content(f'<div id="target">{WRAPPED}</div>')
     wrap = page.evaluate("""()=>{
-        const root=document.querySelector('#target'), range=document.createRange();
+        const root=document.querySelector('#target > div'), range=document.createRange();
         range.selectNodeContents(root.childNodes[1]);
         return {width: range.getBoundingClientRect().width,
+            positive:Array.from(range.getClientRects()).some(r=>r.width>0 && r.height>0),
             wrapped:root.lastChild.getBoundingClientRect().top>root.firstChild.getBoundingClientRect().top};
     }""")
     assert wrap["wrapped"]
     wrap["matches"] = {k: sample(page, s, 1)["matches"] for k, s in scripts.items()}
+    assert wrap["matches"] == dict(base=1, candidate=1), wrap
     report = {}
     for name, markup in SHAPES.items():
         row = paired(page, scripts, markup, reverse)
         counts = row["counts"]
+        assert counts["base"]["spellings"] == 0
+        assert counts["candidate"]["spellings"] == int(name == "wrap" and not wrap["positive"])
         assert counts["candidate"]["ranges"] == 1
         assert counts["candidate"]["styles"] < counts["base"]["styles"]
         if name != "one":

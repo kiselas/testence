@@ -6,9 +6,32 @@ from playwright.sync_api import Error
 from testence.engine import Target
 from testence.engine.playwright_cdp import PlaywrightCdpEngine
 from testence.engine.protocol import RowCheck
+from testence.engine.rendered_text import SELECTOR
 
 FIELD = Target("css", "#status")
 WANTED = "Order saved"
+WRAP = '<div id="status" style="font:16px/2 monospace;width:6ch">'
+WORDS = "<span>Order</span> <span>saved</span>"
+LINES = """el=>el.lastChild.getBoundingClientRect().top >
+             el.firstChild.getBoundingClientRect().bottom"""
+
+# Only the standalone kernel control removes the rectangle. Browser checks
+# below exercise the original selector and unmodified DOM geometry.
+COLLAPSED = """token=>{
+    const root=document.querySelector('#status');
+    let gaps=0;
+    function collapsedRange(){
+        const range=document.createRange(), rects=range.getClientRects.bind(range);
+        range.getClientRects=()=>{
+            if (range.startContainer===root.childNodes[1]) { ++gaps; return []; }
+            return rects();
+        };
+        return range;
+    }
+    const selector=__SELECTOR__;
+    const matched=selector.query(root,token)===root;
+    return [matched,gaps];
+}"""
 
 
 @pytest.fixture(scope="module")
@@ -26,6 +49,79 @@ def check(engine, mode, wanted=WANTED, *, timeout=1500):
         engine.expect_unique_text(FIELD, wanted, timeout_ms=timeout)
     else:
         engine.expect_text(FIELD, wanted, timeout_ms=timeout, exact=mode == "exact")
+
+
+@pytest.mark.parametrize("mode", ["exact", "contains", "unique"])
+def test_soft_wrap_reflows_without_a_new_document(engine, mode):
+    page = engine.native_page()
+    page.set_content(WRAP + WORDS + "</div>")
+    field = page.locator("#status")
+    assert field.evaluate(LINES)
+    check(engine, mode)
+    field.evaluate("el=>el.style.width='30ch'")
+    assert not field.evaluate(LINES)
+    check(engine, mode)
+    field.evaluate("el=>el.style.width='6ch'")
+    assert field.evaluate(LINES)
+    check(engine, mode)
+
+
+@pytest.mark.parametrize("mode", ["exact", "contains", "unique"])
+@pytest.mark.parametrize("hidden", ["hidden", 'style="visibility:hidden"', 'style="opacity:0"'])
+def test_forced_line_change_cannot_validate_an_invisible_gap(engine, mode, hidden):
+    page = engine.native_page()
+    page.set_content(
+        WRAP + f'<span>Order</span><i {hidden}> </i><span style="display:block">saved</span></div>'
+    )
+    field = page.locator("#status")
+    assert field.evaluate(LINES) and field.text_content() == WANTED
+    with pytest.raises(AssertionError, match="expected text"):
+        check(engine, mode, timeout=240)
+
+
+@pytest.mark.parametrize("mode", ["exact", "unique"])
+def test_nonbreaking_space_keeps_its_identity(engine, mode):
+    page = engine.native_page()
+    page.set_content(WRAP + WORDS.replace("</span> <span>", "</span>&nbsp;<span>") + "</div>")
+    assert not page.locator("#status").evaluate(LINES)
+    check(engine, mode, "Order\u00a0saved")
+    with pytest.raises(AssertionError, match="expected text"):
+        check(engine, mode, timeout=240)
+
+
+@pytest.mark.parametrize(
+    "kind", ["soft", "same-line", "blocks", "zero-font", "nbsp", "uppercase", "shifted"]
+)
+@pytest.mark.parametrize("match", ["x", "s"])
+def test_zero_box_requires_both_line_geometry_and_rendered_spelling(engine, kind, match):
+    page = engine.native_page()
+    html = WRAP + WORDS + "</div>"
+    wanted = WANTED
+    if kind == "same-line":
+        html = html.replace("6ch", "30ch")
+    elif kind == "shifted":
+        html = html.replace("6ch", "30ch").replace(
+            "<span>saved", '<span style="position:relative;top:40px">saved'
+        )
+    elif kind == "blocks":
+        html = html.replace("<span>", '<span style="display:block">')
+    elif kind == "zero-font":
+        html = html.replace("16px/2 monospace;width:6ch", "0px/2 monospace;width:50px").replace(
+            "<span>", '<span style="font:16px/2 monospace">'
+        )
+    elif kind == "nbsp":
+        html = html.replace("</span> <span>", "</span>&nbsp;<span>")
+        wanted = "Order\u00a0saved"
+    elif kind == "uppercase":
+        html = html.replace("width:6ch", "width:6ch;text-transform:uppercase")
+    page.set_content(html)
+    assert page.locator("#status").text_content() == wanted
+    if kind in {"soft", "shifted"}:
+        assert page.locator("#status").evaluate(LINES)
+    script = COLLAPSED.replace(
+        "__SELECTOR__", SELECTOR.replace("document.createRange()", "collapsedRange()")
+    )
+    assert page.evaluate(script, match + '"' + wanted + '"') == [kind == "soft", 1]
 
 
 @pytest.mark.parametrize("mode", ["exact", "contains", "unique"])

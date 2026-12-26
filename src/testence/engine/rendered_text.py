@@ -11,6 +11,43 @@ from testence.engine.protocol import Target
 # For collections, ambiguity must be checked before discarding hidden text.
 # The expected value is selector data, never interpolated into the script.
 SELECTOR = r"""(() => {
+    // At a soft wrap the browser may give a single space no ink box.
+    // Prove the line change on the two neighbours in this very sample.
+    function wrappedSpace(node, style, sample) {
+        const parent = node.parentElement;
+        const left = node.previousSibling, right = node.nextSibling;
+        if (!parent || !left || !right || node.assignedSlot || parent.shadowRoot ||
+                style.writingMode !== 'horizontal-tb' || !(parseFloat(style.fontSize) > 0) ||
+                style.textWrapMode === 'nowrap')
+            return false;
+        // Moving a word down with CSS is not evidence of a line break.
+        for (const word of [left, right]) {
+            if (word.nodeType === Node.TEXT_NODE) continue;
+            if (word.nodeType !== Node.ELEMENT_NODE) return false;
+            const css = getComputedStyle(word);
+            if (css.display !== 'inline' || css.position !== 'static' ||
+                    css.verticalAlign !== 'baseline') return false;
+        }
+        const range = sample.range;
+        range.selectNodeContents(left);
+        const before = range.getClientRects();
+        range.selectNodeContents(right);
+        const after = range.getClientRects();
+        const a = before[before.length - 1], b = after[0];
+        if (!a || !b || !(a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0) ||
+                a.top + a.height / 2 >= b.top || a.bottom > b.top + b.height / 2)
+            return false;
+        // Require independent rendered spelling too. Layout alone could
+        // describe two blocks. Never recover a hidden or substituted space.
+        if (sample.wrapParent !== parent) {
+            sample.wrapParent = parent;
+            const rendered = parent.innerText;
+            sample.wrapMatch = typeof rendered === 'string' &&
+                rendered.trim() === parent.textContent.trim();
+        }
+        return sample.wrapMatch;
+    }
+
     function painted(node, sample) {
         const text = node.nodeType === Node.TEXT_NODE;
         const el = text ? node.parentElement || node.parentNode?.host : node;
@@ -38,7 +75,7 @@ SELECTOR = r"""(() => {
             const r = rects[i];
             if (r.width > 0 && r.height > 0) return true;
         }
-        return false;
+        return !!(text && sample && node.data === ' ' && wrappedSpace(node, style, sample));
     }
     function collect(node, fragments, needle) {
         if (node.nodeType === Node.TEXT_NODE) {

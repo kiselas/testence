@@ -234,6 +234,12 @@ to exact and substring checks and to text fields in a grouped row.
 Outer whitespace is still trimmed. The original content filter also
 applies, so removing hidden text does not create a new candidate.
 
+At a soft wrap, a single ordinary space between inline words can have
+zero width. For horizontal text the selector can confirm it from the
+two lines and the parent's rendered spelling in the same sample.
+Keep an internal nonbreaking space (`\u00a0`) in exact expectations,
+including `unique=True`. Substring checks still normalize whitespace.
+
 Prefer a stable role, label or test ID. On a large flat list with one
 unique heading per row, you can also start at the exact heading and
 select its nearest enclosing list item. Use an isolated region, re-resolve

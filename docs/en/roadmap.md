@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-391](../audits/2026-12-23/playwright-diagnostics/text-wrap.md) · A zero-width space at a soft line break now
+needs supporting line geometry and rendered spelling. Internal nonbreaking
+spaces stay distinct in exact checks. The expanded set of 99 cases and
+five paired layouts awaits a Chromium run.
+
 [S8-390](../audits/2026-12-23/playwright-diagnostics/text-layout.md) · A hidden separator can no longer join
 visible words. Multi-part labels reuse one Range within a single sample.
 The 71 browser controls and four paired DOM shapes await execution.
