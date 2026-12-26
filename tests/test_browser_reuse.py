@@ -11,7 +11,7 @@ import pytest
 
 from testence.debug import debug
 from testence.engine.playwright_cdp import PlaywrightCdpEngine
-from testence.loopback import LoopbackHTTPServer
+from testence.loopback import serving_port
 
 PARALLEL_CASES = {f"test_contexts.py::test_parallel[{case}]" for case in range(8)}
 ALL_CASES = PARALLEL_CASES | {
@@ -133,11 +133,8 @@ def consumer(tmp_path):
             self.end_headers()
             self.wfile.write(body)
 
-    # Video and parallel runs keep this listener alive for several seconds.
-    # Check for shutdown less often than in a per-request fixture.
-    server = LoopbackHTTPServer(("127.0.0.1", 0), Handler)
-    with server.serving_fixture(poll_interval=0.1):
-        _write_consumer_project(tmp_path, server.server_port)
+    with serving_port(Handler) as port:
+        _write_consumer_project(tmp_path, port)
         yield tmp_path
 
 

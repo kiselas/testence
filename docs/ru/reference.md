@@ -170,6 +170,32 @@ def site_url(tmp_path):
 работает долго, сохраняйте обычный цикл `serve_forever()`, чтобы поток
 реже просыпался в простое.
 
+Если короткой фикстуре нужен только номер порта, используйте `serving_port`.
+Он занимает свободный порт на `127.0.0.1`. При выходе отдельная пара сокетов
+будит слушающий поток, если платформа поддерживает такой механизм.
+Для остановки не нужен дополнительный HTTP-запрос.
+
+```python
+from functools import partial
+from http.server import SimpleHTTPRequestHandler
+
+import pytest
+from testence.loopback import serving_port
+
+
+@pytest.fixture
+def menu_url(tmp_path):
+    (tmp_path / "menu.html").write_text("<h1>Menu</h1>", encoding="utf-8")
+    with serving_port(partial(SimpleHTTPRequestHandler, directory=str(tmp_path))) as port:
+        yield f"http://127.0.0.1:{port}/menu.html"
+```
+
+Перед выходом закройте клиентов и разблокируйте ожидающие обработчики.
+Контекст дождётся обработчиков уже принятых соединений. Если сам блок
+завершился успешно, контекст передаст первую зафиксированную ошибку
+сервера. Для собственного класса сервера или периодических вызовов
+`service_actions()` используйте `serving_fixture()`.
+
 ### Запуск процесса чтения во время подготовки данных
 
 Измерьте отдельно подготовку, первое независимое чтение и последующие

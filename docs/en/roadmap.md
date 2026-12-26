@@ -1,5 +1,16 @@
 # Roadmap
 
+[S8-358](../audits/2026-12-23/collection-guard/fixture-wake.md) · Short HTTP fixtures can use
+[`serving_port`](reference.md). Setup and teardown for 13 servers
+took 77 ms instead of 768 ms. Total module time was inconclusive.
+
+[S8-359](../audits/2026-12-23/playwright-diagnostics/guest-lifetime.md) · Profile cleanup hid a guest browser timeout
+on Windows in the NextDish harness. [S8-360](../audits/2026-12-23/playwright-diagnostics/loyalty-channel.md) and
+[S8-361](../audits/2026-12-23/playwright-diagnostics/loyalty-field.md) · Starting the reader early reduced setup
+including the first read by 36.27% for the first case only. Next,
+measure early startup just for the first case per worker. Both
+experiments remain local.
+
 [S8-357](../audits/2026-12-23/collection-guard/attempt-names.md) · Metrics, negative
 controls and HTML now keep legacy names distinct from structured
 attempt keys. HTML and JUnit use the same test stream in the regression.
@@ -12,7 +23,7 @@ name collision and a duplicate missing result after an interrupted retry.
 [S8-352](../audits/2026-12-23/playwright-diagnostics/port-lifetime.md) · A Windows port file lock test stopped only the selected
 Chromium process tree. [S8-356](../audits/2026-12-23/playwright-diagnostics/loyalty-pipe.md) · Matching the request sequence
 and operation rejected stale responses in three simulated loyalty flows.
-Check both ends of the pipe before moving startup earlier.
+S8-360 covers both ends of the pipe.
 
 [S8-345 and S8-348](../audits/2026-12-23/playwright-diagnostics/reader-clock.md) · Across two pairs of 24 NextDish scenarios,
 starting the reader during setup and sharing the QR decoder within a

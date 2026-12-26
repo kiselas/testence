@@ -39,7 +39,7 @@ def release(process, ready, job):
 
 
 @contextmanager
-def owned(command, env):
+def owned(command, env, *, cwd=None):
     from testence._process import _gate_directory, _WindowsJob
 
     with _gate_directory() as folder:
@@ -58,6 +58,7 @@ def owned(command, env):
         with subprocess.Popen(
             command,
             env=env,
+            cwd=cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

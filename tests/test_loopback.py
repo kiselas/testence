@@ -1,19 +1,22 @@
 from __future__ import annotations
 
 import re
+import selectors
 import socket
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
-from http.client import HTTPConnection
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from contextlib import ExitStack
+from functools import partial
+from http.client import HTTPConnection, RemoteDisconnected
+from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
-from testence.loopback import LoopbackHTTPServer
+from testence.loopback import LoopbackHTTPServer, serving_port
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -165,6 +168,233 @@ def test_fixture_keeps_an_accepted_request_alive_and_joins_non_daemon_handlers()
             assert response.status == 200 and response.read() == b"hello"
     finally:
         client.close()
+
+
+@pytest.fixture
+def port_resources(monkeypatch):
+    servers, controls, requests = [], [], []
+    bind = LoopbackHTTPServer.server_bind
+    accept = LoopbackHTTPServer.get_request
+    socketpair = socket.socketpair
+
+    def track_server(server):
+        bind(server)
+        servers.append(server)
+
+    def track_pair():
+        pair = socketpair()
+        controls.extend(pair)
+        return pair
+
+    def track_accept(server):
+        connection = accept(server)
+        requests.append(connection[1])
+        return connection
+
+    monkeypatch.setattr(LoopbackHTTPServer, "server_bind", track_server)
+    monkeypatch.setattr(LoopbackHTTPServer, "get_request", track_accept)
+    monkeypatch.setattr(socket, "socketpair", track_pair)
+    yield servers, controls, requests
+    (server,) = servers
+    assert server.fileno() == -1
+    assert all(sock.fileno() == -1 for sock in controls)
+    if hasattr(server, "listener"):
+        assert not server.listener.is_alive()
+
+
+def test_serving_port_accepts_a_partial_static_handler(tmp_path):
+    (tmp_path / "index.html").write_bytes(b"fixture page")
+    handler = partial(SimpleHTTPRequestHandler, directory=tmp_path)
+    with serving_port(handler) as port:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as response:
+            assert response.status == 200 and response.read() == b"fixture page"
+
+
+def test_serving_port_wakes_without_a_request_on_exception(monkeypatch, port_resources):
+    _no_reverse_lookup(monkeypatch)
+    servers, controls, requests = port_resources
+    waiting = threading.Event()
+    ready = []
+
+    class Observe(selectors.DefaultSelector):
+        def select(self, timeout=None):
+            waiting.set()
+            result = super().select(timeout)
+            ready.extend(key.fileobj for key, _ in result)
+            return result
+
+    monkeypatch.setattr(selectors, "DefaultSelector", Observe)
+    with pytest.raises(LookupError, match="aborted"), serving_port(_Hello) as port:
+        assert waiting.wait(5)
+        assert servers[0].server_address == ("127.0.0.1", port)
+        assert len(controls) == 2 and all(sock.fileno() >= 0 for sock in controls)
+        raise LookupError("aborted")
+    assert ready == [controls[0]]
+    assert not requests
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_serving_port_joins_accepted_handler_after_its_own_shutdown(
+    monkeypatch, port_resources, fallback
+):
+    servers, controls, requests = port_resources
+    if fallback:
+        monkeypatch.delattr(socket, "socketpair")
+    stopped, release, done = threading.Event(), threading.Event(), threading.Event()
+
+    class Waiting(_Hello):
+        def do_GET(self):  # noqa: N802
+            self.server.shutdown()
+            stopped.set()
+            assert release.wait(5)
+            super().do_GET()
+            done.set()
+
+    with ExitStack() as stack:
+        with serving_port(Waiting) as port:
+            client = HTTPConnection("127.0.0.1", port, timeout=5)
+            stack.callback(client.close)
+            try:
+                client.request("GET", "/waiting")
+                assert stopped.wait(5)
+                assert not done.is_set() and not servers[0].listener.is_alive()
+            finally:
+                release.set()
+        assert done.is_set()
+        assert len(requests) == 1 and len(controls) == (0 if fallback else 2)
+        with client.getresponse() as response:
+            assert response.status == 200 and response.read() == b"hello"
+
+
+def test_serving_port_handles_concurrent_owner_and_handler_shutdown(monkeypatch, port_resources):
+    servers, _, requests = port_resources
+    rendezvous = threading.Barrier(2)
+    joining = threading.Event()
+
+    class Stopping(_Hello):
+        def do_GET(self):  # noqa: N802
+            self.server.shutdown()
+            super().do_GET()
+
+    with ExitStack() as stack:
+        with serving_port(Stopping) as port:
+            listener = servers[0].listener
+            join = listener.join
+
+            def meet_at_join():
+                joining.set()
+                rendezvous.wait(timeout=5)
+                join()
+
+            monkeypatch.setattr(listener, "join", meet_at_join)
+            client = HTTPConnection("127.0.0.1", port, timeout=5)
+            stack.callback(client.close)
+            client.request("GET", "/concurrent")
+            assert joining.wait(5)
+        assert not listener.is_alive() and len(requests) == 1
+        with client.getresponse() as response:
+            assert response.status == 200 and response.read() == b"hello"
+
+
+def test_serving_port_keeps_listening_when_readiness_disappears(monkeypatch, port_resources):
+    servers, _, requests = port_resources
+    drained = threading.Event()
+
+    class StaleReadiness(selectors.DefaultSelector):
+        def select(self, timeout=None):
+            if not drained.is_set():
+                return [(self.get_key(servers[0]), selectors.EVENT_READ)]
+            return super().select(timeout)
+
+    monkeypatch.setattr(selectors, "DefaultSelector", StaleReadiness)
+    monkeypatch.setattr(LoopbackHTTPServer, "handle_timeout", lambda self: drained.set())
+    with serving_port(_Hello) as port:
+        assert drained.wait(5) and not requests
+        assert servers[0].timeout == 0
+        assert 0 < servers[0].socket.gettimeout() <= 0.1
+        client = HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            client.request("GET", "/after-reset")
+            with client.getresponse() as response:
+                assert response.status == 200 and response.read() == b"hello"
+        finally:
+            client.close()
+    assert len(requests) == 1
+
+
+def test_serving_port_reports_a_failed_request_to_the_owner(port_resources, capsys):
+    class Broken(_Hello):
+        def do_GET(self):  # noqa: N802
+            raise LookupError("request failed")
+
+    with pytest.raises(LookupError, match="request failed"), serving_port(Broken) as port:
+        client = HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            client.request("GET", "/broken")
+            with pytest.raises(RemoteDisconnected):
+                client.getresponse()
+        finally:
+            client.close()
+    assert "LookupError: request failed" in capsys.readouterr().err
+    assert len(port_resources[2]) == 1
+
+
+@pytest.mark.parametrize("fault", ["pair", "register", "start", "select"])
+def test_serving_port_closes_resources_on_failure(monkeypatch, port_resources, fault):
+    failed = threading.Event()
+
+    def fail(*args):
+        failed.set()
+        raise OSError("fixture failure")
+
+    target, name = {
+        "pair": (socket, "socketpair"),
+        "register": (selectors.DefaultSelector, "register"),
+        "start": (threading.Thread, "start"),
+        "select": (selectors.DefaultSelector, "select"),
+    }[fault]
+    monkeypatch.setattr(target, name, fail)
+    with pytest.raises(OSError, match="fixture failure"), serving_port(_Hello):
+        assert fault == "select"
+        assert failed.wait(5)
+    assert not port_resources[2]
+
+
+def test_serving_port_rejects_an_unexpected_control_signal(port_resources):
+    servers, controls, requests = port_resources
+    with (
+        pytest.raises(ConnectionError, match="unexpected fixture control signal"),
+        serving_port(_Hello),
+    ):
+        controls[1].sendall(b"x")
+        servers[0].listener.join(timeout=5)
+        assert not servers[0].listener.is_alive()
+    assert not requests
+
+
+def test_serving_port_joins_even_if_closing_the_control_socket_fails(monkeypatch, port_resources):
+    _, controls, requests = port_resources
+    waiting, failed = threading.Event(), threading.Event()
+    close = socket.socket.close
+
+    class Watchdog(selectors.DefaultSelector):
+        def select(self, timeout=None):
+            assert 0 < timeout <= 5
+            waiting.set()
+            assert failed.wait(5)
+            return []  # simulate the finite timeout after a lost wakeup
+
+    def broken_close(sock):
+        if controls and sock is controls[1] and not failed.is_set():
+            failed.set()
+            raise OSError("control failure")
+        close(sock)
+
+    monkeypatch.setattr(selectors, "DefaultSelector", Watchdog)
+    monkeypatch.setattr(socket.socket, "close", broken_close)
+    with pytest.raises(OSError, match="control failure"), serving_port(_Hello):
+        assert waiting.wait(5)
+    assert failed.is_set() and not requests
 
 
 def test_the_stdlib_server_does_the_reverse_lookup_this_module_avoids(monkeypatch):

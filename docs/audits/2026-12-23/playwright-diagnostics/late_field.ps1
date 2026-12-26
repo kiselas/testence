@@ -3,11 +3,16 @@ param([Parameter(Mandatory)][string]$Suite,[Parameter(Mandatory)][string]$Runner
       [Parameter(Mandatory)][string]$Out,[ValidateRange(1,48)][int]$Pairs=6,[switch]$Reverse,
       [switch]$CompareFrontend,[switch]$Replay,
       [ValidateSet('serial','paired','paireddev','pairedcss','presence','preparation')][string]$ModuleMode,
-      [ValidateSet(1,2)][int]$ReadinessWorkers=1)
+      [ValidateSet(1,2)][int]$ReadinessWorkers=1,
+      [ValidateSet('raw','strict','early')][string]$Loyalty,
+      [ValidateSet('spend-amount','reward-again')][string]$LoyaltyControl)
 $ErrorActionPreference='Stop'
 $standTimer=[Diagnostics.Stopwatch]::StartNew()
 $tv=(Resolve-Path $RunnerPython).Path
 $s=(Resolve-Path $Suite).Path
+if($LoyaltyControl -and !$Loyalty){throw 'Use a loyalty mode for loyalty controls'}
+if($Loyalty -and (!$Replay -or $ModuleMode -or ($Reverse -and $LoyaltyControl) -or $CompareFrontend -or
+    (Split-Path $Out -Leaf) -cnotmatch '^s8361-[a-z0-9]+$')){throw 'Use one loyalty mode on a fresh stand'}
 $pattern=switch($ModuleMode){
     'presence' {'^s8296-[a-z0-9]+$'}
     'preparation' {'^s8297-[a-z0-9]+$'}
@@ -95,6 +100,11 @@ asyncio.run(setup())
     if($Replay){
         $env:PYTHONPATH="$PSScriptRoot;$env:PYTHONPATH"
         $runner='bundle_replay.py'
+        if($Loyalty){
+            $runner='loyalty_replay.py'
+            $extra+=@('--mode',$Loyalty)
+            if($LoyaltyControl){$extra+=@('--control',$LoyaltyControl)}
+        }
         if($ModuleMode){
             $runner='module_replay.py'
             $extra+=@('--mode',$ModuleMode,'--readiness-workers',"$ReadinessWorkers")
@@ -105,7 +115,7 @@ asyncio.run(setup())
     }
     $rc=$LASTEXITCODE
     Get-Content "$output/local.log" | Where-Object {$_ -match '^(verified|fresh|repeat|phase) [a-z0-9 .-]+$'}
-    if($rc -and $Replay -and $runner -eq 'module_replay.py' -and (Test-Path "$output/completed.json")){
+    if($rc -and $Replay -and $runner -in 'module_replay.py','loyalty_replay.py' -and (Test-Path "$output/completed.json")){
         Write-Warning 'Module failed. Inspect the original run and compare outcomes.'
         exit $rc
     }
@@ -113,7 +123,7 @@ asyncio.run(setup())
 } finally {
     docker @compose down --volumes *> "$output/stop.log"
     if($LASTEXITCODE){throw "Check isolated project $name"}
-    if($ModuleMode -and (Test-Path "$output/completed.json")){
+    if(($ModuleMode -or $Loyalty) -and (Test-Path "$output/completed.json")){
         $standTimer.Stop()
         $standTimer.ElapsedMilliseconds | Set-Content "$output/stand-ms.txt"
     }

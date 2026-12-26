@@ -167,6 +167,30 @@ waiting handlers before leaving the block. The helper requires the standard
 `serve_forever` and `shutdown` methods. For long-lived servers, keep the
 usual `serve_forever()` loop to reduce idle wakeups.
 
+For a short fixture that only needs a port, use `serving_port`. It binds
+an available port on `127.0.0.1` and wakes the listener on exit through a
+separate socket pair when supported. Shutdown sends no HTTP request.
+
+```python
+from functools import partial
+from http.server import SimpleHTTPRequestHandler
+
+import pytest
+from testence.loopback import serving_port
+
+
+@pytest.fixture
+def menu_url(tmp_path):
+    (tmp_path / "menu.html").write_text("<h1>Menu</h1>", encoding="utf-8")
+    with serving_port(partial(SimpleHTTPRequestHandler, directory=str(tmp_path))) as port:
+        yield f"http://127.0.0.1:{port}/menu.html"
+```
+
+Close clients and release blocked handlers before exiting. The context
+waits for accepted handlers and propagates the first recorded server
+error on a clean exit. Keep `serving_fixture()` for a custom server or
+periodic `service_actions()`.
+
 ### Starting a local reader while preparing a case
 
 Measure setup, the first independent read and subsequent reads separately.
