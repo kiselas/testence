@@ -241,6 +241,14 @@ reports includes these figures within the existing successful time.
 Do not add them to total wait time. Earlier successful calls without this
 field are unknown. Failed calls cannot supply a condition result.
 An inconsistent count or duration suppresses the outcome breakdown.
+
+The optional `test.waits.by_op.expect_visible.visibility_probes` stores
+integer totals for successful observations. It includes `measured`,
+`repeated`, `timeouts`, `requested_ms` and `elapsed_us`. A timeout here
+belongs to an intermediate read within a successful check. The timing
+report converts microseconds to milliseconds. Invalid probe data suppresses
+only this breakdown. Missing samples remain unmeasured.
+
 An `expect_table` mismatch raises an assertion and counts once under
 `failed`. Only successful table reads contribute to `matched`.
 

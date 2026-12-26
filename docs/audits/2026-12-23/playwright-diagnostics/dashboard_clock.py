@@ -1,4 +1,4 @@
-"""One serial pairedcss run only. Never dispatch a UI action or change a wait."""
+"""One serial pairedcss run. An explicit experiment can vary the early read windows."""
 
 import json
 from contextlib import ExitStack, contextmanager
@@ -17,7 +17,7 @@ DASHBOARD = "http://127.0.0.1:15166/dashboard"
 
 
 @contextmanager
-def observe(folder):
+def observe(folder, mode=None):
     owner = get_ident()
     path = folder / "dashboard-clock.json"
     assert not path.exists()
@@ -25,6 +25,7 @@ def observe(folder):
     stack, rows, errors = [], [], []
     page = None
     script = WATCH.read_text(encoding="utf-8")
+    pending, probes = [], []
 
     def navigate(self, url, *args, **kwargs):
         nonlocal page
@@ -58,6 +59,12 @@ def observe(folder):
         menu = "s10" if case in ("banquets.ru.core-455", "banquets.ru.core-460") else "s8"
         if step not in ("s6", menu) or data.get("status") != "ok":
             return event
+        if mode and step == "s6":
+            if len(pending) == 1:
+                probes.append([event.seq, *pending.pop()])
+            else:
+                errors.append(event.seq)
+                pending.clear()
         # The step, its fingerprint and its status are already committed.
         # Discard malformed page data without exporting it or retrying.
         try:
@@ -77,10 +84,52 @@ def observe(folder):
         page = None
         return event
 
-    with patch.object(Page, "goto", navigate), patch.object(EvidenceWriter, "emit", send):
+    with ExitStack() as patches:
+        patches.enter_context(patch.object(Page, "goto", navigate))
+        patches.enter_context(patch.object(EvidenceWriter, "emit", send))
+        if mode is not None:
+            from testence.engine import playwright_cdp, playwright_wait
+            from testence.timing_visibility import sample
+
+            engine = playwright_cdp.PlaywrightCdpEngine
+            original = engine._record_wait
+            schedule = playwright_cdp._VISIBILITY_WINDOWS
+            assert mode in ("split", "joined") and playwright_wait._driver_version == "1.62.0"
+            assert schedule == (100,) * 3 + (250,) * 6 + (2450,) * 3
+            if mode == "joined":
+                schedule = (100, 200, *schedule[3:])
+
+            def record(self, entry):
+                original(self, entry)
+                if (
+                    get_ident() == owner
+                    and stack
+                    and stack[-1][1] == "s6"
+                    and entry["op"] == "expect_visible"
+                ):
+                    if value := sample(entry):
+                        pending.append(value)
+                    else:
+                        errors.append(-1)
+
+            patches.enter_context(patch.object(playwright_cdp, "_VISIBILITY_WINDOWS", schedule))
+            patches.enter_context(patch.object(engine, "_record_wait", record))
         try:
             yield
         finally:
+            if mode is not None:
+                with (folder / "visibility-clock.json").open("x", encoding="utf-8") as file:
+                    json.dump(
+                        dict(
+                            run=folder.name,
+                            mode=mode,
+                            windows=schedule,
+                            rows=probes,
+                            pending=len(pending),
+                        ),
+                        file,
+                        allow_nan=False,
+                    )
             with path.open("x", encoding="utf-8") as file:
                 json.dump(
                     dict(run=folder.name, rows=rows, errors=errors, pending=len(stack)),
@@ -89,7 +138,7 @@ def observe(folder):
                 )
 
 
-def install(session, folder):
+def install(session, folder, mode=None):
     stack = ExitStack()
     session.config.add_cleanup(stack.close)
-    stack.enter_context(observe(folder))
+    stack.enter_context(observe(folder, mode))

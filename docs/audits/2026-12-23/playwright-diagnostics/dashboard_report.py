@@ -122,7 +122,50 @@ def controls(data, run, expected, events):
     return rejected
 
 
-def main(suite, folder):
+def visibility(data, run, mode, expected, clocks, events):
+    from testence.timing_waits import WaitOutcomes, wait_row
+
+    assert mode in ("split", "joined")
+    schedule = ([100] * 3 if mode == "split" else [100, 200]) + [250] * 6 + [2450] * 3
+    assert set(data) == {"run", "mode", "windows", "rows", "pending"}
+    assert data["run"] == run and data["mode"] == mode and data["windows"] == schedule
+    assert all(type(v) is int for v in data["windows"])
+    assert type(data["pending"]) is int and data["pending"] == 0
+    headings = [seq for seq, (_, kind) in expected.items() if kind == 1]
+    assert len(headings) == 24
+    requests = expired = spent = 0
+    for key, row in zip(headings, data["rows"], strict=True):
+        seq, n, requested, elapsed = row
+        assert all(type(v) is int for v in row) and seq == key
+        calls, ns, failed = clocks[seq]["wait_for"]
+        assert n == failed == calls - 1 and 0 <= n <= len(schedule) and ns > 0
+        assert requested == sum(schedule[:n]) and elapsed >= 0 and bool(n) == bool(elapsed)
+        requests += requested
+        expired += n
+        spent += elapsed
+    readings = [e for e in events if e["kind"] == "test.waits"]
+    assert len(readings) == len({e["proof_id"] for e in readings}) == 24
+    assert all(
+        e["run_id"] == run and e["worker"] == "controller" and e["variant_id"] == "default"
+        for e in readings
+    )
+    owners = {e["seq"]: e["proof_id"] for e in events if e["kind"] == "step.end"}
+    groups = {e["proof_id"]: e for e in readings}
+    for seq, n, requested, elapsed in data["rows"]:
+        outcome = WaitOutcomes()
+        outcome.observe(groups[owners[seq]])
+        row = wait_row([outcome], complete=True)
+        assert row and "visibility_probes" in row
+        summary = row["visibility_probes"]
+        assert summary["unmeasured"] == 0
+        assert summary["timeouts"] >= n and summary["requested_ms"] >= requested
+        assert summary["elapsed_ms"] >= elapsed / 1000
+    return dict(
+        calls=expired + 24, timeouts=expired, requested_ms=requests, elapsed_ms=spent / 1000
+    )
+
+
+def main(suite, folder, mode=None):
     run = folder.name
     events = list(read_serial_ledger(suite / "runs" / run))
     expected = targets(events, run)
@@ -141,6 +184,30 @@ def main(suite, folder):
         if kind == 2:
             assert n == 1 and clicks[seq]["input"] == clicks[seq]["done"] == 1
     print(run, "matched", len(rows), "controls", rejected)
+    if mode is not None:
+        data = json.loads((folder / "visibility-clock.json").read_text(encoding="utf-8"))
+        totals = visibility(data, run, mode, expected, clocks, events)
+        rows_visibility = data["rows"]
+        damaged = [
+            {"mode": "other"},
+            {"run": "other"},
+            {"pending": True},
+            {"windows": [100]},
+            {"rows": rows_visibility[:-1]},
+            {"rows": rows_visibility[::-1]},
+            {"rows": [rows_visibility[1], *rows_visibility[1:]]},
+        ]
+        for field in range(4):
+            first = rows_visibility[0].copy()
+            first[field] = -1
+            damaged.append({"rows": [first, *rows_visibility[1:]]})
+        for change in damaged:
+            try:
+                visibility({**data, **change}, run, mode, expected, clocks, events)
+            except (AssertionError, ValueError):
+                continue
+            raise AssertionError("corrupt visibility receipt accepted")
+        print(mode, totals, "rejected", len(damaged))
     for kind in (1, 2):
         group = [rows[k] for k, (_, what) in expected.items() if what == kind]
         print("heading" if kind == 1 else "link", "first case", next(iter(expected.values()))[0])
@@ -158,4 +225,6 @@ def main(suite, folder):
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Enable validation")
-    main(Path(sys.argv[1]), Path(sys.argv[2]))
+    if len(sys.argv) not in (3, 4):
+        raise ValueError("Expected suite, folder and optional visibility mode")
+    main(Path(sys.argv[1]), Path(sys.argv[2]), *sys.argv[3:])

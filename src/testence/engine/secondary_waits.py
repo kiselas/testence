@@ -13,6 +13,7 @@ active: ContextVar[tuple[object, list[dict[str, Any]]] | None] = ContextVar(
 
 
 def summary(entry: dict[str, Any]) -> dict[str, Any]:
+    from testence import timing_visibility
     from testence.timing_deadlines import confirmation
     from testence.timing_waits import OPERATIONS
 
@@ -33,4 +34,6 @@ def summary(entry: dict[str, Any]) -> dict[str, Any]:
         row["router_probe"] = entry["router_probe"]
     if "confirmation" in entry and (sample := confirmation(entry)):
         row["confirmation"] = sample
+    if "visibility_probes" in entry and (probes := timing_visibility.sample(entry)):
+        row["visibility_probes"] = probes
     return row

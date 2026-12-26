@@ -131,6 +131,9 @@ def pytest_collection_finish(session):
     mode = os.environ["S8293_MODE"]
     manifest = "bundle.json"
     probes = [key for key in ("S8371_DASHBOARD", "S8375_POLL") if key in os.environ]
+    if "S8386_VISIBILITY" in os.environ:
+        require(probes == ["S8371_DASHBOARD"])
+        require(os.environ["S8386_VISIBILITY"] in ("split", "joined"))
     if probes:
         require(len(probes) == 1 and __debug__)
         if probes[0] == "S8375_POLL":
@@ -180,7 +183,7 @@ def pytest_collection_finish(session):
                         if "S8371_DASHBOARD" in os.environ:
                             from dashboard_clock import install as watch_dashboard
 
-                            watch_dashboard(session, folder)
+                            watch_dashboard(session, folder, os.environ.get("S8386_VISIBILITY"))
                         if "S8375_POLL" in os.environ:
                             from poll_probe import install as watch_polls
 

@@ -392,6 +392,17 @@ No values are inferred from the five slowest samples, failed calls,
 grouped reads or old runs without measurements. Inconsistent deadline
 data suppresses this breakdown. An incomplete run has no wait summary.
 
+`wait_outcomes.visibility_probes` describes successful `expect_visible`
+checks. `repeated` counts checks that needed more than one native wait.
+`calls` includes the final call of each measured check. `timeouts`
+counts only earlier calls that exhausted their windows. `requested_ms`
+is the sum of those windows. `elapsed_ms` is measured on the host from
+the start of polling through the last intermediate timeout, including
+application work. It is already part of the successful wait duration.
+Use `measured` and `unmeasured` to check coverage before comparing runs.
+The difference between elapsed and requested time cannot establish
+how much earlier the element was visible.
+
 Use `--aggregate` on a single existing run to share a numeric breakdown without
 test names, target URLs, worker names, paths, IDs or error text. It writes JSON
 with durations in milliseconds. Review the numbers before sharing.

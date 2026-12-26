@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Iterable
 from typing import Any
 
-from . import timing_deadlines
+from . import timing_deadlines, timing_visibility
 from .profiling import OP_HINTS
 from .timing_polling import measured_ms
 
@@ -43,6 +43,8 @@ def summarize_operations(ledger: list[dict[str, Any]]) -> dict[str, dict[str, An
         outcome = "ok" if ok is True else "failed" if ok is False else "unknown"
         part = group["outcomes"].setdefault(outcome, {"n": 0, "ms": 0.0})
         rows = [group, part]
+        if "visibility_probes" in entry and (probes := timing_visibility.sample(entry)):
+            timing_visibility.add(group, probes)
         if "confirmation" in entry and (sample := timing_deadlines.confirmation(entry)):
             limit, left = sample
             timing_deadlines.merge(group, "deadlines", limit, left, 1, int(left <= limit * 100))
@@ -79,6 +81,7 @@ class WaitOutcomes:
         self.conditions: Counter[str] = Counter()
         self.condition_tenths: Counter[str] = Counter()
         self.deadlines: dict[str, timing_deadlines.Summary] | None = {}
+        self.visibility: Counter[str] | None = Counter()
         self.invalid = False
 
     def _read_conditions(self, group: dict[str, Any], ok: Any) -> bool:
@@ -139,6 +142,12 @@ class WaitOutcomes:
                     self.deadlines, op, group["deadlines"], _sample(parts.get("ok"))
                 ):
                     self.deadlines = None
+            if "visibility_probes" in group and self.visibility is not None:
+                probes = group["visibility_probes"]
+                if timing_visibility.read(op, probes, _sample(parts.get("ok"))):
+                    self.visibility.update(probes)
+                else:
+                    self.visibility = None
             total_n += n
             total_time += duration
         if _sample({"n": event.get("ops"), "ms": event.get("waited_ms")}) != (total_n, total_time):
@@ -153,6 +162,7 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
     conditions: Counter[str] = Counter()
     condition_tenths: Counter[str] = Counter()
     deadlines: dict[str, timing_deadlines.Summary] | None = {}
+    visibility: Counter[str] | None = Counter()
     for sample in samples:
         if sample.invalid:
             return None
@@ -160,6 +170,10 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
         tenths.update(sample.tenths)
         conditions.update(sample.conditions)
         condition_tenths.update(sample.condition_tenths)
+        if sample.visibility is None:
+            visibility = None
+        elif visibility is not None:
+            visibility.update(sample.visibility)
         if sample.deadlines is None:
             deadlines = None
         elif deadlines is not None:
@@ -180,6 +194,10 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
         for key in _OUTCOMES
     }
     result: dict[str, Any] = {**totals, "by_op": by_op}
+    if visibility:
+        result["visibility_probes"] = timing_visibility.report(
+            visibility, counts["expect_visible", "ok"]
+        )
     if deadlines:
         result["deadlines"] = {
             op: {
@@ -215,6 +233,13 @@ def render_waits(row: dict[str, Any] | None, *, label: str = "engine operations"
                 f"{key} {bucket['ms']:.1f} ms x{bucket['n']} (largest: {largest} {cost:.1f} ms)"
             )
     lines = [f"  {label}: " + ", ".join(parts)]
+    if (v := row.get("visibility_probes")) and v["repeated"]:
+        lines.append(
+            f"    expect_visible repeated reads in {v['repeated']}/{v['measured']} measured successes, "
+            f"{v['unmeasured']} unmeasured, {v['calls']} native calls, "
+            f"{v['timeouts']} probe timeouts took {v['elapsed_ms']:.3f} ms "
+            f"({v['requested_ms']} ms requested, included above)"
+        )
     for op, margin in row.get("deadlines", {}).items():
         if margin["near"]:
             lines.append("    " + timing_deadlines.describe(op, margin))

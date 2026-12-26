@@ -90,6 +90,8 @@ _LONG_VISIBILITY_WINDOWS = (_LONG_VISIBILITY_MS,) * 3
 # The 1.49.0 driver polls at 0, 20, 70, 170 and 270 ms, then every
 # 500 ms. Bound the last gap in each slice and cap extra calls at 10 s.
 _FIXED_BACKOFF_WINDOWS = (375,) * 21
+_VISIBILITY_WINDOWS = (100,) * 3 + (250,) * 6 + _LONG_VISIBILITY_WINDOWS
+_FIXED_VISIBLE_WINDOWS = (100,) * 3 + (250,) * 6 + _FIXED_BACKOFF_WINDOWS
 #: Any scheme means the caller addressed a document directly: http(s), file, data,
 #: about. Matching only "http"/"file:" prefixed base_url onto everything else.
 _URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -1201,6 +1203,7 @@ class PlaywrightCdpEngine(Engine):
             record["ok"] = ok and record.get("ok", True)
             if not record["ok"]:
                 record.pop("confirmation", None)
+                record.pop("visibility_probes", None)
             self._record_wait(record)
 
     def _record_wait(self, entry: dict[str, Any]) -> None:
@@ -1875,8 +1878,8 @@ class PlaywrightCdpEngine(Engine):
         *,
         text: bool = False,
         outcome: bool = False,
-    ) -> None:
-        """Bound early backoff on a read-only condition under one deadline."""
+    ) -> tuple[int, int, int]:
+        """Return prior timeouts, their budgets in ms and host time in microseconds."""
         # A native wait backs off enough to miss hundreds of milliseconds
         # after a short UI update. Keep each probe native (strict, scoped,
         # and bounded even when the renderer is blocked). In a trace
@@ -1886,38 +1889,47 @@ class PlaywrightCdpEngine(Engine):
                 pw_expect(locator).to_be_hidden(timeout=timeout_ms)
             else:
                 locator.wait_for(state=state, timeout=timeout_ms)
-            return
-        deadline = time.monotonic() + timeout_ms / 1000
+            return (0, 0, 0)
+        started = time.monotonic()
+        deadline = started + timeout_ms / 1000
         remaining = timeout_ms
         # Frequent reads for immediate feedback, then a wider window for
         # debounced and server-driven UI. Bound the total number of calls.
-        # A text update often lands just after the first selector lookup.
-        # Split the first window so a fresh read can begin before backoff.
-        early = _EARLY_TEXT_WINDOWS if text else (100,)
-        # Playwright 1.62 backs off to 50 ms for a 250 ms budget.
-        # Keep one more window at 20 ms polls for delayed outcomes,
-        # then return to the cheaper cadence for long waits.
-        first_late = 245 if outcome else 250
-        tail: tuple[int, ...] = ()
-        if state == "visible" and not outcome:
-            tail = (
-                _FIXED_BACKOFF_WINDOWS
-                if has_fixed_visibility_backoff(locator)
-                else _LONG_VISIBILITY_WINDOWS
-            )
-        for window in (*early, 100, 100, first_late, 250, 250, 250, 250, 250, *tail):
+        plain = state == "visible" and not outcome
+        fixed = plain and has_fixed_visibility_backoff(locator)
+        if plain and not text:
+            windows: tuple[int, ...] = _FIXED_VISIBLE_WINDOWS if fixed else _VISIBILITY_WINDOWS
+        else:
+            # Text often changes just after the first selector lookup.
+            early = _EARLY_TEXT_WINDOWS if text else (100,)
+            # At 245 ms the 1.62 driver keeps 20 ms polls for delayed outcomes.
+            first_late = 245 if outcome else 250
+            tail = (_FIXED_BACKOFF_WINDOWS if fixed else _LONG_VISIBILITY_WINDOWS) if plain else ()
+            windows = (*early, 100, 100, first_late, 250, 250, 250, 250, 250, *tail)
+        probes = (0, 0, 0)
+        for window in windows:
             if remaining <= window or (window == _LONG_VISIBILITY_MS and remaining < 2500):
                 break
             try:
                 self._wait_for_node(locator, state, window, text=text)
-                return
+                return probes
             except PlaywrightTimeoutError:
                 # Only a probe timeout is expected. All other errors
                 # (including strictness and a closed page) propagate at once.
-                remaining = math.ceil((deadline - time.monotonic()) * 1000)
+                last_timeout = time.monotonic()
+                remaining = math.ceil((deadline - last_timeout) * 1000)
                 if remaining <= 0:
                     raise
+                if plain and not text:
+                    # Reuse the deadline clock. A match returns immediately so
+                    # no metric calculation precedes the final deadline check.
+                    probes = (
+                        probes[0] + 1,
+                        probes[1] + window,
+                        round((last_timeout - started) * 1_000_000),
+                    )
         self._wait_for_node(locator, state, remaining, text=text)
+        return probes
 
     def expect_text(
         self, target: Target, text: str, timeout_ms: int | None = None, *, exact: bool = True
@@ -2064,7 +2076,7 @@ class PlaywrightCdpEngine(Engine):
             deadline = time.monotonic() + budget / 1000
             try:
                 locator = self._locate(target)
-                self._wait_for_visibility(
+                probes = self._wait_for_visibility(
                     locator, self._remaining_read_budget(deadline, budget, "visibility")
                 )
             except PlaywrightTimeoutError as exc:
@@ -2074,6 +2086,8 @@ class PlaywrightCdpEngine(Engine):
                 raise AssertionError(
                     f"expect_visible {target.describe()}: no confirmation within {budget} ms"
                 ) from PlaywrightTimeoutError("late visibility confirmation")
+            if probes is not None:
+                record["visibility_probes"] = probes
 
     def expect_settled(self, target: Target, timeout_ms: int | None = None) -> None:
         """Wait until the target stops moving and lies wholly inside the viewport.

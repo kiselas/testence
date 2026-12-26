@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-386](../audits/2026-12-23/playwright-diagnostics/visibility-probes.md) · 144 dashboard checks involved
+406 native waits. Timing reports now distinguish intermediate timeouts
+from failed checks. Keep default intervals while the two schedules await
+a paired comparison. The 33 new cases await execution.
+
 [S8-385](../audits/2026-12-23/playwright-diagnostics/collection-transition.md) · All 14 NextDish DELETE scenarios retain the
 revoked invitation. Check the transition on the same row. Older logs require
 manual review. The 54 new cases await execution. Measure dashboard readiness
