@@ -456,6 +456,50 @@ def _mutation(correlation="run-7"):
     )
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"id":"other","id":"widget-42"}',
+        '{"id":"widget-42","meta":{"revision":1e999}}',
+    ],
+)
+def test_ambiguous_creation_cannot_choose_its_own_oracle_target(body):
+    mutation = _mutation()
+    mutation.response_body = body
+    actions = ActionsProbe([mutation])
+    reads = []
+    bindings = []
+
+    def read(created):
+        reads.append(created["id"])
+        return _response(_state())
+
+    def expected(created):
+        bindings.append(created["id"])
+        return ExpectedState.fields("widget saved", {"state": "saved"}, entity_id=created["id"])
+
+    with pytest.raises(OracleInconclusive, match="JSON"):
+        save_and_verify_state(
+            actions,
+            SimpleNamespace(),
+            name="widget",
+            request=RequestExpectation("/api/widgets", "POST"),
+            read=read,
+            expected=expected,
+            deadline_ms=0,
+            claim_id="widget",
+            assertion_id="persisted",
+        )
+
+    assert actions.clicks == 1
+    assert not bindings and not reads
+    assert [kind for kind, _ in actions.writer.events] == ["oracle", "assertion"]
+    oracle, assertion = [event for _, event in actions.writer.events]
+    assert not oracle["ok"] and oracle["observation"]["attempts"] == 0
+    assert assertion["claim_id"] == "widget" and assertion["assertion_id"] == "persisted"
+    assert assertion["oracle_kind"] == "api" and assertion["outcome"] == "inconclusive"
+
+
 def test_save_and_verify_state_executes_mutation_once_then_polls_read():
     actions = ActionsProbe([_mutation()])
 

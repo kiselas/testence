@@ -650,6 +650,14 @@ def verify_expected_state(
     return observation
 
 
+def _creation_value(response: NetRecord) -> Any:
+    """One unambiguous response must bind both the read and its expectation."""
+    try:
+        return decode_evidence(response.response_body) if response.response_body else None
+    except (ValueError, RecursionError):
+        return None
+
+
 def save_and_verify_state(
     actions: Any,
     save_target: Any,
@@ -744,16 +752,15 @@ def save_and_verify_state(
         observation = OracleObservation(
             "failed", f"matching mutation returned HTTP {response.status}", operation, 0, 0.0
         )
-    elif response.json_body() in (None, "", [], {}):
+    elif (created := _creation_value(response)) in (None, "", [], {}):
         observation = OracleObservation(
             "inconclusive",
-            "matching mutation returned empty or non-JSON content",
+            "matching mutation returned empty, ambiguous or non-JSON content",
             operation,
             0,
             0.0,
         )
     else:
-        created = response.json_body()
         bound_read: Callable[[], Response] = (
             (lambda: read(created))  # type: ignore[call-arg]
             if _takes_one_argument(read)
