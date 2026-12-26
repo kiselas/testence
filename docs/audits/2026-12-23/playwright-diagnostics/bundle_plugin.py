@@ -130,6 +130,22 @@ def pytest_collection_finish(session):
     require(folder.resolve().parent == output.resolve() and folder.is_dir())
     mode = os.environ["S8293_MODE"]
     manifest = "bundle.json"
+    if "S8371_DASHBOARD" in os.environ:
+        require(os.environ["S8371_DASHBOARD"] == "1" and __debug__)
+        require(mode == "pairedcss" and os.environ.get("S8305_ARM") == "shell-port")
+        require(
+            all(
+                os.environ.get(key) == "1"
+                for key in (
+                    "S8307_CHANNEL",
+                    "S8310_CLICK",
+                    "S8315_FINGERPRINT",
+                    "S8316_SCAN",
+                    "S8335_CLOCK",
+                    "S8339_DETAIL",
+                )
+            )
+        )
     if os.environ.get("S8307_CHANNEL") == "1":
         from close_probe import install as watch_module
 
@@ -156,6 +172,10 @@ def pytest_collection_finish(session):
                         watch_steps(
                             session, folder, stand, detail=os.environ.get("S8339_DETAIL") == "1"
                         )
+                        if "S8371_DASHBOARD" in os.environ:
+                            from dashboard_clock import install as watch_dashboard
+
+                            watch_dashboard(session, folder)
                         if os.environ.get("S8342_QR") == "1":
                             from qr_session import install as compare_qr
 

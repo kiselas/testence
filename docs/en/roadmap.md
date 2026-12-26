@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-371](../audits/2026-12-23/playwright-diagnostics/dashboard-clock.md) · The first menu click took a median
+444.7 ms across 20 saved runs. The remaining 460 clicks took a median
+279.7 ms. CORE-460 always ran first. Separate order from scenario effects.
+The optional browser observer and negative controls await execution.
+
 [S8-370](../audits/2026-12-23/playwright-diagnostics/repeated-steps.md) · Saved-run timing now ranks recurring
 successful labels by exclusive time outside the largest observation.
 Two groups took 11.76–12.26 s per 24 cases in six archived runs. No single
