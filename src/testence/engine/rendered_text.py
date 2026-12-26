@@ -11,12 +11,16 @@ from testence.engine.protocol import Target
 # For collections, ambiguity must be checked before discarding hidden text.
 # The expected value is selector data, never interpolated into the script.
 SELECTOR = r"""(() => {
-    function painted(node) {
-        const el = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
-        if (el && getComputedStyle(el).visibility !== 'visible') return false;
-        for (let p = node; p; p = p.assignedSlot || p.parentNode || p.host) {
-            if (p.nodeType === Node.ELEMENT_NODE && getComputedStyle(p).opacity === '0')
-                return false;
+    function painted(node, checked) {
+        // A bare text node inherits visibility from its slot in the flat tree.
+        const el = node.nodeType === Node.TEXT_NODE
+            ? node.assignedSlot || node.parentElement || node.parentNode?.host : node;
+        const style = el && getComputedStyle(el);
+        if (style && style.visibility !== 'visible') return false;
+        for (let p = el; p; p = p.assignedSlot || p.parentNode || p.host) {
+            if (p.nodeType !== Node.ELEMENT_NODE || checked?.has(p)) continue;
+            if ((p === el ? style : getComputedStyle(p)).opacity === '0') return false;
+            checked?.add(p);
         }
         const range = document.createRange();
         if (node.nodeType === Node.TEXT_NODE) range.selectNodeContents(node);
@@ -40,9 +44,17 @@ SELECTOR = r"""(() => {
             fragments.push(node);
             return false;
         }
-        for (const child of node.childNodes)
+        // Read distributed children in slot order, excluding unused fallback
+        // content and light DOM nodes that did not get a slot.
+        if (node.shadowRoot) return collect(node.shadowRoot, fragments, needle);
+        let children = node.childNodes;
+        if (node.nodeName === 'SLOT' && node.assignedNodes) {
+            const assigned = node.assignedNodes();
+            if (assigned.length) children = assigned;
+        }
+        for (const child of children)
             if (collect(child, fragments, needle)) return true;
-        return node.shadowRoot && collect(node.shadowRoot, fragments, needle);
+        return false;
     }
     function normalize(value) {
         return value.replace(/[\u200b\u00ad]/g,'').trim().replace(/\s+/g,' ').toLowerCase();
@@ -68,11 +80,14 @@ SELECTOR = r"""(() => {
         const fragments = [];
         const needle = token[0] === 'x' ? '' : normalize(expected);
         if (collect(root, fragments, needle)) return root;
+        // Only skip repeated opacity reads within this synchronous query.
+        // Keep walking past checked nodes: a higher ancestor may be transparent.
+        const checked = fragments.length > 1 ? new Set() : null;
         const parts = [];
         for (const node of fragments) {
             if (node.nodeType === Node.TEXT_NODE) {
-                if (!node.data.trim() || painted(node)) parts.push(node.data);
-            } else if (painted(node)) parts.push(node.value);
+                if (!node.data.trim() || painted(node, checked)) parts.push(node.data);
+            } else if (painted(node, checked)) parts.push(node.value);
         }
         const actual = parts.join('');
         const matches = token[0] === 'x'

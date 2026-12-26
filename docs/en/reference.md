@@ -49,6 +49,12 @@ can no longer supply the expected words. This also applies with
 `exact=False`. See [UI review](ui-quality.md) for limits. For a multi-part
 update, bind the required final state separately.
 
+For an open shadow root the rendered check follows slot order and
+ignores unused fallback content. The initial Playwright filter can
+still include that fallback or read a different order. This can prevent
+an exact match on the host. Where possible, target the element that
+shows the result and keep the required text and scope.
+
 Playwright checks for hidden, value, count, enabled, disabled, checked,
 unchecked, attribute and URL require confirmation within the state timeout.
 A blocked page may delay the return of a native call. A late match fails
