@@ -23,7 +23,11 @@ class BrowserReads:
 
         self.digests += 1
         reads = event.get("reads")
-        if not isinstance(reads, list) or len(reads) > _MAX_READS:
+        if (
+            event.get("capture_incomplete", False) is not False
+            or not isinstance(reads, list)
+            or len(reads) > _MAX_READS
+        ):
             self.invalid += 1
             return
         self.at_limit += int(len(reads) == _MAX_READS)

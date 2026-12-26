@@ -1786,7 +1786,24 @@ class Actions:
             holder.record = record
             if record is not None:
                 return
-            sent = self.engine.wait_for_request(fragment, method=verb, since=mark, timeout_ms=1)
+            # Inspect the completed window without starting another driver wait.
+            # A different GraphQL operation may use the very same URL and method.
+            log = getattr(self.engine, "network_log", None)
+            if callable(log):
+                sent = any(
+                    predicate(entry)
+                    if predicate is not None
+                    else (
+                        fragment in entry.url and (not verb or entry.method.upper() == verb.upper())
+                    )
+                    for entry in log()[mark:]
+                )
+            elif predicate is not None:
+                raise AssertionError(
+                    f"no completed response matching {label}; request identity unknown"
+                )
+            else:
+                sent = self.engine.wait_for_request(fragment, method=verb, since=mark, timeout_ms=1)
             if sent:
                 raise AssertionError(
                     f"{label} was sent but no response arrived within {timeout_ms} ms "
@@ -1794,8 +1811,7 @@ class Actions:
                     "ask an oracle"
                 )
             raise AssertionError(
-                f"the block sent no request matching {label}: the UI accepted the "
-                "action but nothing reached the server"
+                f"the block sent no request matching {label} in the captured network log"
             )
 
     @contextmanager

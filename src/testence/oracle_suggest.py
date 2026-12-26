@@ -370,8 +370,11 @@ def suggest(events: list[dict[str, Any]]) -> dict[str, Any]:
             "run predates the net event"
         )
     bodiless = 0
-    excluded = legacy = 0
+    excluded = legacy = incomplete = 0
     for event in digests:
+        if event.get("capture_incomplete", False) is not False:
+            incomplete += 1
+            continue
         test = str(event.get("test") or "")
         proof = str(event.get("proof_id") or "")
         ambiguous = test in unscoped_tests or (
@@ -404,6 +407,8 @@ def suggest(events: list[dict[str, Any]]) -> dict[str, Any]:
                 candidates.append(candidate)
             else:
                 candidates[index] = candidate
+    if incomplete:
+        warnings.append(f"excluded {incomplete} network digests with incomplete request capture")
     if excluded:
         warnings.append(f"excluded {excluded} mocked or ambiguous mutations; record without routes")
     if legacy:

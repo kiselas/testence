@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from .assurance import attempt_scope
 from .contracts._validation import ContractError, known_fields, mapping, text
+from .engine.protocol import NetworkCaptureError, network_incomplete
 
 if TYPE_CHECKING:
     from .api import Response
@@ -209,6 +210,8 @@ class PersistenceTracker:
         if not self.click or self.click[1] != rule.click:
             return ReadGuard(url, "", "missing reviewed click before read")
         step, _, mark, stop = self.click
+        if network_incomplete(engine, mark):
+            return ReadGuard(url, "", "incomplete network capture during browser mutation")
         matching = [
             (i, r)
             for i, r in enumerate(engine.network_log()[mark:], mark)
@@ -222,13 +225,18 @@ class PersistenceTracker:
         if pending_ms > 0 and record.status is None and not record.mocked and not record.failure:
             # Playwright publishes status last, after capturing the body. A
             # visible success message can precede that callback's completion.
-            engine.wait_for_response(
-                rule.write,
-                method=rule.method,
-                since=mark,
-                timeout_ms=pending_ms,
-                predicate=lambda candidate: candidate is record,
-            )
+            try:
+                engine.wait_for_response(
+                    rule.write,
+                    method=rule.method,
+                    since=mark,
+                    timeout_ms=pending_ms,
+                    predicate=lambda candidate: candidate is record,
+                )
+            except NetworkCaptureError:
+                return ReadGuard(url, "", "incomplete network capture during response wait")
+            if network_incomplete(engine, mark):
+                return ReadGuard(url, "", "incomplete network capture during response wait")
             if (
                 sum(
                     r.method == rule.method and r.url == self.base + rule.write

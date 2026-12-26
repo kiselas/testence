@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from testence.api import Response
 from testence.engine import NetRecord
+from testence.engine.protocol import NetworkCaptureError, network_incomplete
 from testence.evidence import EvidenceWriter
 
 if TYPE_CHECKING:
@@ -148,7 +149,9 @@ class RequestExpectation:
         if self.origin is not None and _origin(record.url) != _origin(self.origin):
             return False
         body: Any = None
-        if record.request_body:
+        if (
+            self.graphql_operation is not None or self.correlation_id is not None
+        ) and record.request_body:
             try:
                 body = json.loads(record.request_body)
             except ValueError:
@@ -158,13 +161,12 @@ class RequestExpectation:
                 return False
         if self.correlation_id is not None:
             query = urllib.parse.parse_qs(parsed.query)
-            response = record.json_body()
-            if not any(
-                _contains_scalar(candidate, self.correlation_id)
-                for candidate in (query, body, response)
-                if candidate is not None
+            if not _contains_scalar(query, self.correlation_id) and not (
+                body is not None and _contains_scalar(body, self.correlation_id)
             ):
-                return False
+                response = record.json_body()
+                if response is None or not _contains_scalar(response, self.correlation_id):
+                    return False
         return self.predicate(record) if self.predicate is not None else True
 
 
@@ -690,13 +692,19 @@ def save_and_verify_state(
     )
     mark = actions.engine.net_mark()
     actions.click(save_target, intent=f"save {name}")
-    response = actions.engine.wait_for_response(
-        request.path,
-        method=request.method,
-        since=mark,
-        timeout_ms=request_timeout_ms,
-        predicate=request.matches,
-    )
+    try:
+        response = actions.engine.wait_for_response(
+            request.path,
+            method=request.method,
+            since=mark,
+            timeout_ms=request_timeout_ms,
+            predicate=request.matches,
+        )
+    except NetworkCaptureError:
+        response = None
+        incomplete = True
+    else:
+        incomplete = network_incomplete(actions.engine, mark)
     records = [record for record in actions.engine.network_log()[mark:] if request.matches(record)]
     operation = {
         "path": request.path,
@@ -716,12 +724,23 @@ def save_and_verify_state(
         observation = OracleObservation(
             "failed", "mutation was sent more than once", operation, 0, 0.0
         )
-    elif any(getattr(record, "mocked", False) for record in records):
+    elif any(getattr(record, "mocked", False) for record in records) or getattr(
+        response, "mocked", False
+    ):
         operation["mocked"] = True
         observation = OracleObservation(
             "failed",
             "matching mutation was answered by ex.route or native Playwright; "
             "a mocked response cannot prove persistence",
+            operation,
+            0,
+            0.0,
+        )
+    elif incomplete:
+        operation["capture_incomplete"] = True
+        observation = OracleObservation(
+            "inconclusive",
+            "incomplete network capture; cannot establish one mutation",
             operation,
             0,
             0.0,
@@ -739,7 +758,11 @@ def save_and_verify_state(
             observation = OracleObservation(
                 "failed", "matching mutation was not sent", operation, 0, 0.0
             )
-    elif response.status is None:
+    elif not records or (response is not records[0] and response != records[0]):
+        observation = OracleObservation(
+            "inconclusive", "response does not match the captured mutation", operation, 0, 0.0
+        )
+    elif response.status is None or response.failure:
         observation = OracleObservation(
             "inconclusive", "matching mutation response was incomplete", operation, 0, 0.0
         )
@@ -747,7 +770,7 @@ def save_and_verify_state(
         observation = OracleObservation(
             "failed", f"matching mutation returned HTTP {response.status}", operation, 0, 0.0
         )
-    elif response.json_body() in (None, "", [], {}):
+    elif (created := response.json_body()) in (None, "", [], {}):
         observation = OracleObservation(
             "inconclusive",
             "matching mutation returned empty or non-JSON content",
@@ -756,7 +779,6 @@ def save_and_verify_state(
             0.0,
         )
     else:
-        created = response.json_body()
         bound_read: Callable[[], Response] = (
             (lambda: read(created))  # type: ignore[call-arg]
             if _takes_one_argument(read)
@@ -851,24 +873,36 @@ def save_and_verify(
         # networkidle afterwards adds a mandatory 500 ms even on a quiet page and
         # burns the entire budget on polling/streaming SPAs. Scope the response to
         # this click so an earlier list/save request cannot satisfy it.
-        response = actions.engine.wait_for_response(
-            expect_request,
-            since=mark,
-            timeout_ms=settle_ms,
-        )
-        request_seen = response is not None or actions.engine.wait_for_request(
-            expect_request, since=mark, timeout_ms=1
-        )
+        try:
+            response = actions.engine.wait_for_response(
+                expect_request,
+                since=mark,
+                timeout_ms=settle_ms,
+            )
+            request_seen = response is not None or actions.engine.wait_for_request(
+                expect_request, since=mark, timeout_ms=1
+            )
+        except NetworkCaptureError as exc:
+            raise OracleInconclusive(f"saving {name}: incomplete network capture") from exc
+        if network_incomplete(actions.engine, mark):
+            raise OracleInconclusive(f"saving {name}: incomplete network capture")
         if not request_seen:
             raise AssertionError(
                 f"saving {name} sent no request matching {expect_request!r} — "
                 "the UI accepted the click but nothing reached the server"
             )
-        if response is not None and getattr(response, "mocked", False):
+        if response is None:
+            raise OracleInconclusive(f"saving {name}: matching request had no completed response")
+        if getattr(response, "mocked", False):
             raise AssertionError(
                 f"saving {name}: the response matching {expect_request!r} came from "
                 "ex.route, not the server, so it proves nothing about persistence"
             )
+        if isinstance(response, NetRecord):
+            if response.failure or response.status is None:
+                raise OracleInconclusive(f"saving {name}: incomplete mutation response")
+            if not 200 <= response.status < 300:
+                raise AssertionError(f"saving {name}: mutation returned HTTP {response.status}")
         # A response callback updates React state in a microtask; two animation
         # frames let that local commit render without waiting for unrelated global
         # traffic. Older/custom engines can omit this optional optimization.

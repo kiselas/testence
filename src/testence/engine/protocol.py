@@ -112,6 +112,16 @@ class Box:
         )
 
 
+class NetworkCaptureError(RuntimeError):
+    """Missing records prevent a reliable conclusion about a network window."""
+
+
+def network_incomplete(engine: Any, since: int) -> bool:
+    """Optional for old engines. A body-only omission is not a missing request."""
+    check = getattr(engine, "network_incomplete_since", None)
+    return callable(check) and check(since) is not False
+
+
 @dataclass
 class NetRecord:
     """One captured request/response pair (API traffic only, by prefix filter)."""
@@ -470,6 +480,7 @@ class Engine(Protocol):
         verb; the two are not interchangeable, and passing a verb as the fragment
         raises rather than never matching. Proving a negative costs the full
         timeout by construction, so give such calls a small explicit budget.
+        A capture gap can raise NetworkCaptureError instead of proving absence.
         """
         ...
 
@@ -502,7 +513,8 @@ class Engine(Protocol):
         record — its ``json_body()`` typically carries the created/updated entity —
         or ``None`` on timeout. ``predicate`` binds same-endpoint traffic to an
         entity, correlation id, or GraphQL operation instead of accepting the first
-        coincidental response.
+        coincidental response. If the tap lost requests and no match is
+        available, NetworkCaptureError distinguishes missing evidence.
         """
         ...
 

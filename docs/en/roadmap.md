@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-383](../audits/2026-12-23/playwright-diagnostics/network-window.md) · Each of 126 abort controls recorded two
+waits and charged the full duration to success. Record one outcome
+and skip unrelated requests on later polls. A missing request record
+prevents proving absence or uniqueness. The 28 new cases are pending.
+
 [S8-382](../audits/2026-12-23/playwright-diagnostics/oracle-hints.md) · In 126 archived control runs the suggestion
 tool could treat mocked saves as real. Track individual response
 provenance and match the actual GET before grouping. Separate parent

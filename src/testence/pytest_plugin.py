@@ -40,6 +40,7 @@ from testence.controls import Control, ControlError, resolve_control
 from testence.dsl import Actions
 from testence.engine import Engine, create_engine, engine_capabilities
 from testence.engine.browserless import HTTP_SCHEMES, BrowserlessSession
+from testence.engine.protocol import network_incomplete
 from testence.evidence import RUN_ID_ENV, EvidenceWriter, new_run_id
 from testence.fingerprints import DEFAULT_STORE, FingerprintStore
 from testence.identity import TestIdentity, proof_id, source_case_id, variant_id
@@ -979,9 +980,12 @@ def _record_net(item: pytest.Item, state: _LifecycleState) -> None:
     if engine is None:
         return
     try:
-        digest = net_digest(
-            engine.network_log(), bodies=bool(getattr(engine, "capture_network_bodies", False))
-        )
+        bodies = bool(getattr(engine, "capture_network_bodies", False))
+        digest = net_digest(engine.network_log(), bodies=bodies)
+        if network_incomplete(engine, 0):
+            if digest is None:
+                digest = {"reads": [], "mutations": [], "bodies": bodies}
+            digest["capture_incomplete"] = True
         if digest is not None:
             state.writer.emit("net", test=_test_id(item), **digest)
     except Exception:  # noqa: BLE001 - see above

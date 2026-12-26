@@ -278,10 +278,17 @@ created_id = sent.response.json_body()["id"]     # needs capture_policy.network_
 ```
 
 The network log is marked before the block, so an earlier list or save cannot satisfy it.
-A request that was never sent fails the block ("the UI accepted the action but nothing
-reached the server"); one cut off before a response says the server may have applied it,
-so ask an oracle. Pass a `RequestExpectation` for a method, origin, correlation id or
-GraphQL operation. `sent.response.mocked` is true for an answer from `ex.route`.
+If no matching request was captured, the block fails. An aborted request
+may already have changed server state. Use an independent fresh read.
+Pass a `RequestExpectation` for a method, origin, correlation id or
+GraphQL operation. `sent.response.mocked` identifies an answer from `ex.route`.
+
+If Playwright loses a whole request to capture limits, a missing match
+raises `NetworkCaptureError` from `testence.engine` in the engine waits.
+Keep this failure visible. Check the API prefix and the capture counters.
+A lost record prevents proving absence or a unique mutation in that window.
+Dropping only a body still allows counting requests. It can leave the
+response unusable for an oracle that needs JSON.
 
 ### Answering requests from the test
 

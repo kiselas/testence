@@ -58,7 +58,7 @@ from testence.engine.rendered_text import SELECTOR, rendered_text, text_collecti
 from ._fingerprint import FingerprintFailure
 from .capabilities import Capability
 from .native_routes import NativeRoutes
-from .protocol import Engine, NetRecord, RowCheck, Target
+from .protocol import Engine, NetRecord, NetworkCaptureError, RowCheck, Target
 from .response_rewrites import ResponseRewrites
 from .ws_gates import DropRule, WsGate
 from .ws_match import WsMatch
@@ -536,6 +536,7 @@ class PlaywrightCdpEngine(Engine):
         self._render_due = False
         self._capture_omissions: dict[str, int] = {}
         self._capture_bytes = 0
+        self._last_network_drop = -1
         #: Wait ledger: every wait/action records {op, detail, ms, ok}. This is the
         #: run's honest time budget — the answer to "where did 39 seconds go" is
         #: here, not in a profiler. Cleared per test with the other taps.
@@ -781,6 +782,7 @@ class PlaywrightCdpEngine(Engine):
         other._sticky = set()
         other._capture_omissions = {}
         other._capture_bytes = 0
+        other._last_network_drop = -1
         other._waits = []
         other._extra_headers = {}
         other._mocked = set()
@@ -1052,6 +1054,7 @@ class PlaywrightCdpEngine(Engine):
                 return
             if len(self._net) >= _TAP_RECORD_CAP:
                 omit("network_record_cap")
+                self._last_network_drop = len(self._net)
                 return
             method = request.method
             captured_body = capture_request(request, method)
@@ -1059,6 +1062,7 @@ class PlaywrightCdpEngine(Engine):
             body_bytes = len(captured_body.encode("utf-8")) if captured_body else 0
             if not reserve(base_bytes + body_bytes, "network_byte_cap"):
                 if captured_body is None or not reserve(base_bytes, "network_byte_cap"):
+                    self._last_network_drop = len(self._net)
                     return
                 captured_body = None
             rec = NetRecord(
@@ -1194,8 +1198,8 @@ class PlaywrightCdpEngine(Engine):
             raise
         finally:
             record["ms"] = round((time.monotonic() - started) * 1000, 1)
-            record["ok"] = ok
-            if not ok:
+            record["ok"] = ok and record.get("ok", True)
+            if not record["ok"]:
                 record.pop("confirmation", None)
             self._record_wait(record)
 
@@ -2710,10 +2714,13 @@ class PlaywrightCdpEngine(Engine):
         wanted = method.upper() if method else None
         deadline = time.monotonic() + (timeout_ms or self.timeout_ms) / 1000
         with self._timed("wait_for_request", f"{method or 'ANY'} {url_contains}"):
+            start = since
             while True:
                 for record in self._net[since:]:
                     if url_contains in record.url and (wanted is None or record.method == wanted):
                         return True
+                if self.network_incomplete_since(start):
+                    raise NetworkCaptureError("network capture lost requests; absence is unknown")
                 since = len(self._net)
                 remaining = (deadline - time.monotonic()) * 1000
                 if remaining <= 0:
@@ -2722,6 +2729,11 @@ class PlaywrightCdpEngine(Engine):
 
     def net_mark(self) -> int:
         return len(self._net)
+
+    def network_incomplete_since(self, since: int) -> bool:
+        # A dropped record doesn't advance the integer mark. When a mark and
+        # a loss share a position, their order is unknown. Fail closed.
+        return self._last_network_drop >= 0 and self._last_network_drop >= since
 
     def wait_for_response(
         self,
@@ -2748,35 +2760,41 @@ class PlaywrightCdpEngine(Engine):
         page = self._require_page()
         deadline = time.monotonic() + (timeout_ms or self.timeout_ms) / 1000
         aborted: str | None = None
-        with self._timed("wait_for_response", f"{method or 'ANY'} {url_contains}"):
+        if since < 0:
+            since = max(0, len(self._net) + since)
+        start = since
+        with self._timed("wait_for_response", f"{method or 'ANY'} {url_contains}") as timing:
             while True:
-                for record in self._net[since:]:
+                # The tap never changes method or URL. Keep the first possible
+                # match, even if its predicate currently rejects a pending body.
+                stop = len(self._net)
+                revisit = stop
+                for index in range(since, stop):
+                    record = self._net[index]
                     if url_contains not in record.url:
                         continue
                     if wanted is not None and record.method != wanted:
                         continue
+                    if revisit == stop:
+                        revisit = index
                     if predicate is not None and not predicate(record):
                         continue
                     if record.status is not None:
                         return record
                     if record.failure:
                         aborted = record.failure
+                since = max(since, revisit)
+                if self.network_incomplete_since(start):
+                    raise NetworkCaptureError("network capture lost requests; response is unknown")
                 # Responses update existing requests in place. Revisit pending
                 # records but count driver and predicate time against the budget.
                 remaining = (deadline - time.monotonic()) * 1000
                 if aborted or remaining <= 0:
-                    break
+                    timing["ok"] = False
+                    if aborted:
+                        timing["detail"] += f" aborted: {aborted}"
+                    return None
                 page.wait_for_timeout(min(_POLL_MS, remaining))
-        if aborted:
-            self._record_wait(
-                {
-                    "op": "wait_for_response",
-                    "ok": False,
-                    "ms": 0.0,
-                    "detail": f"{method or 'ANY'} {url_contains} aborted: {aborted}",
-                }
-            )
-        return None
 
     def ws_mark(self) -> int:
         # Drain driver events already queued before the action. The sync driver
@@ -3580,6 +3598,7 @@ class PlaywrightCdpEngine(Engine):
         self._waits.clear()
         self._capture_omissions.clear()
         self._capture_bytes = 0
+        self._last_network_drop = -1
 
     # -- triage hand-off -----------------------------------------------------------
 
