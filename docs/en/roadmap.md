@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-367](../audits/2026-12-23/collection-guard/each-handoff.md) · Added queue transfer checks for the built-in
+xdist 3.8.0 `each` scheduler. A controller receipt, a replacement marker
+and an open attempt must agree. Invalid transfers retain the full inventories.
+Real replacement and reader cost still await verification.
+
 [S8-366](../audits/2026-12-23/collection-guard/worker-replacement.md) · The report now matches a crash to its worker.
 Complete inventories avoid another scan of attempt boundaries. Twelve
 regression cases and a separate xdist replacement probe await execution.

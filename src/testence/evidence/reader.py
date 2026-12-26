@@ -83,11 +83,19 @@ def _read_shard(
         raise LedgerIntegrityError("serial ledger requires one event per line")
     del data
     issues.extend(path_issues)
+    worker_shard = path.name != "run.jsonl"
     for index, document in enumerate(parsed, start=1):
         try:
-            events.append(_adapt_parsed_event(document))
+            event = _adapt_parsed_event(document)
         except (TypeError, ValueError) as exc:
             raise LedgerIntegrityError(f"{path.name}: event {index}: {exc}") from exc
+        if worker_shard and event.get("kind") in ("worker.handoff", "worker.crash"):
+            issues.append(
+                IntegrityIssue(
+                    "each_handoff", "controller dispatch event in worker ledger", path.name
+                )
+            )
+        events.append(event)
     return snapshot
 
 

@@ -11,6 +11,7 @@ from statistics import median
 from time import perf_counter_ns
 from types import ModuleType
 
+from testence.evidence.reader import read_run_ledgers
 from testence.export import LoadedRun
 from testence.metrics import read_raw_run
 
@@ -20,6 +21,7 @@ BASE = "da9b5d5"
 def prior(path, revision=BASE):
     source = subprocess.check_output(["git", "show", f"{revision}:src/testence/{path}.py"])
     module = ModuleType("testence." + path.replace("/", ".") + "_prior")
+    module.__package__ = module.__name__.rpartition(".")[0]
     sys.modules[module.__name__] = module
     exec(compile(source, path, "exec"), module.__dict__)
     return module
@@ -62,14 +64,19 @@ def measure(label, functions, rounds):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("series", type=Path)
-    parser.add_argument("--base", choices=(BASE, "5b0ff28"), default=BASE)
+    parser.add_argument("--base", choices=(BASE, "5b0ff28", "bf2ac07"), default=BASE)
     args = parser.parse_args()
     print("baseline", args.base, flush=True)
     base = prior("export/_model", args.base)
     base.reconcile_events = prior("evidence/reconcile", args.base).reconcile_events
+    # from_directory imports the installed reader, including for a historic
+    # model. Compare both reader versions explicitly for the post-S8-365 runs.
+    baseline_reader = prior("evidence/reader", args.base) if args.base != BASE else None
     for channel in ("0-full", "0-shell"):
         (root,) = (args.series / channel / "runs").iterdir()
         rows = read_raw_run(root)
+        if baseline_reader:
+            assert baseline_reader.read_run_ledgers(root) == rows
         print(root.name, len(rows), flush=True)
         a = base.LoadedRun.from_events(rows, root)
         b = LoadedRun.from_events(rows, root)
@@ -88,6 +95,19 @@ def main():
 
         measure("projection", [project(cls) for cls in (base.LoadedRun, LoadedRun)], 8)
         measure("from_directory", [read(cls) for cls in (base.LoadedRun, LoadedRun)], 6)
+        if baseline_reader:
+
+            def combined(model, load, directory=root):
+                return lambda: model.from_events(load(directory), directory)
+
+            measure(
+                "ledger_and_projection",
+                [
+                    combined(base.LoadedRun, baseline_reader.read_run_ledgers),
+                    combined(LoadedRun, read_run_ledgers),
+                ],
+                8,
+            )
 
 
 if __name__ == "__main__":

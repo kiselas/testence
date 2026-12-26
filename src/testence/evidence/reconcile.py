@@ -147,6 +147,128 @@ class _AttemptHistory:
             self.error("retry_count", "pytest retry count differs from recorded attempts")
 
 
+def _reassign_each(
+    events: list[dict[str, Any]],
+    transfers: list[dict[str, Any]],
+    replacements: set[str],
+    required: dict[str, Counter[_Selection]],
+    history: _AttemptHistory,
+) -> dict[str, Counter[_Selection]] | None:
+    """Split declared obligations only after validating the entire controller chain."""
+    if len(replacements) != len(transfers) or not transfers:
+        return None
+    controllers = [
+        e for e in events if e.get("kind") == "run.start" and e.get("worker") == "controller"
+    ]
+    if len(controllers) != 1 or controllers[0].get("xdist_dist") != "each":
+        return None
+    run_id = controllers[0].get("run_id")
+    if not isinstance(run_id, str) or not run_id:
+        return None
+
+    inventories: dict[str, dict[str, Any]] = {}
+    crashes: dict[str, int] = {}
+    seen: set[int] = set()
+    open_attempts: dict[str, dict[str, Any]] = {}
+    for event in events:
+        kind = event.get("kind")
+        if kind in ("test.start", "test.end"):
+            owner = str(event.get("worker") or "")
+            attempt = history.active.get(owner)
+            if attempt is not None and event.get("attempt_id") == attempt[1]:
+                if kind == "test.start":
+                    open_attempts[owner] = event
+                elif not event.get("synthetic") or event.get("status") != "aborted":
+                    return None
+            continue
+        if kind not in ("collection.end", "worker.crash", "worker.handoff"):
+            continue
+        if event.get("run_id") != run_id or event.get("synthetic") or event.get("source_schema"):
+            return None
+        if kind == "collection.end":
+            inventories[event["worker"]] = event
+            continue
+        source = event.get("crashed_worker")
+        seq = event.get("seq")
+        if (
+            event.get("worker") != "controller"
+            or type(seq) is not int
+            or seq < 1
+            or seq in seen
+            or event.get("event_id") != f"controller:{seq}"
+            or not isinstance(source, str)
+            or source not in required
+        ):
+            return None
+        seen.add(seq)
+        if kind == "worker.crash":
+            if source in crashes:
+                return None
+            crashes[source] = seq
+
+    result = required.copy()
+    # Only the controller's own sequence orders transfers, never worker clocks.
+    assigned = {worker: (0, 0) for worker in required if worker not in replacements}
+    remaining = set(replacements)
+    for receipt in sorted(transfers, key=lambda e: e["seq"]):
+        source = receipt["crashed_worker"]
+        target = receipt.get("replacement_worker")
+        first = receipt.get("first_index")
+        count = receipt.get("selected")
+        if (
+            source not in assigned
+            or not isinstance(target, str)
+            or target not in remaining
+            or type(first) is not int
+            or type(count) is not int
+        ):
+            return None
+        begin, since = assigned[source]
+        if not (since < crashes.get(source, 0) < receipt["seq"] and begin < first < count):
+            return None
+        original = inventories[source]
+        clone = inventories[target]
+        cases = original.get("cases") or ()
+        if (
+            count != len(cases)
+            or count != original.get("selected")
+            or count != clone.get("selected")
+            or cases != clone.get("cases")
+            or original.get("nodeids") != clone.get("nodeids")
+            or any(not isinstance(row, dict) for row in cases)
+        ):
+            return None
+        rows: list[_Selection] = []
+        for row in cases:
+            item = _selection(row)
+            if item is None:
+                return None
+            rows.append(item)
+        if list(original.get("nodeids") or ()) != [item[3] for item in rows]:
+            return None
+        active = history.active.get(source)
+        start = open_attempts.get(source)
+        if (
+            active is None
+            or active[0] != rows[first - 1]
+            or not start
+            or start.get("run_id") != run_id
+            or invalid_pytest_proof(start, run_id, collected=True)
+        ):
+            return None
+        # The interrupted item stays on the source. Never move an outcome,
+        # proof or retry, even for equal variants with redacted node names.
+        result[source] = Counter(rows[begin:first])
+        result[target] = Counter(rows[first:])
+        del assigned[source]
+        assigned[target] = first, receipt["seq"]
+        remaining.remove(target)
+        # A clone cannot crash before it receives the queue.
+        if target in crashes and crashes[target] <= receipt["seq"]:
+            return None
+    return result
+
+
 def _logical_run_status(run_ends: list[dict[str, Any]], statuses: Iterable[str]) -> str:
     recorded = max(
         (str(event.get("run_status") or "unknown") for event in run_ends),
@@ -177,6 +299,8 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     # The empty scope is shared by serial, historical and load-balanced runs.
     required: dict[str, Counter[_Selection]] = {}
     each_counts: list[int] = []
+    replacements: set[str] = set()
+    transfers: list[dict[str, Any]] = []
     each = False
     shared_mode = False
     details: dict[_Selection, dict[str, Any]] = {}
@@ -228,6 +352,8 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     history.error("each_worker", "missing or duplicate xdist each worker identity")
                 else:
                     required[owner] = inventory
+                    if event.get("each_replacement") is True:
+                        replacements.add(owner)
                 if type(total) is not int or total < 1:
                     history.error("each_count", "invalid xdist each worker count")
                 else:
@@ -247,6 +373,8 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             crashed = event.get("crashed_worker")
             if isinstance(crashed, str) and crashed:
                 crash_errors[crashed].append(str(event.get("error") or "worker crashed"))
+        elif kind == "worker.handoff":
+            transfers.append(event)
         if kind == "ledger.damage":
             damage.append(event)
         key: AttemptKey = ""
@@ -293,10 +421,30 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             attempt_events.setdefault(key or _case_key(event), []).append(event)
         normalized.append(event)
 
+    worker_count = len(required)
+    if transfers or replacements:
+        # A missing original worker must not be hidden by a clone's inventory.
+        original_count = len(required) - len(replacements)
+        split = None
+        if (
+            each
+            and not shared_mode
+            and "" not in required
+            and not damage
+            and not history.errors
+            and each_counts
+            and all(total == original_count for total in each_counts)
+        ):
+            split = _reassign_each(normalized, transfers, replacements, required, history)
+        if split is None:
+            history.error("each_handoff", "unconfirmed xdist each queue transfer")
+        else:
+            required = split
+            worker_count = original_count
     if each:
         if shared_mode or "" in required:
             history.error("each_mode", "inconsistent xdist each distribution mode")
-        if not each_counts or any(total != len(required) for total in each_counts):
+        if not each_counts or any(total != worker_count for total in each_counts):
             history.error(
                 "each_count", "xdist each worker inventories do not match the worker count"
             )

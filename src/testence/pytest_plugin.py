@@ -69,6 +69,7 @@ from testence.triage.heal import propose
 if TYPE_CHECKING:
     # urllib.request and http.client cost start-up that a run without the API
     # fixture never uses; the fixture imports the client when it is requested.
+    from testence._xdist_handoff import ParkedQueue
     from testence.api import ApiClient, Recorder
     from testence.fixture_profile import FixtureTimings
     from testence.profiling import Profiler
@@ -377,6 +378,11 @@ def pytest_configure_node(node: Any) -> None:
     node.workerinput["testence_record"] = node.config.stash.get(_RECORD_KEY, False)
     # xdist resets the worker's own dist option to "no".
     node.workerinput["testence_dist"] = node.config.option.dist
+    state = _ACTIVE_STATE
+    if node.config.option.dist == "each" and state is not None and state.parked_queues:
+        # A clone can collect everything but receive only the parked suffix.
+        # This marker alone never transfers an obligation.
+        node.workerinput["testence_each_replacement"] = True
     durations = node.config.stash.get(_DURATIONS_KEY, None)
     if durations:
         node.workerinput["testence_durations"] = durations
@@ -1011,6 +1017,7 @@ class _LifecycleState:
     target_start: dict[str, Any] | None = None
     profiler: Profiler | None = None
     fixture_timings: FixtureTimings | None = None
+    parked_queues: list[ParkedQueue] | None = None
 
 
 _LIFECYCLE_KEY = pytest.StashKey[_LifecycleState]()
@@ -1315,6 +1322,8 @@ def pytest_collection_finish(session: pytest.Session) -> None:
             "xdist_dist": worker["testence_dist"],
             "xdist_workers": worker.get("workercount"),
         }
+        if worker.get("testence_each_replacement"):
+            distribution["each_replacement"] = True
     state.writer.emit(
         "collection.end",
         **distribution,
@@ -1812,10 +1821,41 @@ def pytest_runtest_logstart(nodeid: str, location: tuple[str, int | None, str]) 
     _start_test(item, state)
 
 
+@pytest.hookimpl(optionalhook=True, trylast=True)
+def pytest_handlecrashitem(crashitem: str, report: pytest.TestReport, sched: Any) -> None:
+    """Observe the scheduler after removal. Never reschedule a test or edit its report."""
+    state = _ACTIVE_STATE
+    if state is None or state.closed or state.writer.worker:
+        return
+    from testence._xdist_handoff import ParkedQueue
+
+    queue = ParkedQueue.capture(sched, getattr(report, "node", None), crashitem)
+    if queue is not None:
+        if state.parked_queues is None:
+            state.parked_queues = []
+        state.parked_queues.append(queue)
+
+
 @pytest.hookimpl(optionalhook=True)
 def pytest_testnodedown(node: Any, error: object | None) -> None:
     state = _ACTIVE_STATE
-    if state is None or state.closed or error is None:
+    if state is None or state.closed:
+        return
+    if state.parked_queues:
+        replacement = getattr(getattr(node, "gateway", None), "id", None)
+        for index, queue in enumerate(state.parked_queues):
+            if queue.transferred_to(node):
+                state.parked_queues.pop(index)
+                if isinstance(replacement, str) and replacement and replacement != queue.source:
+                    state.writer.emit(
+                        "worker.handoff",
+                        crashed_worker=queue.source,
+                        replacement_worker=replacement,
+                        first_index=queue.first,
+                        selected=queue.selected,
+                    )
+                break
+    if error is None:
         return
     # A recording session's controller ledger is already on disk and keeps the
     # crash. Otherwise the run is recorded at close only if a worker wrote a shard:

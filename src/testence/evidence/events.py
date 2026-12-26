@@ -48,6 +48,7 @@ KINDS = frozenset(
         "api.request",
         "persistence.write",
         "worker.crash",
+        "worker.handoff",
         "test.start",
         "test.phase",
         "test.end",

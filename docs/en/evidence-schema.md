@@ -39,6 +39,18 @@ after a different test started cannot inherit that retry. Synthetic
 from `case_duration_s`. Only a unique controller end can supply the total
 duration of a parallel run. A worker failure still affects the final status.
 
+For pytest-xdist 3.8.0 with the built-in `each` scheduler, a replacement
+may carry `each_replacement: true` on its full `collection.end`.
+The controller records `worker.crash`, then `worker.handoff` with
+`crashed_worker`, `replacement_worker`, zero-based `first_index` and
+`selected` (the full collection size). Only the suffix from `first_index`
+through `selected - 1` moves. The interrupted attempt, its retries and all
+their evidence remain on the original worker. The reader requires matching
+ordered collections and a valid open attempt just before the suffix.
+If either record is missing or they disagree, the reader retains the full
+inventories and reports `each_handoff`. Older ledgers without these fields
+retain their original per-worker checks.
+
 Each complete line must be a JSON object. Readers reject an array of
 key-value pairs even when the file matches the manifest.
 

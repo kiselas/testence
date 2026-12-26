@@ -479,7 +479,14 @@ def ui_plan_errors_batch(run: LoadedRun, plans: Sequence[PlanSpec]) -> list[list
     return review_ui_plans(run, plans, OutcomeLabels(run))
 
 
-_EACH_ERRORS = {"each_count", "each_worker", "each_selection", "each_mode", "each_unexpected"}
+_EACH_ERRORS = {
+    "each_count",
+    "each_worker",
+    "each_selection",
+    "each_mode",
+    "each_unexpected",
+    "each_handoff",
+}
 _RETRY_ERRORS = {"retry_count", "invalid_retry", "incomplete_retry"}
 
 

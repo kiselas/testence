@@ -90,7 +90,15 @@ def handoff(tmp_path_factory):
     (root,) = (tmp_path / "runs").iterdir()
     raw = read_raw_run(root)
     assert [e["crashed_worker"] for e in raw if e["kind"] == "worker.crash"] == ["gw0"]
+    (receipt,) = [e for e in raw if e["kind"] == "worker.handoff"]
+    assert receipt["worker"] == "controller" and receipt["selected"] == 3
+    assert [
+        receipt["crashed_worker"],
+        receipt["replacement_worker"],
+        list(range(receipt["first_index"], receipt["selected"])),
+    ] == transfer
     counts = [e for e in raw if e["kind"] == "collection.end"]
+    assert [e["worker"] for e in counts if e.get("each_replacement") is True] == ["gw2"]
     assert len(counts) == 3 and {e["worker"] for e in counts} == {"gw0", "gw1", "gw2"}
     assert all(e["xdist_dist"] == "each" and e["xdist_workers"] == 2 for e in counts)
     rows = [selection(r) for r in counts[0]["cases"]]
