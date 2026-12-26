@@ -471,6 +471,18 @@ of direct children. `total_ms` includes the full subtree. `line` locates the cal
 in the test module where available. Failed steps retain status `fail`. Check
 `unpaired_or_invalid` and `run_end_seen` before interpreting incomplete evidence.
 
+In saved runs `testence timing RUN --top 5` also shows `repeated_steps`.
+It counts successful occurrences with the same sanitized intent, target and
+operation method across attempts and workers, even within a single test.
+Rows are ranked by summed exclusive time minus the largest sample. Locate
+the first example by `sample_worker` and `sample_seq` of `step.end` in the
+local ledger. Masking can merge distinct labels. Review the actual steps
+before drawing conclusions about potential savings. The JSON comparison
+keeps both summaries, while text shows the second run. Each summary tracks
+the first 4,096 distinct keys of up to 1,024 characters combined.
+`omitted_steps` counts excluded successful observations including malformed
+labels, mismatched bindings and new keys after the cap.
+
 `profile.preparation` groups browser timings by `scope` (`test` or `worker`),
 `phase` and `nested_in`. For example, `page.create`, `page.emulation`,
 `motion.script`, `page.observers` and `trace.start` are already included in

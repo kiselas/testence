@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ._repeated_steps import RepeatedSteps, render_repeats
 from .timing_attempts import AttemptTimes, attempt_row, render_attempts
 from .timing_browser import BrowserReads, browser_row, render_browser
 from .timing_deadlines import ranked as ranked_deadlines
@@ -139,6 +140,8 @@ def load(
     )
     polling = polling_row([t.polling for t in rows], complete=complete)
     totals = {phase: round(sum(t.phases.get(phase, 0.0) for t in rows), 1) for phase in PHASES}
+    repeated = RepeatedSteps()
+    profile = summarize(events, limit=profile_limit, repeated=repeated)
     return {
         "schema": SCHEMA,
         "run_id": run_id,
@@ -158,7 +161,8 @@ def load(
         "router_probes": probe_row((t.probes for t in rows), complete=complete),
         "waited_ms": round(sum(t.waited_ms for t in rows), 1),
         "wait_outcomes": wait_row((t.waits for t in rows), complete=complete),
-        "profile": summarize(events, limit=profile_limit),
+        "profile": profile,
+        "repeated_steps": repeated.result(max(1, profile_limit)),
         "by_test": [
             {
                 "test": t.test,
@@ -211,6 +215,7 @@ def compare(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
         "polling",
         "browser_reads",
         "router_probes",
+        "repeated_steps",
     )
     return {
         "schema": SCHEMA,
@@ -286,6 +291,7 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
             )
         if current := document.get("profiles", {}).get("after"):
             lines.extend(render_profile(current, top=top))
+        lines.extend(render_repeats(after.get("repeated_steps", {}), top))
         return "\n".join(lines)
     phases = document["phases_ms"]
     lines.append(f"{document['run_id']}: {document['tests']} tests, wall {_s(document['wall_ms'])}")
@@ -338,4 +344,5 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
         )
     if "profile" in document:
         lines.extend(render_profile(document["profile"], top=top))
+    lines.extend(render_repeats(document.get("repeated_steps", {}), top))
     return "\n".join(lines)

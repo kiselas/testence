@@ -215,6 +215,74 @@ def test_online_and_saved_profiles_match_and_observer_failure_cannot_change_resu
     assert timing.load(writer.run_dir)["wall_ms"] == 100
 
 
+def test_offline_repeats_count_exclusive_time_below_individual_cutoff(tmp_path):
+    live = Profiler(limit=1)
+    with EvidenceWriter(tmp_path, run_id="r-repeats", worker="") as writer:
+        writer.observe_timings(live.feed)
+        writer.emit("run.start")
+        for i in range(2):
+            test = f"test_x.py::test_a[{i}]"
+            writer.emit("test.start", test=test)
+            for event in [
+                start("s1"),
+                start("s2", 1, intent=f"unique-{i}"),
+                end("s2", 100, 1),
+                end("s1", 110 + i, children=1),
+                start("s3"),
+                end("s3", 300, status="fail"),
+            ]:
+                writer.emit(**{**event, "test": test})
+            writer.emit("test.end", test=test, status="failed")
+        writer.emit("run.end", duration_ms=900)
+    doc = timing.load(writer.run_dir, profile_limit=1)
+    assert live.result() == doc["profile"]
+    assert doc["profile"]["slow_steps"][0]["status"] == "fail"
+    repeats = doc["repeated_steps"]
+    assert repeats["groups"] == 1 and repeats["omitted_steps"] == 0
+    (row,) = repeats["rows"]
+    assert row["count"] == 2 and row["self_ms"] == 21
+    assert row["outside_largest_ms"] == 10 and row["max_self_ms"] == 11
+    assert row["sample_worker"] == "controller" and row["sample_seq"] > 0
+    legacy = {key: value for key, value in doc.items() if key != "repeated_steps"}
+    assert "repeated label" not in timing.render(legacy)
+    comparison = timing.compare(legacy, doc)
+    assert comparison["after"]["repeated_steps"] == repeats
+    for report in (doc, comparison):
+        rendered = timing.render(report)
+        assert "repeated label x2 (ok)  21.0 ms self  10.0 ms excluding largest" in rendered
+        assert f"step.end controller seq={row['sample_seq']}" in rendered
+        assert "synthetic-private" not in rendered
+
+
+def test_repeats_report_omissions_and_exclude_invalid_timings():
+    from testence._repeated_steps import RepeatedSteps, render_repeats
+
+    repeats = RepeatedSteps()
+    profile = summarize(
+        [
+            start("s1"),
+            end("s1", 1),
+            start("s2"),
+            end("s2", 100, children=1),
+            start("s3", variant_id="a"),
+            end("s3", 100, variant_id="b"),
+            start("s4", intent="x" * 1025),
+            end("s4", 100),
+            start("s5"),
+            end("s5", 100, operation={"method": []}),
+            start("s6", target={}),
+            end("s6", 100),
+            start("s" * 240 + "1"),
+            end("s" * 240 + "2", 100),
+        ],
+        repeated=repeats,
+    )
+    assert profile["unpaired_or_invalid"] == 1
+    result = repeats.result(5)
+    assert result == {"groups": 0, "rows": [], "omitted_steps": 5}
+    assert "Omitted ok steps: 5" in " ".join(render_repeats(result, 5))
+
+
 def test_profile_automatic_and_available_via_mcp_and_timing(tmp_path):
     (tmp_path / "test_example.py").write_text(
         """import pytest

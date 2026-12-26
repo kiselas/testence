@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-370](../audits/2026-12-23/playwright-diagnostics/repeated-steps.md) · Saved-run timing now ranks recurring
+successful labels by exclusive time outside the largest observation.
+Two groups took 11.76–12.26 s per 24 cases in six archived runs. No single
+member reached the top 15. Next verify the report against the archives and
+measure the delay between target readiness and detection.
+
 [S8-368 and S8-369](../audits/2026-12-23/playwright-diagnostics/list-window.md) · Playwright list reads check the actual
 returned rows and take one selector call when ready. Kit checks reject late
 confirmations and incomplete observation windows. Browser behavior and

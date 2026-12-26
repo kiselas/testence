@@ -5,7 +5,10 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from testence._repeated_steps import RepeatedSteps
 
 SCHEMA = "testence/profile/1"
 SITE_HINTS = {
@@ -95,13 +98,15 @@ class _Step:
     nested_ms: float = 0.0
     children: int = 0
     incomplete: bool = False
+    start: dict[str, Any] | None = None
 
 
 class Profiler:
     """Consume sanitized events in order. Retain only the top N steps."""
 
-    def __init__(self, limit: int = 15) -> None:
+    def __init__(self, limit: int = 15, *, repeated: RepeatedSteps | None = None) -> None:
         self.limit = max(1, limit)
+        self.repeated = repeated
         self.step_count = 0
         self.stacks: dict[tuple[str, str, str], list[_Step]] = defaultdict(list)
         self.steps: list[dict[str, Any]] = []
@@ -188,6 +193,7 @@ class Profiler:
                     step,
                     line if type(line) is int and line > 0 else None,
                     incomplete=depth != len(stack),
+                    start=event if self.repeated is not None else None,
                 )
             )
             return
@@ -218,6 +224,9 @@ class Profiler:
             return
         self.step_count += 1
         self_ms = max(0.0, round(elapsed - frame.nested_ms, 1))
+        # A frequent short step can miss every individual top-N slot.
+        if self.repeated is not None and frame.start is not None:
+            self.repeated.add(frame.start, event, self_ms)
         if len(self.steps) == self.limit and self.steps[-1]["self_ms"] >= self_ms:
             return
         self.steps.append(
@@ -294,9 +303,11 @@ class Profiler:
         }
 
 
-def summarize(events: Iterable[dict[str, Any]], *, limit: int = 15) -> dict[str, Any]:
+def summarize(
+    events: Iterable[dict[str, Any]], *, limit: int = 15, repeated: RepeatedSteps | None = None
+) -> dict[str, Any]:
     """Rank exclusive step costs separately from engine operations and source candidates."""
-    profile = Profiler(limit)
+    profile = Profiler(limit, repeated=repeated)
     for event in events:
         profile.feed(event)
     return profile.result()
