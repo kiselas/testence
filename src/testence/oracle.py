@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
+from testence._evidence_json import decode_evidence
 from testence.api import Response
 from testence.engine import NetRecord
 from testence.evidence import EvidenceWriter
@@ -356,7 +357,12 @@ def _authoritative_value(response: Any, expected: ExpectedState) -> tuple[Any, s
         return None, reason
     if html:
         return None, "authoritative read returned HTML"
-    value = response.json
+    try:
+        value = decode_evidence(response.body) if response.body else None
+    except json.JSONDecodeError:
+        value = None
+    except (ValueError, RecursionError):
+        return None, "authoritative read returned ambiguous or unsupported JSON"
     if expected.empty_is_state and value is None and response.body.strip():
         return None, "authoritative read returned non-JSON content"
     if value in (None, "", [], {}) and not expected.empty_is_state:

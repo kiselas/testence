@@ -104,6 +104,54 @@ def test_boolean_cannot_impersonate_a_numeric_binding(binding, path):
     assert "binding" in observed.reason
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"state":"draft","state":"saved"}',
+        '{"state":"saved","state":"draft"}',
+        r'{"state":"draft","st\u0061te":"saved"}',
+        '{"state":"saved","audit":[{"private":1,"private":2}]}',
+        '{"state":"saved","private":NaN}',
+        '{"state":"saved","private":-Infinity}',
+        '{"state":"saved","private":1e999}',
+    ],
+)
+def test_ambiguous_evidence_is_inconclusive_before_evaluation(body):
+    calls = []
+    observed = observe_expected_state(
+        lambda: _response(body),
+        ExpectedState("saved", lambda value: calls.append(value) is None),
+        deadline_ms=0,
+    )
+    assert observed.outcome == "inconclusive"
+    assert observed.actual is None
+    assert "JSON" in observed.reason and "private" not in observed.reason
+    assert not calls
+
+
+def test_overflow_cannot_prove_minimum_revision():
+    observed = observe_expected_state(
+        lambda: _response('{"state":"saved","revision":1e999}'),
+        ExpectedState.fields("saved", {"state": "saved"}, minimum_revision=2),
+        deadline_ms=0,
+    )
+    assert observed.outcome == "inconclusive"
+
+
+def test_ambiguous_read_breaks_a_stability_window(clock):
+    clock()
+    valid = _response('{"value":2.5,"items":[{"id":1},{"id":2}]}')
+    responses = iter([valid, _response('{"value":0,"value":2.5}')])
+    observed = observe_expected_state(
+        lambda: next(responses, valid),
+        ExpectedState.fields("saved", {"value": 2.5}, stability_ms=10),
+        deadline_ms=25,
+        poll_ms=5,
+    )
+    assert observed.outcome == "passed"
+    assert observed.attempts == 5
+
+
 def test_boolean_revision_cannot_prove_numeric_freshness():
     expected = ExpectedState("fresh entity", lambda body: True, minimum_revision=1)
     observed = observe_expected_state(
