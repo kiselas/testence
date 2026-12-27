@@ -91,14 +91,86 @@ def test_one_api_event_or_two_even_when_polling(successful):
         assert link["calls"] == calls[-1].get("attempts", 1)
         if len(calls) == 2:
             assert link["calls"] >= 3
+            assert link["first_read_id"] == calls[0]["event_id"]
+        else:
+            assert "first_read_id" not in link and "first_read_digest" not in link
+
+
+@pytest.mark.parametrize("variant", ["stable", "delayed"])
+@pytest.mark.parametrize(
+    "damage", ["entity", "method", "attempts", "response", "body", "event_id", "partial"]
+)
+def test_preserved_first_poll_is_checked_on_replay(successful, variant, damage):
+    root, events = successful
+    rows = _events(events, variant)
+    header = next(e for e in events if e["kind"] == "run.start")
+    first, last = [e for e in rows if e["kind"] == "api.request"]
+    assert last["attempts"] >= 3 and first["response"]["body"]["stored"] == (variant == "stable")
+    assert evaluate_attempt(rows, rows[-1])["assurance"] == "verified"
+    if damage == "entity":
+        first["url"] += "-other"
+    elif damage == "method":
+        first["method"] = "HEAD"
+    elif damage == "attempts":
+        first["attempts"] = 2
+    elif damage == "response":
+        first.pop("response")
+    elif damage == "body":
+        first["response"]["body"] = {"stored": "replaced"}
+    elif damage == "event_id":
+        first["event_id"] = "gw0:9999"
+    else:
+        for e in rows:
+            if "persistence" in e:
+                e["persistence"].pop("first_read_digest", None)
+    result = evaluate_attempt(rows, rows[-1])
+    run = LoadedRun.from_events([header, *rows])
+    errors = ui_plan_errors(run, load_plan(root / "plan.json"))
+    assert result["assurance"] == run.tests[0].assurance == "unverified"
+    assert result["observed_required_assertions"] == 1
+    for reasons in (errors, result["assurance_reasons"]):
+        assert any("a.stored" in r and "first fresh read" in r for r in reasons)
+
+
+def test_legacy_poll_checks_first_request_without_requiring_new_fields(successful):
+    root, events = successful
+    rows = _events(events, "delayed")
+    header = next(e for e in events if e["kind"] == "run.start")
+    plan = load_plan(root / "plan.json")
+    first, last = [e for e in rows if e["kind"] == "api.request"]
+    assert first["response"]["body"] != last["response"]["body"]
+    for e in rows:
+        if "persistence" in e:
+            link = e["persistence"]
+            assert link.pop("first_read_id") == first["event_id"]
+            assert len(link.pop("first_read_digest")) == 64
+    assert evaluate_attempt(rows, rows[-1])["assurance"] == "verified"
+    assert not ui_plan_errors(LoadedRun.from_events([header, *rows]), plan)
+    first.pop("response")
+    first.pop("status")
+    first["error"] = "TimeoutError: synthetic first read"
+    assert evaluate_attempt(rows, rows[-1])["assurance"] == "verified"
+    first["url"] += "-other"
+    assert evaluate_attempt(rows, rows[-1])["assurance"] == "unverified"
+    assert any(
+        "first fresh read" in r
+        for r in ui_plan_errors(LoadedRun.from_events([header, *rows]), plan)
+    )
 
 
 def test_declared_events_match_public_schema(successful):
     _, events = successful
     schema = ROOT / "src/testence/contracts/schemas/evidence.schema.json"
     validator = jsonschema.Draft202012Validator(json.loads(schema.read_text()))
-    for row in _events(events):
+    for row in _events(events) + _events(events, "delayed"):
         validator.validate(row)
+        link = row.get("persistence", {})
+        if "first_read_id" in link:
+            for field in ("first_read_id", "first_read_digest"):
+                partial = dict(link)
+                del partial[field]
+                assert not validator.is_valid({**row, "persistence": partial})
+            assert not validator.is_valid({**row, "persistence": dict(link, calls=1)})
         if row["kind"] == "persistence.write":
             assert not validator.is_valid({**row, "status": 503})
         if row["kind"] == "oracle":

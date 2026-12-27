@@ -70,10 +70,18 @@
             "properties": {
               "error": {"type": "string", "minLength": 1},
               "write_id": {"type": "string", "minLength": 3},
+              "first_read_id": {"type": "string", "minLength": 3},
+              "first_read_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
               "read_id": {"type": "string", "minLength": 3},
               "read_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
               "calls": {"type": "integer", "minimum": 1}
-            }
+            },
+            "dependentRequired": {
+              "first_read_id": ["first_read_digest", "calls"],
+              "first_read_digest": ["first_read_id"]
+            },
+            "if": {"required": ["first_read_id"]},
+            "then": {"properties": {"calls": {"minimum": 2}}}
           }
         }
       }

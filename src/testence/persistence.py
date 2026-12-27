@@ -121,6 +121,42 @@ def _read_digest(fields: Mapping[str, Any]) -> str:
     )
 
 
+def _valid_first_poll(first: dict[str, Any], last: dict[str, Any], link: dict[str, Any]) -> bool:
+    # Earlier ledgers have no first-read link. The retained request must still
+    # describe the same GET. Its response may change or a transport error clear.
+    if (
+        first.get("method") != "GET"
+        or not isinstance(first.get("url"), str)
+        or not first["url"]
+        or first["url"] != last.get("url")
+        or "attempts" in first
+    ):
+        return False
+    if "error" in first:
+        if (
+            not isinstance(first["error"], str)
+            or not first["error"]
+            or "response" in first
+            or "status" in first
+        ):
+            return False
+    else:
+        status = first.get("status")
+        response = first.get("response")
+        if type(status) is not int or not 100 <= status <= 599:
+            return False
+        if (
+            not isinstance(response, dict)
+            or not {"content_type", "bytes", "body"} <= response.keys()
+        ):
+            return False
+    if "first_read_id" not in link and "first_read_digest" not in link:
+        return True
+    return link.get("first_read_id") == first["event_id"] and link.get(
+        "first_read_digest"
+    ) == _read_digest(first)
+
+
 class ReadGuard:
     """One oracle observation. All polls must return their own original response."""
 
@@ -129,6 +165,8 @@ class ReadGuard:
         self.write_id = write_id
         self.error = error
         self.calls = 0
+        self.first_read_id = ""
+        self.first_read_digest = ""
         self.read_id = ""
         self.digest = ""
         self._reply: Response | None = None
@@ -153,6 +191,9 @@ class ReadGuard:
     def recorded(self, event_id: str, payload: dict[str, Any]) -> None:
         self.read_id = event_id
         self.digest = _read_digest(payload)
+        if self.calls == 1:
+            self.first_read_id = event_id
+            self.first_read_digest = self.digest
 
     def fresh(self, response: Response) -> None:
         self._fresh = self._reply is response
@@ -179,9 +220,12 @@ class ReadGuard:
             return {"error": self.error}
         if not self.read_id or not self.calls:
             return {"error": "missing recorded fresh read"}
-        return dict(
+        link = dict(
             write_id=self.write_id, read_id=self.read_id, read_digest=self.digest, calls=self.calls
         )
+        if self.calls > 1:
+            link.update(first_read_id=self.first_read_id, first_read_digest=self.first_read_digest)
+        return link
 
 
 class PersistenceTracker:
@@ -374,6 +418,11 @@ def persistence_errors(
             or ids[-1] != read_id
         ):
             return "missing or changed final fresh read"
+        if calls > 1:
+            if not _valid_first_poll(by_id[ids[0]], read, link):
+                return "missing or changed first fresh read"
+        elif "first_read_id" in link or "first_read_digest" in link:
+            return "unexpected first fresh read link for one call"
         if observation.get("outcome") != "inconclusive" and (
             "error" in read or "response" not in read
         ):
