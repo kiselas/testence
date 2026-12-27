@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-441 · Assurance evaluation
+
+[Comparing 2,144 attempts](../audits/2026-12-23/playwright-diagnostics/verdict-cost.md)
+preserved all verdicts and reasons. Median time spent evaluating verdicts
+fell by 11.93% in the scale series and 8.52% in NextDish. The first
+difference is about 8.5 ms per 1,000 cases. Browser time was outside the
+measurement. Mixed UI and API bindings and duplicates await regression.
+
 ## S8-440 · Profile frequent and slow steps
 
 [Step ranking](../audits/2026-12-23/playwright-diagnostics/profile-ranking.md)

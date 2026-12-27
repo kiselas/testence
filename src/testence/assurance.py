@@ -720,14 +720,34 @@ def index_ui_attempt(
     return evidence, steps
 
 
+def _matches_binding(checks: list[dict[str, Any]], declaration: dict[str, Any]) -> bool:
+    claim = declaration.get("claim_id")
+    oracle = declaration.get("oracle")
+    for check in checks:
+        if check.get("claim_id") != claim or check.get("oracle_kind") != oracle:
+            return False
+    return True
+
+
 def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> dict[str, Any]:
     """Return an assurance projection without changing the execution status."""
 
     execution_status = str(terminal.get("status") or "unknown")
-    start = next((event for event in events if event.get("kind") == "test.start"), {})
+    if events and events[0].get("kind") == "test.start":
+        start = events[0]
+    else:
+        start = next((event for event in events if event.get("kind") == "test.start"), {})
     declared, inventory_error = assertion_inventory(start)
-    inventory = {key: item for key, item in declared.items() if item.get("required") is not False}
-    ui = {key for key, spec in declared.items() if spec.get("oracle") == "ui"}
+    inventory: set[str] = set()
+    ui: set[str] = set()
+    persistence = {}
+    for key, spec in declared.items():
+        if spec.get("oracle") == "ui":
+            ui.add(key)
+        if spec.get("required") is not False:
+            inventory.add(key)
+            if "persistence" in spec:
+                persistence[key] = spec["persistence"]
     interrupted: dict[str, dict[str, Any]] = {}
     rejected: dict[str, str] = {}
     steps: dict[str, dict[str, Any]] = {}
@@ -745,29 +765,51 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
             if event.get("kind") == "assertion":
                 aid = event.get("assertion_id")
                 observed.setdefault(aid if isinstance(aid, str) else "", []).append(event)
-    unknown = [key or "<missing>" for key in observed if key not in declared]
-
-    missing = sorted(set(inventory) - set(observed))
-    duplicates = sorted(key for key, values in observed.items() if len(values) != 1)
-    binding_errors = sorted(
-        assertion_id
-        for assertion_id, assertion_events in observed.items()
-        if assertion_id in declared
-        and any(
-            event.get("claim_id") != declared[assertion_id].get("claim_id")
-            or event.get("oracle_kind") != declared[assertion_id].get("oracle")
-            for event in assertion_events
-        )
-    )
-    unsupported = sorted((ui & observed.keys()) - steps.keys())
-    persistence = {
-        key: spec["persistence"] for key, spec in inventory.items() if "persistence" in spec
-    }
     read_errors: dict[str, str] = {}
     if persistence:
         from .persistence import persistence_errors
 
         read_errors = persistence_errors(events, persistence, steps)
+
+    missing = inventory.difference(observed)
+    duplicates = []
+    unknown = set()
+    binding_errors = []
+    unsupported = []
+    failed = inconclusive = False
+    observed_required = 0
+    for key, checks in observed.items():
+        if len(checks) != 1:
+            duplicates.append(key)
+        declaration = declared.get(key)
+        if declaration is None:
+            unknown.add(key or "<missing>")
+            continue
+        missing_ui = key in ui and key not in steps
+        if missing_ui:
+            unsupported.append(key)
+        # A mismatch on any occurrence invalidates the entire binding. Still
+        # report both a duplicate and a missing UI step when applicable.
+        if not _matches_binding(checks, declaration):
+            binding_errors.append(key)
+            continue
+        # index_attempt reports duplicate IDs as integrity errors.
+        if len(checks) != 1:
+            continue
+        outcome = checks[0].get("outcome")
+        if outcome == "failed":
+            failed = True
+        elif outcome == "inconclusive":
+            inconclusive = True
+        elif (
+            outcome == "passed"
+            and key in inventory
+            and key not in invalid
+            and not missing_ui
+            and key not in read_errors
+        ):
+            observed_required += 1
+
     raw_plan = start.get("plan")
     plan: dict[str, Any] = raw_plan if isinstance(raw_plan, dict) else {}
     digest_errors: list[str] = []
@@ -796,18 +838,19 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
     if not inventory:
         reasons.append("no required assertion inventory is bound")
     if missing:
-        reasons.append("missing required assertions: " + ", ".join(missing))
+        reasons.append("missing required assertions: " + ", ".join(sorted(missing)))
     if duplicates:
-        reasons.append("duplicate assertions: " + ", ".join(duplicates))
+        reasons.append("duplicate assertions: " + ", ".join(sorted(duplicates)))
     if unknown:
-        reasons.append("unknown assertions: " + ", ".join(sorted(set(unknown))))
+        reasons.append("unknown assertions: " + ", ".join(sorted(unknown)))
     if binding_errors:
-        reasons.append("assertion binding mismatch: " + ", ".join(binding_errors))
+        reasons.append("assertion binding mismatch: " + ", ".join(sorted(binding_errors)))
     if interrupted:
         reasons.append(
             "unexpected test API request during UI check: " + ", ".join(sorted(interrupted))
         )
     if unsupported:
+        unsupported.sort()
         missing_steps = [
             aid for aid in unsupported if aid not in interrupted and aid not in rejected
         ]
@@ -821,12 +864,6 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
     if digest_errors:
         reasons.append("missing or stale proof digests: " + ", ".join(digest_errors))
 
-    valid_events = [
-        event
-        for assertion_id, assertion_events in observed.items()
-        for event in assertion_events
-        if assertion_id in declared and assertion_id not in binding_errors
-    ]
     if inventory_error:
         reasons.append(inventory_error)
     if integrity:
@@ -836,13 +873,13 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
         reasons.append(f"execution ended as {execution_status}")
     elif inventory_error or integrity or unsupported or read_errors:
         assurance = "unverified"
-    elif any(event.get("outcome") == "failed" for event in valid_events):
+    elif failed:
         if duplicates or unknown or binding_errors or digest_errors:
             assurance = "unverified"
         else:
             assurance = "violated"
             reasons = ["one or more assertions failed"]
-    elif any(event.get("outcome") == "inconclusive" for event in valid_events):
+    elif inconclusive:
         assurance = "inconclusive"
         reasons = ["one or more assertions were inconclusive"]
     elif execution_status != "passed":
@@ -857,16 +894,6 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
         "assurance": assurance,
         "assurance_reasons": reasons,
         "required_assertions": len(inventory),
-        "observed_required_assertions": sum(
-            1
-            for assertion_id, assertion_events in observed.items()
-            if assertion_id in inventory
-            and assertion_id not in invalid
-            and assertion_id not in binding_errors
-            and assertion_id not in unsupported
-            and assertion_id not in read_errors
-            and len(assertion_events) == 1
-            and assertion_events[0].get("outcome") == "passed"
-        ),
+        "observed_required_assertions": observed_required,
         "weakenings": weakenings,
     }
