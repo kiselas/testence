@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Iterable
 from typing import Any
 
-from . import timing_deadlines, timing_rows, timing_visibility
+from . import timing_deadlines, timing_rows, timing_state, timing_visibility
 from .profiling import OP_HINTS
 from .timing_polling import measured_ms
 
@@ -53,6 +53,8 @@ def summarize_operations(ledger: list[dict[str, Any]]) -> dict[str, dict[str, An
             timing_visibility.add(group, probes)
         if "text_probes" in entry and (probes := timing_visibility.sample(entry, text=True)):
             timing_visibility.add(group, probes, text=True)
+        if "state_probes" in entry and (state := timing_state.sample(entry)):
+            timing_state.add(group, state)
         if "confirmation" in entry and (sample := timing_deadlines.confirmation(entry)):
             limit, left = sample
             timing_deadlines.merge(group, "deadlines", limit, left, 1, int(left <= limit * 100))
@@ -93,6 +95,7 @@ class WaitOutcomes:
         self.deadlines: dict[str, timing_deadlines.Summary] | None = {}
         self.visibility: Counter[str] | None = Counter()
         self.text: Counter[str] | None = Counter()
+        self.states: dict[str, Counter[str]] | None = {}
         self.rows: Counter[str] | None = Counter()
         self.invalid = False
 
@@ -167,6 +170,12 @@ class WaitOutcomes:
                     self.text.update(probes)
                 else:
                     self.text = None
+            if "state_probes" in group and self.states is not None:
+                state = group["state_probes"]
+                if timing_state.read(op, state, successful):
+                    self.states.setdefault(op, Counter()).update(state)
+                else:
+                    self.states = None
             if "row_samples" in group and self.rows is not None:
                 if timing_rows.read(op, group):
                     self.rows.update(group["row_samples"])
@@ -188,6 +197,7 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
     deadlines: dict[str, timing_deadlines.Summary] | None = {}
     visibility: Counter[str] | None = Counter()
     text: Counter[str] | None = Counter()
+    states: dict[str, Counter[str]] | None = {}
     rows: Counter[str] | None = Counter()
     for sample in samples:
         if sample.invalid:
@@ -204,6 +214,11 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
             text = None
         elif text is not None:
             text.update(sample.text)
+        if sample.states is None:
+            states = None
+        elif states is not None and sample.states:
+            for op, state in sample.states.items():
+                states.setdefault(op, Counter()).update(state)
         if sample.rows is None:
             rows = None
         elif rows is not None:
@@ -234,6 +249,10 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
         )
     if text:
         result["text_probes"] = timing_visibility.report(text, counts["expect_text", "ok"])
+    if states:
+        result["state_probes"] = {
+            op: timing_state.report(state, counts[op, "ok"]) for op, state in sorted(states.items())
+        }
     if rows:
         result["row_samples"] = timing_rows.report(rows, counts["observe_together", "ok"])
     if deadlines:
@@ -284,6 +303,14 @@ def render_waits(row: dict[str, Any] | None, *, label: str = "engine operations"
             f"{v['timeouts']} probe timeouts took {v['elapsed_ms']:.3f} ms "
             f"({v['requested_ms']} ms requested, included above)"
         )
+    for op, state in row.get("state_probes", {}).items():
+        if state["repeated"]:
+            lines.append(
+                f"    {op} repeated reads in {state['repeated']}/{state['measured']} measured successes, "
+                f"{state['unmeasured']} unmeasured, {state['mismatches']} mismatches, "
+                f"{state['timeouts']} probe timeouts, {state['native']} native expectations, "
+                f"{state['pauses']} pauses took {state['pause_ms']:.3f} ms (included above)"
+            )
     for op, margin in row.get("deadlines", {}).items():
         if margin["near"]:
             lines.append("    " + timing_deadlines.describe(op, margin))

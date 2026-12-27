@@ -26,7 +26,7 @@ import weakref
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Literal, NamedTuple
 from urllib.parse import urlsplit
 
 from playwright.sync_api import (
@@ -84,6 +84,16 @@ _TAP_BYTE_CAP = 8 * 1024 * 1024
 #: poll. It is still a floor on how late an already completed mutation is observed:
 #: 50 ms was visible on fast React APIs, while 10 ms stays cheap and responsive.
 _POLL_MS = 10
+
+
+class _StateProbes(NamedTuple):
+    mismatches: int
+    timeouts: int
+    pauses: int
+    pause_us: int
+    native: int
+
+
 # Read frequently during a short UI update, then ease off while waiting
 # for the server. After 1.5 s the native expectation takes over.
 _ENABLED_POLL_MS = (15,) * 6 + (30,) * 3 + (60,) * 2 + (120,) * 10
@@ -1261,6 +1271,7 @@ class PlaywrightCdpEngine(Engine):
                 record.pop("confirmation", None)
                 record.pop("visibility_probes", None)
                 record.pop("text_probes", None)
+                record.pop("state_probes", None)
                 record.pop("row_samples", None)
             self._record_wait(record)
 
@@ -2254,12 +2265,12 @@ class PlaywrightCdpEngine(Engine):
     # environment failure (the rule expect_text and expect_visible follow).
 
     def _assert_state(
-        self, op: str, detail: str, timeout_ms: int, check: Callable[[float], None]
+        self, op: str, detail: str, timeout_ms: int, check: Callable[[float], _StateProbes | None]
     ) -> None:
         with self._timed(op, detail) as record:
             deadline = time.monotonic() + timeout_ms / 1000
             try:
-                check(deadline)
+                probes = check(deadline)
             except AssertionError as exc:
                 # Playwright appends its call log; the first lines carry the verdict.
                 lines = [line for line in str(exc).splitlines() if line.strip()]
@@ -2271,6 +2282,8 @@ class PlaywrightCdpEngine(Engine):
                 record, timeout_ms, deadline, time.monotonic()
             ):
                 raise AssertionError(f"{op} {detail}: no confirmation within {timeout_ms} ms")
+            if probes is not None:
+                record["state_probes"] = probes
 
     def expect_hidden(self, target: Target, timeout_ms: int | None = None) -> None:
         timeout = timeout_ms or self.timeout_ms
@@ -2293,9 +2306,9 @@ class PlaywrightCdpEngine(Engine):
     def expect_value(self, target: Target, value: str, timeout_ms: int | None = None) -> None:
         timeout = timeout_ms or self.timeout_ms
 
-        def check(deadline: float) -> None:
+        def check(deadline: float) -> _StateProbes:
             locator = self._locate(target)
-            self._wait_for_state(
+            return self._wait_for_state(
                 timeout,
                 deadline,
                 f"value did not match within {timeout} ms",
@@ -2643,10 +2656,10 @@ class PlaywrightCdpEngine(Engine):
 
     def _wait_for_enabled(
         self, locator: Locator, enabled: bool, timeout_ms: int, deadline: float
-    ) -> None:
+    ) -> _StateProbes:
         state = "enabled" if enabled else "disabled"
         # A missing target never supplies evidence that the control is disabled.
-        self._wait_for_state(
+        return self._wait_for_state(
             timeout_ms,
             deadline,
             f"target did not become {state} within {timeout_ms} ms",
@@ -2672,8 +2685,10 @@ class PlaywrightCdpEngine(Engine):
         native: Callable[[int], None],
         *,
         locator_errors_as_assertions: bool = True,
-    ) -> None:
+    ) -> _StateProbes:
         """Check the same strict locator under one deadline, including driver time."""
+        mismatches = timeouts = pauses = 0
+        paused = 0.0
         remaining = self._remaining_state_budget(deadline, timeout_ms, "state")
         if timeout_ms >= 500 and not self._tracing:
             pending = False
@@ -2683,11 +2698,13 @@ class PlaywrightCdpEngine(Engine):
                 before = time.monotonic()
                 try:
                     if read(min(remaining, 100)) and time.monotonic() <= deadline:
-                        return
+                        return _StateProbes(mismatches, timeouts, pauses, round(paused * 1e6), 0)
+                    mismatches += 1
                     pending = False
                 except PlaywrightTimeoutError:
                     # The target may still be attaching or the renderer may
                     # be blocked. Never swallow a strictness or dispatch error.
+                    timeouts += 1
                     pending = True
                 except PlaywrightError as exc:
                     # Preserve the native expectation's verdict for an invalid
@@ -2705,8 +2722,11 @@ class PlaywrightCdpEngine(Engine):
                     raise AssertionError(failure)
                 pause = min((deadline - now) * 1000, gap - (now - before) * 1000)
                 if pause > 0:
+                    pause_start = now
                     self._require_page().wait_for_timeout(pause)
                     now = time.monotonic()
+                    pauses += 1
+                    paused += now - pause_start
                 remaining = math.ceil((deadline - now) * 1000)
                 if remaining <= 0:
                     raise AssertionError(failure)
@@ -2716,15 +2736,16 @@ class PlaywrightCdpEngine(Engine):
         # Preserve the specific state diagnostic for a late native answer.
         if time.monotonic() > deadline:
             raise AssertionError(failure)
+        return _StateProbes(mismatches, timeouts, pauses, round(paused * 1e6), 1)
 
     def expect_checked(
         self, target: Target, checked: bool = True, timeout_ms: int | None = None
     ) -> None:
         timeout = timeout_ms or self.timeout_ms
 
-        def check(deadline: float) -> None:
+        def check(deadline: float) -> _StateProbes:
             locator = self._locate(target)
-            self._wait_for_state(
+            return self._wait_for_state(
                 timeout,
                 deadline,
                 f"checked state did not match within {timeout} ms",
@@ -2744,9 +2765,9 @@ class PlaywrightCdpEngine(Engine):
     ) -> None:
         timeout = timeout_ms or self.timeout_ms
 
-        def check(deadline: float) -> None:
+        def check(deadline: float) -> _StateProbes:
             locator = self._locate(target)
-            self._wait_for_state(
+            return self._wait_for_state(
                 timeout,
                 deadline,
                 f"attribute did not match within {timeout} ms",

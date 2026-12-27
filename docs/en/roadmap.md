@@ -1,5 +1,14 @@
 # Roadmap
 
+## S8-454 · State confirmation after a click
+
+[`testence timing`](../audits/2026-12-23/playwright-diagnostics/state-probes.md)
+separates state mismatches, probe timeouts, inter-probe pauses and
+native expectations on successful checks. Six archived modules spent
+2.22 of 9.94 seconds of post-menu button checks in explicit pauses.
+Validate new counters in Chromium. Include button readiness when
+comparing initial menu lookup schedules.
+
 ## S8-453 · Playwright diagnostics on successful clicks
 
 [Deferred source lookup](../audits/2026-12-23/playwright-diagnostics/click-stack.md)

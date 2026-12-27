@@ -462,6 +462,20 @@ intermediate timeouts. The fallback that checks layout separately
 stays unmeasured. If no checks have measurements, the section is absent.
 The number of calls does not tell you how often the driver polled the DOM.
 
+`wait_outcomes.state_probes` groups successful `expect_enabled`,
+`expect_disabled`, `expect_checked`, `expect_unchecked`, `expect_attribute`
+and `expect_value` operations by name. Compare `measured` and `unmeasured`
+first. A check with one or more intermediate mismatches or probe timeouts
+counts once in `repeated`. The counters `mismatches` and `timeouts` count
+each such observation. A timeout alone cannot establish the target state.
+`native` counts checks confirmed by a Playwright expectation, including
+traced and short calls. Its internal polls are opaque. The host time
+for `pauses` between probes appears as `pause_ms` and is already included
+in the operation duration. This includes scheduling and transport.
+An earlier read could still have found the wrong state.
+The section is absent without measurements or after an inconsistent
+summary. The text view shows only operations with repeated reads.
+
 `wait_outcomes.row_samples` describes returned `observe_together` calls.
 Compare `measured` and `unmeasured` first. Of the timely `samples` after
 the first in each call, `changes` counts changes to selector flags and
