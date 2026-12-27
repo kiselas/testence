@@ -162,6 +162,7 @@ def changes(before: ComparedSteps, after: ComparedSteps, document: Event, limit:
         if (
             not document["profiles"][side]
             or document["profiles"][side]["unpaired_or_invalid"]
+            or document["profiles"][side].get("id_collisions")
             or set(document["workload"][side]["issues"]) - _DIAGNOSTIC
         ):
             return {**result, "withheld": "incomplete_or_ambiguous"}

@@ -1,5 +1,14 @@
 # Roadmap
 
+## S8-440 · Profile frequent and slow steps
+
+[Step ranking](../audits/2026-12-23/playwright-diagnostics/profile-ranking.md)
+checks full IDs, excludes conflicting display labels and separates dropdown
+modes. Saved profiling with a limit of 15 took 15.66% less time on the
+1,000-case data and 21.87% less on NextDish. Full report reads improved
+by 0.49% and 4.41%, with mixed directions on the larger archives.
+Replay time was outside the measurement.
+
 ## S8-439 · Two visible frames for a settled panel
 
 [Geometry checks](../audits/2026-12-23/playwright-diagnostics/settled-identity.md)

@@ -177,7 +177,9 @@ def load(
         "profile": profile,
         "repeated_steps": repeated.result(max(1, profile_limit)),
         "fingerprint_reads": fingerprints.result(
-            complete=complete and not profile["unpaired_or_invalid"]
+            complete=complete
+            and not profile["unpaired_or_invalid"]
+            and not profile.get("id_collisions")
         ),
         "by_test": [
             {

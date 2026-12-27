@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import insort_right
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -92,7 +93,7 @@ def _label(value: Any) -> str:
     return " ".join(str(value or "").split())[:240]
 
 
-@dataclass
+@dataclass(slots=True)
 class _Step:
     step: str
     line: int | None
@@ -125,6 +126,7 @@ class Profiler:
         self.launch_workers: set[str] = set()
         self.launch_ms = 0.0
         self.incomplete = 0
+        self.id_collisions = 0
         self.ended = False
 
     def feed(self, event: dict[str, Any]) -> None:
@@ -184,13 +186,15 @@ class Profiler:
         worker = str(event.get("worker") or "controller")
         attempt = str(event.get("attempt_id") or "")
         stack = self.stacks[worker, test, attempt]
-        step = _label(event.get("step"))
+        step = event.get("step")
         depth = event.get("depth", 0)
+        if not isinstance(step, str) or not step.strip() or type(depth) is not int or depth < 0:
+            self.incomplete += 1
+            if stack:
+                stack[-1].incomplete = True
+            return
         if kind == "step.start":
             line = event.get("source_line")
-            if type(depth) is not int or depth < 0:
-                self.incomplete += 1
-                return
             if depth < len(stack):
                 self.incomplete += len(stack) - depth
                 del stack[depth:]
@@ -208,6 +212,19 @@ class Profiler:
             )
             return
         if not stack or stack[-1].step != step:
+            # A shortened display label can conceal a corrupt identity.
+            # Preserve the separate omission in the repeat report, but never
+            # rank it, charge a child duration or pass it to other observers.
+            if stack and _label(stack[-1].step) == _label(step):
+                self.id_collisions += 1
+                stack.pop()
+                if stack:
+                    stack[-1].incomplete = True
+                else:
+                    del self.stacks[worker, test, attempt]
+                if self.repeated is not None and event.get("status") == "ok":
+                    self.repeated.omitted += 1
+                return
             self.incomplete += 1
             if stack:
                 stack[-1].incomplete = True
@@ -224,9 +241,9 @@ class Profiler:
                 stack[-1].nested_ms += elapsed
         if (
             elapsed is None
-            or not step
             or frame.incomplete
             or len(stack) != depth
+            or type(event.get("children", frame.children)) is not int
             or event.get("children", frame.children) != frame.children
             or frame.nested_ms > elapsed + 0.1
         ):
@@ -241,21 +258,24 @@ class Profiler:
             self.fingerprints.add(frame.start, event, self_ms, frame.children)
         if len(self.steps) == self.limit and self.steps[-1]["self_ms"] >= self_ms:
             return
-        self.steps.append(
+        # Insert after ties to preserve the first observed examples. Avoid
+        # sorting all previously retained steps when one enters the top N.
+        insort_right(
+            self.steps,
             {
                 "test": _label(test),
                 "worker": _label(worker),
                 "attempt": _label(attempt),
-                "step": step,
+                "step": _label(step),
                 "line": frame.line,
                 "status": _label(event.get("status")),
                 "total_ms": elapsed,
                 "self_ms": self_ms,
-            }
+            },
+            key=lambda row: -row["self_ms"],
         )
-
-        self.steps.sort(key=lambda s: -s["self_ms"])
-        del self.steps[self.limit :]
+        if len(self.steps) > self.limit:
+            self.steps.pop()
 
     def _preparation(self, event: dict[str, Any]) -> None:
         # Only known labels, never a URL, step detail or arbitrary payload.
@@ -300,6 +320,7 @@ class Profiler:
             "run_end_seen": self.ended,
             "steps": self.step_count,
             "unpaired_or_invalid": self.incomplete + sum(map(len, self.stacks.values())),
+            **({"id_collisions": self.id_collisions} if self.id_collisions else {}),
             "slow_steps": list(self.steps),
             "preparation": sorted(self.preparation.values(), key=lambda row: -row["ms"]),
             "operation_groups": len(ops),
@@ -358,6 +379,10 @@ def render(profile: dict[str, Any], *, top: int = 3) -> list[str]:
         lines.append(
             f"  possible {site['kind']} ({site['duration']} {value}, unmeasured)  "
             f"{site['file']}:{site['line']}  {site['hint']}"
+        )
+    if collisions := profile.get("id_collisions"):
+        lines.append(
+            f"  Partial timing data. Conflicting step IDs with the same label: {collisions}"
         )
     if profile["unpaired_or_invalid"] or not profile["run_end_seen"]:
         lines.append(

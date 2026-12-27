@@ -95,9 +95,10 @@ class FingerprintReads:
         if (
             not isinstance(target, str)
             or not target
-            or any(
-                start.get(k) != end.get(k) for k in ("step", "proof_id", "variant_id", "case_id")
-            )
+            or start.get("step") != end.get("step")
+            or start.get("proof_id") != end.get("proof_id")
+            or start.get("variant_id") != end.get("variant_id")
+            or start.get("case_id") != end.get("case_id")
             or type(end.get("depth", 0)) is not int
             or type(end.get("children", children)) is not int
         ):

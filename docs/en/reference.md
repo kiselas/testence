@@ -547,6 +547,11 @@ with durations in milliseconds. Review the numbers before sharing.
 of direct children. `total_ms` includes the full subtree. `line` locates the call
 in the test module where available. Failed steps retain status `fail`. Check
 `unpaired_or_invalid` and `run_end_seen` before interpreting incomplete evidence.
+Pairing uses the full step ID. If distinct IDs on a start and end have
+the same 240-character display label after whitespace normalization,
+`profile.id_collisions` counts them separately. These pairs do not enter
+the rankings. A collision makes fingerprint timing partial and withholds
+the between-run step ranking. The field is absent when there are no collisions.
 
 For saved runs, `testence timing RUN --top 5` ranks fresh element fingerprint
 reads by total time spent in the engine after successful steps. Check
@@ -568,6 +573,8 @@ and anonymous aggregate.
 In saved runs `testence timing RUN --top 5` also shows `repeated_steps`.
 It counts successful occurrences with the same sanitized intent, target and
 operation method across attempts and workers, even within a single test.
+For `select`, the mode (`value` or `label`) also belongs to the key.
+Missing or inconsistent modes count as omitted. The chosen option stays private.
 Rows are ranked by summed exclusive time minus the largest sample. Locate
 the first example by `sample_worker` and `sample_seq` of `step.end` in the
 local ledger. Masking can merge distinct labels. Review the actual steps

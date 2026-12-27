@@ -6,8 +6,10 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from .timing_bindings import selection_mode
 
-@dataclass
+
+@dataclass(slots=True)
 class _Group:
     worker: str | None
     seq: int | None
@@ -21,7 +23,7 @@ class RepeatedSteps:
 
     def __init__(self, capacity: int = 4096) -> None:
         self.capacity = capacity
-        self.groups: dict[tuple[str, str | None, str | None], _Group] = {}
+        self.groups: dict[tuple[str, str | None, str | None, str | None], _Group] = {}
         self.omitted = 0
 
     def add(self, start: dict[str, Any], end: dict[str, Any], self_ms: float) -> None:
@@ -35,16 +37,28 @@ class RepeatedSteps:
             not isinstance(intent, str)
             or not intent.strip()
             or (operation is not None and not isinstance(operation, dict))
-            or any(v is not None and not isinstance(v, str) for v in (target, method))
+            or (target is not None and not isinstance(target, str))
+            or (method is not None and not isinstance(method, str))
             or len(intent) + len(target or "") + len(method or "") > 1024
-            # The live profile truncates display labels. Never pair two different raw IDs.
-            or any(
-                start.get(k) != end.get(k) for k in ("step", "case_id", "variant_id", "proof_id")
-            )
+            or start.get("step") != end.get("step")
+            or start.get("case_id") != end.get("case_id")
+            or start.get("variant_id") != end.get("variant_id")
+            or start.get("proof_id") != end.get("proof_id")
         ):
             self.omitted += 1
             return
-        key = (intent, target, method)
+        opening = start.get("operation")
+        mode = None
+        if method == "select" or (isinstance(opening, dict) and opening.get("method") == "select"):
+            mode = selection_mode(operation)
+            if (
+                mode not in ("label", "value")
+                or mode != selection_mode(opening)
+                or len(intent) + len(target or "") + len("select") + len(mode) > 1024
+            ):
+                self.omitted += 1
+                return
+        key = (intent, target, method, mode)
         if (group := self.groups.get(key)) is None:
             if len(self.groups) >= self.capacity:
                 self.omitted += 1
