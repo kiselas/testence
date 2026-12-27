@@ -18,7 +18,7 @@ from testence.evidence import EvidenceWriter
 
 
 @contextmanager
-def observe(folder, mode):
+def observe(folder, mode, *, starts=None):
     assert mode in ("split", "paced") and playwright_cdp._EARLY_TEXT_WINDOWS == (15, 85)
     session = uuid4().hex
     host, driver = folder / "poll-host.json", folder / "poll-driver.json"
@@ -27,7 +27,9 @@ def observe(folder, mode):
     original = playwright_cdp.wait_text_candidate
     send, emit = Connection._send_message_to_server, EvidenceWriter.emit
     owner = get_ident()
-    active, frames, rows, errors = [], [], [], []
+    active: list[list[int]] = []
+    frames: list[tuple[tuple, list[list]]] = []
+    rows, errors = [], []
     configured = False
 
     def config():
@@ -57,7 +59,7 @@ def observe(folder, mode):
     def wait(locator, timeout_ms):
         if not frames or get_ident() != owner:
             return original(locator, timeout_ms)
-        ids = []
+        ids: list[int] = []
         active.append(ids)
         outcome = "error"
         start = perf_counter_ns()
@@ -72,6 +74,8 @@ def observe(folder, mode):
             elapsed = perf_counter_ns() - start
             active.pop()
             frames[-1][1].append([timeout_ms, ids, elapsed, outcome])
+            if starts is not None:
+                starts.append((ids, start))
 
     def record(self, kind, *args, **kwargs):
         event = emit(self, kind, *args, **kwargs)
@@ -101,7 +105,7 @@ def observe(folder, mode):
         stack.enter_context(patch.object(playwright_cdp, "wait_text_candidate", wait))
         stack.enter_context(patch.object(EvidenceWriter, "emit", record))
         try:
-            yield
+            yield session
         finally:
             with host.open("x", encoding="utf-8") as file:
                 json.dump(

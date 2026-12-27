@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-433 · Brief states after a click
+
+[Transient controls](../audits/2026-12-23/playwright-diagnostics/pulse.md) compare the current schedule
+and a 20 ms pause on disappearing text and a duplicate that quickly
+becomes a single match. Any miss blocks a schedule change. Live proof
+is pending.
+
 ## S8-432 · Playwright polling after clicks
 
 [Text wait timing](../audits/2026-12-23/playwright-diagnostics/poll-spans.md) isolates 64 positions
