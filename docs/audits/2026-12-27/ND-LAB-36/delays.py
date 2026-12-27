@@ -21,6 +21,7 @@ def length(row):
 
 
 def join(cases, server, net, py, node, policy, reverse):
+    assert policy in ("pair", "close", "pad", "html", "base")
     _, hi = phases.align(py, node)
     marks = {(case, step, kind): t for case, step, kind, t, _ in py["steps"]}
     assert len(cases) == 48 and len(server) == 142 and len(net) == 96
@@ -38,7 +39,9 @@ def join(cases, server, net, py, node, policy, reverse):
         events = [next(line), next(line)]
         if row["fault"] != "wrong-ui":
             events.append(next(line))
-        proto = "HTTP/1.1" if policy != "pad" and (v or policy == "close") else "HTTP/1.0"
+        proto = (
+            "HTTP/1.1" if policy in ("pair", "close") and (v or policy == "close") else "HTTP/1.0"
+        )
         for e, kind in zip(events, ["doc", "post", "read"][: len(events)], strict=True):
             assert (e["name"], e["kind"], e["verb"]) == (
                 name,
@@ -60,7 +63,7 @@ def join(cases, server, net, py, node, policy, reverse):
         get, save = events[:2]
         same = get["connection"] == save["connection"]
         assert get["number"] == 1 and save["number"] == 1 + int(same)
-        assert not same or (v == 1 and policy != "pad")
+        assert not same or (v == 1 and policy in ("pair", "close"))
         if policy == "pad":
             assert type(save["padding"]) is int and save["padding"] == 1560 * v
         if same:

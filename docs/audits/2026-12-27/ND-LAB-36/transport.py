@@ -15,7 +15,9 @@ clock = capture.clock
 lab = witness.controls.cycle.form
 
 
-def measure(root, policy, size, reverse):
+def measure(root, policy, size, reverse, document=None):
+    assert policy in ("pair", "close", "pad", "html", "base")
+    assert (document is not None) == (policy == "html")
     directory = root / policy
     path = directory / f"aa{size}-{reverse}Wire"
     render = lab.form
@@ -66,7 +68,7 @@ def measure(root, policy, size, reverse):
                         return True
                     name = self.path[6:]
                     variant = int(name[-1]) ^ reverse
-                    modern = edit and policy != "pad" and (variant or policy == "close")
+                    modern = edit and policy in ("pair", "close") and (variant or policy == "close")
                     self.protocol_version = "HTTP/1.1" if modern else "HTTP/1.0"
                     persistent = modern and variant == 1 and self.command == "GET"
                     if persistent:
@@ -122,6 +124,8 @@ def measure(root, policy, size, reverse):
                         self.rfile = stream
 
                 def respond(self, payload, kind="application/json"):
+                    if document is not None and kind == "text/html; charset=utf-8":
+                        payload = document(payload, self.event)
                     if policy != "pair" and self.command == "POST":
                         self.event["response"] = clock()
                     return super().respond(payload, kind)
