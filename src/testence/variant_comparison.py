@@ -6,6 +6,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager
+from operator import itemgetter
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -117,6 +118,7 @@ def _validated(events: list[Doc], *, chronological: bool = False) -> tuple[_Inve
     ):
         raise ComparisonError("requires a configured project and run ID")
     shards: dict[str, list[Doc]] = defaultdict(list)
+    typed_order = chronological
     for event in events:
         worker, seq, kind = event["worker"], event["seq"], event["kind"]
         if kind in {
@@ -126,10 +128,11 @@ def _validated(events: list[Doc], *, chronological: bool = False) -> tuple[_Inve
             "testplan.unresolved",
         }:
             raise ComparisonError("incomplete collection or unresolved test plan")
+        shard = shards[worker]
         if (
-            not _WORKER.fullmatch(worker)
+            (not shard and not _WORKER.fullmatch(worker))
             or type(seq) is not int
-            or seq != len(shards[worker]) + 1
+            or seq != len(shard) + 1
             or event["event_id"] != f"{worker}:{seq}"
             or event["v"] != EVIDENCE_SCHEMA
             or "source_schema" in event
@@ -142,7 +145,9 @@ def _validated(events: list[Doc], *, chronological: bool = False) -> tuple[_Inve
             or event.get("rerun")
         ):
             raise ComparisonError("damaged, synthetic or repeated execution")
-        shards[worker].append(event)
+        shard.append(event)
+        if typed_order and type(event.get("ts")) is not str:
+            typed_order = False
 
     mode = shards["controller"][0].get("xdist_dist")
     workers = len(shards) - 1
@@ -210,7 +215,12 @@ def _validated(events: list[Doc], *, chronological: bool = False) -> tuple[_Inve
     ordered = events
     if chronological:
         ordered = events.copy()
-        order_run_events(ordered)
+        if typed_order:
+            # seq is an integer and strictly increasing per shard. On a
+            # single shard, stable sorting by time already breaks ties by seq.
+            ordered.sort(key=itemgetter("ts", "seq") if workers else itemgetter("ts"))
+        else:
+            order_run_events(ordered)
     separate = chronological and ordered != events and (each or not _worker_local_merge(ordered))
     if separate:
         normalized = reconcile_events(events)

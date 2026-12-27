@@ -1,5 +1,11 @@
 # Roadmap
 
+## [S8-423. Ordering events for combined comparisons](../audits/2026-12-23/collection-guard/typed-order.md)
+
+Preparing two archived 1,000-case runs for reconciliation took 26 and 17 ms
+less respectively. Both comparisons retained all 968 membership changes.
+Next diagnose missing run.end fields without printing ledger values.
+
 ## [S8-422. First dish click](../audits/2026-12-23/playwright-diagnostics/catalog-clock.md)
 
 Across 138 archived triples the median excess before the first attempt was

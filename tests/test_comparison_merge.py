@@ -161,3 +161,61 @@ def test_foreign_or_incomplete_histories_need_independent_orders(change):
     )
     assert variants._worker_local_merge([event])
     assert not variants._worker_local_merge([{**event, **change}])
+
+
+@pytest.mark.parametrize("mode", [None, "load"])
+@pytest.mark.parametrize("clock", ["tied", "empty", "missing", "null", "mixed", "numeric"])
+def test_assertion_projection_keeps_exact_event_order(tmp_path, tied, monkeypatch, mode, clock):
+    root = bound(tmp_path, "sample", mode=mode)
+    rows = reader.read_pytest_shards(root)
+    if clock == "empty":
+        for row in rows:
+            row["ts"] = ""
+    elif clock == "numeric":
+        # Lexical order of numbers converted to strings differs from numeric order.
+        for row in rows:
+            row["ts"] = 10 if row["seq"] <= 2 else 2
+    elif clock == "missing":
+        rows[0].pop("ts")
+    elif clock == "null":
+        rows[0]["ts"] = None
+    elif clock == "mixed":
+        rows[0]["ts"] = 1
+    expected = rows.copy()
+    reader.order_run_events(expected)
+    if mode and clock == "tied":
+        # A time-only key loses cross-worker sequence ordering. Also keep
+        # physical shard order wherever both the timestamp and seq match.
+        assert rows != expected
+        assert [e["worker"] for e in expected[:3]] == [e["worker"] for e in rows if e["seq"] == 1]
+    observed = []
+    merge = variants._reconcile
+
+    def capture(ordered, **kwargs):
+        observed.extend(ordered)
+        return merge(ordered, **kwargs)
+
+    monkeypatch.setattr(variants, "_reconcile", capture)
+    variants._validated(rows, chronological=True)
+    assert len(observed) == len(expected)
+    assert all(a is b for a, b in zip(observed, expected, strict=True))
+
+
+@pytest.mark.parametrize("worker", ["gw01", "gw0-extra", "gw1000000", "controller2", None, 0])
+def test_unseen_worker_still_requires_a_valid_name(tmp_path, tied, worker):
+    root = bound(tmp_path, "sample", mode="load")
+    rows = reader.read_pytest_shards(root)
+    for row in rows:
+        if row["worker"] == "gw1":
+            row["worker"] = worker
+            row["event_id"] = f"{worker}:{row['seq']}"
+            if row.get("attempt_id"):
+                row["attempt_id"] = row["attempt_id"].replace("attempt-gw1-", f"attempt-{worker}-")
+    reason = (
+        "damaged, synthetic or repeated execution"
+        if isinstance(worker, str)
+        else "invalid or unreadable pytest evidence"
+    )
+    with pytest.raises(ComparisonError, match=f"current: {reason}"):
+        with variants._checking("current"):
+            variants._validated(rows, chronological=True)
