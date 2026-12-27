@@ -228,6 +228,9 @@ def _text_similarity(a: str, b: str) -> float:
 def score_candidates(target: dict[str, Any], candidates: list[dict[str, Any]]) -> list[float]:
     scores: list[float] = []
     wanted_testid = target.get("testid")
+    # One fixed baseline per ranking. Repeated row labels share only the
+    # text comparison, never a candidate's identity or its overall score.
+    similarities: dict[str, float] = {}
     for candidate in candidates:
         # A test id is not one signal among many: a human put it there precisely to
         # say "this is the element the test means". If it survived, the element
@@ -248,7 +251,13 @@ def score_candidates(target: dict[str, Any], candidates: list[dict[str, Any]]) -
                 union = left | right
                 total += weight * (len(left & right) / len(union) if union else 0.0)
             elif field == "text":
-                total += weight * _text_similarity(str(expected or ""), str(actual or ""))
+                label = str(actual or "")
+                similarity = similarities.get(label)
+                if similarity is None:
+                    similarity = _text_similarity(str(expected or ""), label)
+                    if len(label) <= 80 and len(similarities) < 256:
+                        similarities[label] = similarity
+                total += weight * similarity
             elif expected == actual:
                 total += weight
         scores.append(round(total / weight_sum, 4) if weight_sum else 0.0)

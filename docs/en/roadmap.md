@@ -1,5 +1,11 @@
 # Roadmap
 
+## S8-403. Locator suggestions on failure
+
+[Candidate scans](../audits/2026-12-23/playwright-diagnostics/candidate-scan.md) include H4–H6 and withhold suggestions on overflow.
+A bounded per-ranking cache saved 2,460 text comparisons across six archives
+with all 10,686 scores preserved. Live Chromium verification is pending.
+
 ## S8-402 · Native wait return time
 
 [The dashboard experiment](../audits/2026-12-23/playwright-diagnostics/dashboard-return.md) now changes the polling schedule

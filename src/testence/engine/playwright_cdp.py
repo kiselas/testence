@@ -55,7 +55,7 @@ from testence.engine.playwright_wait import (
 )
 from testence.engine.rendered_text import SELECTOR, rendered_text, text_collection
 
-from ._fingerprint import FingerprintFailure
+from ._fingerprint import CandidateScanFailure, FingerprintFailure
 from .capabilities import Capability
 from .native_routes import NativeRoutes
 from .protocol import Engine, NetRecord, NetworkCaptureError, RowCheck, Target
@@ -3385,7 +3385,8 @@ class PlaywrightCdpEngine(Engine):
     #: against itself as a stranger, which reads as "element gone".
     _FINGERPRINT_FN = """el => {
         let implicitRole = {BUTTON: 'button', A: 'link', H1: 'heading',
-            H2: 'heading', H3: 'heading', SELECT: 'combobox', TEXTAREA: 'textbox',
+            H2: 'heading', H3: 'heading', H4: 'heading', H5: 'heading', H6: 'heading',
+            SELECT: 'combobox', TEXTAREA: 'textbox',
             LI: 'listitem'}[el.tagName] || null;
         if (el.tagName === 'INPUT') {
             // Use the DOM's normalized type: missing/invalid types are text.
@@ -3592,7 +3593,7 @@ class PlaywrightCdpEngine(Engine):
     def candidate_elements(self) -> list[dict[str, Any]]:
         script = """fpOf => {
             const sel = 'button, a, input, select, textarea, [role], [aria-label],'
-                      + ' [data-testid], h1, h2, h3, li, label';
+                      + ' [data-testid], h1, h2, h3, h4, h5, h6, li, label';
             const squash = text => (text || '').replace(/\\s+/g, ' ').trim();
             // The accessible name as a role locator matches it, in accname order:
             // aria-labelledby, aria-label, a <label> of a field, the content of a
@@ -3613,9 +3614,15 @@ class PlaywrightCdpEngine(Engine):
             };
             // Only what is on screen can be the element a step moved to; hidden
             // templates and closed menus no longer crowd it out of a fixed window.
-            const shown = [...document.querySelectorAll(sel)]
-                .filter(el => el.getClientRects().length > 0);
-            return shown.slice(0, 2000).map(el => {
+            const shown = [];
+            for (const el of document.querySelectorAll(sel)) {
+                if (!el.getClientRects().length) continue;
+                // A truncated ranking could omit the best match or its twin.
+                // Stop before computing names and serializing a partial page.
+                if (shown.length === 2000) return "limit";
+                shown.push(el);
+            }
+            return shown.map(el => {
                 const fp = fpOf(el);
                 const name = label(el);
                 let target;
@@ -3631,7 +3638,7 @@ class PlaywrightCdpEngine(Engine):
                     target = {kind: 'css', value: '#' + CSS.escape(fp.id), name: null};
                 }
                 else if (fp.role && name) target = {kind: 'role', value: fp.role, name};
-                else if (fp.id) target = {kind: 'css', value: '#' + fp.id, name: null};
+                else if (fp.id) target = {kind: 'css', value: '#' + CSS.escape(fp.id), name: null};
                 else if (name) target = {kind: 'text', value: name, name: null};
                 else return null;
                 return {target, fingerprint: fp};
@@ -3639,17 +3646,19 @@ class PlaywrightCdpEngine(Engine):
         }"""
         try:
             rows = self._require_page().evaluate(f"() => ({script})({self._FINGERPRINT_FN})")
+            if rows == "limit":
+                return CandidateScanFailure("limit")
             # Do not silently drop a malformed row and turn an ambiguous
             # suggestion into a unique one.
             if not isinstance(rows, list) or len(rows) > 2000:
-                return []
+                return CandidateScanFailure()
             for row in rows:
                 if (
                     not isinstance(row, dict)
                     or row.keys() != {"target", "fingerprint"}
                     or not self._valid_fingerprint(row["fingerprint"])
                 ):
-                    return []
+                    return CandidateScanFailure()
                 target = row["target"]
                 if (
                     not isinstance(target, dict)
@@ -3658,10 +3667,10 @@ class PlaywrightCdpEngine(Engine):
                     or not isinstance(target["value"], str)
                     or (target["name"] is not None and not isinstance(target["name"], str))
                 ):
-                    return []
+                    return CandidateScanFailure()
             return rows
         except Exception:  # noqa: BLE001 - browser evidence is best-effort
-            return []
+            return CandidateScanFailure("error")
 
     # -- evidence taps -----------------------------------------------------------
 

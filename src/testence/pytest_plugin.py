@@ -1664,12 +1664,13 @@ def _failure_pack(
     engine._testence_state["any_failed"] = True  # type: ignore[attr-defined]
     started = time.perf_counter()
     status = "failed"
+    diagnostics: dict[str, Any] = {}
     try:
         heal = None
         failure = actions.last_failure if actions is not None else None
         if failure is not None and failure.target is not None and fingerprints is not None:
             known = fingerprints.get(test_id, failure.intent)
-            heal = propose(engine, failure.intent, failure.target, known)
+            heal = propose(engine, failure.intent, failure.target, known, diagnostics=diagnostics)
         pack_dir = assemble_pack(
             engine,
             state.writer,
@@ -1693,6 +1694,7 @@ def _failure_pack(
         item.stash[_CAPTURE_KEY] = {
             "status": status,
             "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+            **diagnostics,
         }
 
 
