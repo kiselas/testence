@@ -1,0 +1,246 @@
+"""Read sanitized S8-375 ledgers and timers only. No driver or project imports."""
+
+import json
+import sys
+from collections import Counter
+from hashlib import sha256
+from pathlib import Path
+from statistics import median
+from typing import NamedTuple
+
+
+class Context(NamedTuple):
+    immediate: tuple | None
+    source: tuple | None
+    binding: tuple
+
+    @property
+    def label(self):
+        if self.source is None:
+            return "initial"
+        _, method, commands, _, _ = self.source
+        if method:
+            return (
+                method
+                if method
+                in {
+                    "click",
+                    "expect_text",
+                    "expect_value",
+                    "fill",
+                    "expect_visible",
+                    "expect_disabled",
+                }
+                else "other DSL"
+            )
+        return {
+            ("reload",): "reload",
+            ("evaluate",): "evaluate",
+            ("input_value", "other", "press"): "press group",
+            ("input_value", "wait_for"): "wait group",
+        }.get(commands, "other commands")
+
+
+class Wait(NamedTuple):
+    seq: int
+    context: Context
+    calls: int
+    send_ns: int
+    own_ns: int
+
+
+def positive(value):
+    assert type(value) is int and value > 0
+    return value
+
+
+def read_steps(events, clocks, run):
+    """Match the entire serial stream before using a subset for timing."""
+    active = None
+    seen = set()
+    proofs = set()
+    workers = set()
+    stack = []
+    children = Counter()
+    result = {}
+    previous = source = None
+    last = 0
+    rows = iter(clocks)
+    for e in events:
+        kind = e["kind"]
+        seq = positive(e["seq"])
+        assert seq > last
+        last = seq
+        if kind not in {"test.start", "test.end", "step.start", "step.end", "assertion"}:
+            continue
+        assert e["run_id"] == run
+        workers.add(e["worker"])
+        assert len(workers) == 1
+        identity = tuple(
+            e[k]
+            for k in (
+                "worker",
+                "project_id",
+                "case_id",
+                "variant_id",
+                "attempt_id",
+                "proof_id",
+                "plan_digest",
+                "test_digest",
+                "policy_digest",
+            )
+        )
+        if kind == "test.start":
+            assert active is None and not stack and e["proof_id"] not in proofs
+            proofs.add(e["proof_id"])
+            active = identity
+            previous = source = None
+            continue
+        assert active == identity
+        if kind == "test.end":
+            assert not stack
+            active = None
+            continue
+        if kind == "assertion":
+            if e.get("step") is not None:
+                assert stack and stack[-1][0] == e["step"]
+                stack[-1][1].append(e)
+            continue
+        step = e["step"]
+        if kind == "step.start":
+            key = (e["proof_id"], step)
+            assert key not in seen and type(e["depth"]) is int and e["depth"] == len(stack)
+            seen.add(key)
+            if stack:
+                children[e["proof_id"], stack[-1][0]] += 1
+            stack.append((step, []))
+            continue
+        assert stack
+        current, checks = stack.pop()
+        assert current == step and type(e["depth"]) is int and e["depth"] == len(stack)
+        assert type(e["children"]) is int and e["children"] == children[e["proof_id"], step]
+        row = next(rows, None)
+        assert row is not None
+        row_seq, total, own, ops = row
+        assert positive(row_seq) == seq and positive(own) <= positive(total)
+        for calls, ns, errors in ops.values():
+            assert positive(ns) <= own and type(errors) is int and 0 <= errors <= positive(calls)
+        method = (e.get("operation") or {}).get("method")
+        if method == "expect_text":
+            assert (
+                e["status"] == "ok"
+                and e["operation"]["dispatch"] == "returned"
+                and e["children"] == 0
+            )
+            key = e["case_id"], e["variant_id"], step
+            assert key not in result
+            assert len(checks) == 1
+            (check,) = checks
+            assert check["oracle_kind"] == "ui" and check["outcome"] == "passed"
+            assert all(
+                isinstance(check[name], str) and check[name].strip()
+                for name in ("claim_id", "assertion_id", "source")
+            )
+            expected = check["expected"]
+            assert expected["exact"] is True and isinstance(expected["text"], str)
+            assert isinstance(expected["target"], str) and expected["target"]
+            assert check["actual"]["target"] == expected["target"]
+            assert check["actual"]["matched"] is True and check["diff"] is None
+            expected_digest = sha256(json.dumps(expected, sort_keys=True).encode()).digest()
+            binding = (
+                e["project_id"],
+                e["plan_digest"],
+                e["test_digest"],
+                e["policy_digest"],
+                check["claim_id"],
+                check["assertion_id"],
+                check["source"],
+                expected_digest,
+            )
+            calls, ns, errors = ops["send"]
+            assert calls == errors + 1
+            result[key] = Wait(seq, Context(previous, source, binding), calls, ns, own)
+        # A wrapper's timer excludes its children. The clock gives an unordered
+        # set of commands, never the order of operations inside that step.
+        previous = step, method
+        commands = tuple(sorted(ops.keys() - {"writer", "event", "json"}))
+        if method or commands:
+            actions = tuple(
+                (name, ops[name][0], ops[name][2])
+                for name in commands
+                if name in {"click", "tap", "press", "fill", "goto", "reload"}
+            )
+            source = (step, method, () if method else commands, e["status"], actions)
+    assert active is None and not stack and list(rows) == []
+    return result
+
+
+def series(suite, folder):
+    events = suite / "runs" / folder.name / "run.jsonl"
+    clocks = json.loads((folder / "step-clock.json").read_text(encoding="utf-8"))
+    assert len(clocks) == 2450
+    with events.open(encoding="utf-8") as file:
+        steps = read_steps(map(json.loads, file), clocks, folder.name)
+    assert len(steps) == 475
+    return steps
+
+
+def align(reference, current):
+    assert reference.keys() == current.keys()
+    for k, item in reference.items():
+        assert item.context == current[k].context, (
+            "changed wait context",
+            item.seq,
+            current[k].seq,
+        )
+
+
+def history(suite, root):
+    runs = []
+    for tag in ("y", "z", "aa", "ab", "ac", "ad"):
+        base = f"s8295-ch{tag}"
+        steps = series(suite, root / base / (base + "-pairedcss"))
+        if runs:
+            align(runs[0], steps)
+        runs.append(steps)
+    baseline = {k: sum(old[k].calls > 1 for old in runs) for k in runs[0]}
+    assert Counter(baseline.values()) == {6: 101, 0: 372, 1: 1, 2: 1}
+    return runs, baseline
+
+
+def cohorts(steps, baseline):
+    groups = {"repeated": [], "single": [], "variable": []}
+    for key, n in baseline.items():
+        group = {6: "repeated", 0: "single"}.get(n, "variable")
+        groups[group].append(key)
+        if n == 6:
+            groups.setdefault("repeated / " + steps[key].context.label, []).append(key)
+    return groups
+
+
+def summarize(runs, baseline):
+    for name, keys in cohorts(runs[0], baseline).items():
+        rows = [run[k] for run in runs for k in keys]
+        totals = [sum(run[k].send_ns for k in keys) / 1e6 for run in runs]
+        print(
+            name,
+            len(keys),
+            "steps / run",
+            sum(r.calls - 1 for r in rows),
+            "extra sends",
+            round(sum(r.send_ns for r in rows) / 1e6, 3),
+            "send ms",
+            round(min(totals), 3),
+            round(max(totals), 3),
+            "min/max per run ms",
+            round(median(r.send_ns for r in rows) / 1e6, 3),
+            "median ms",
+            round(sum(r.own_ns for r in rows) / 1e6, 3),
+            "own ms",
+        )
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Enable assertions")
+    summarize(*history(Path(sys.argv[1]), Path(sys.argv[2])))

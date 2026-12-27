@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-392](../audits/2026-12-23/playwright-diagnostics/poll-context.md) · In six archives, 89 consistently repeated waits
+after clicks account for 73.15% of all text-check time inside `send`.
+The report now separates reloads and compares fixed groups across runs.
+The 33 report controls and live driver measurements remain pending.
+
 [S8-391](../audits/2026-12-23/playwright-diagnostics/text-wrap.md) · A zero-width space at a soft line break now
 needs supporting line geometry and rendered spelling. Internal nonbreaking
 spaces stay distinct in exact checks. The expanded set of 99 cases and

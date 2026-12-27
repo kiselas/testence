@@ -8,6 +8,8 @@ from math import ceil
 from pathlib import Path
 from statistics import median
 
+from poll_context import align, cohorts, history, series
+
 
 def load(path):
     return json.loads(path.read_text(encoding="utf-8"))
@@ -75,81 +77,44 @@ def describe(label, rows):
     )
 
 
-def series(suite, folder):
-    events = suite / "runs" / folder.name / "run.jsonl"
-    steps = {}
-    clocks = load(folder / "step-clock.json")
-    costs = {integer(seq, 1): (own, ops) for seq, _, own, ops in clocks}
-    assert len(costs) == len(clocks) == 2450
-    previous = None
-    with events.open(encoding="utf-8") as file:
-        for event in map(json.loads, file):
-            if event["kind"] == "test.start":
-                previous = None
-            if event["kind"] != "step.end":
-                continue
-            method = event.get("operation", {}).get("method")
-            if method == "expect_text":
-                seq = integer(event["seq"], 1)
-                assert event["run_id"] == folder.name
-                assert event["status"] == "ok" and event["operation"]["dispatch"] == "returned"
-                assert event["children"] == 0
-                key = event["case_id"], event["variant_id"], event["step"]
-                assert key not in steps
-                own, ops = costs[seq]
-                calls, ns, errors = ops["send"]
-                assert integer(calls, 1) == integer(errors) + 1 and integer(ns, 1) <= integer(own)
-                steps[key] = (seq, previous, calls, ns, own)
-            previous = method
-    assert len(steps) == len({row[0] for row in steps.values()}) == 475
-    return steps
-
-
 def field(suite, folder, mode):
+    assert mode in ("plain", "split", "paced")
     steps = series(suite, folder)
-    history = []
-    for tag in ("y", "z", "aa", "ab", "ac", "ad"):
-        base = f"s8295-ch{tag}"
-        old = series(suite, folder.parent.parent / base / (base + "-pairedcss"))
-        assert old.keys() == steps.keys()
-        assert all(old[k][1] == steps[k][1] for k in steps)
-        history.append(old)
-    # Derive membership exclusively from the six reference runs.
-    baseline = {k: sum(old[k][2] > 1 for old in history) for k in steps}
-    assert Counter(baseline.values()) == {6: 101, 0: 372, 1: 1, 2: 1}
-    groups = (("repeated", (6,)), ("single", (0,)), ("variable", (1, 2)))
-    for label, counts in groups:
-        rows = [steps[k] for k, n in baseline.items() if n in counts]
-        own = sorted(row[4] / 1e6 for row in rows)
+    runs, baseline = history(suite, folder.parent.parent)
+    align(runs[0], steps)
+    groups = cohorts(runs[0], baseline)
+    if mode == "plain":
+        assert not any(folder.glob("poll-*.json"))
+        records = None
+    else:
+        records = join(
+            load(folder / "poll-host.json"),
+            load(folder / "poll-driver.json"),
+            folder.name,
+            mode,
+            {item.seq: "ok" for item in steps.values()},
+        )
+        for item in steps.values():
+            values = records[item.seq]
+            assert item.calls == values["calls"] and item.calls - 1 == values["errors"]
+            assert item.send_ns <= values["host_ns"] <= item.own_ns
+        describe("all", list(records.values()))
+    for label, keys in groups.items():
+        rows = [steps[k] for k in keys]
+        own = sorted(row.own_ns / 1e6 for row in rows)
         print(
             mode,
             label,
             len(rows),
             "send_ms",
-            round(sum(r[3] for r in rows) / 1e6, 3),
+            round(sum(r.send_ns for r in rows) / 1e6, 3),
             "step_sum_ms",
             round(sum(own), 3),
             "step_p95_ms",
             round(own[ceil(0.95 * len(rows)) - 1], 3),
         )
-    if mode == "plain":
-        assert not any(folder.glob("poll-*.json"))
-        return
-    expected = {item[0]: "ok" for item in steps.values()}
-    records = join(
-        load(folder / "poll-host.json"),
-        load(folder / "poll-driver.json"),
-        folder.name,
-        mode,
-        expected,
-    )
-    for seq, _, calls, ns, own in steps.values():
-        values = records[seq]
-        assert calls == values["calls"] and calls - 1 == values["errors"]
-        assert ns <= values["host_ns"] <= own
-    describe("all", list(records.values()))
-    for label, counts in groups:
-        describe(label, [records[steps[k][0]] for k, n in baseline.items() if n in counts])
+        if records is not None:
+            describe(label, [records[item.seq] for item in rows])
 
 
 if __name__ == "__main__":
