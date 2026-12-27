@@ -410,6 +410,10 @@ def _ui_steps(
             stack[-1][1].append(event)
         elif kind == "step.end" and stack:
             start, observations, initial, ordinal = stack.pop()
+            # Wrappers and actions still count as nested steps and contribute
+            # writes to their parents, but cannot supply an assertion here.
+            if not observations:
+                continue
             # Include writes after the observation and inside nested steps.
             destination = steps if writes == initial else interrupted
             if destination is None:
@@ -484,6 +488,19 @@ def _ui_steps(
                 else "raised"
             )
             if op.get("dispatch") != dispatch:
+                continue
+            # A single bound check is also a leaf. Legacy standalone events
+            # may omit the counter, but never override the observed sequence.
+            children = event.get("children", _MISSING if planned else 0)
+            if started != ordinal or type(children) is not int or children != 0:
+                if rejected is not None:
+                    rejected[aid] = (
+                        "nested step inside UI check"
+                        if started != ordinal
+                        else "invalid child count for UI check"
+                    )
+                if destination is interrupted:
+                    destination[aid] = start
                 continue
             expected = check.get("expected")
             if method == "expect_table" or tables:

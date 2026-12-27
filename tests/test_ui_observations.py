@@ -3,6 +3,7 @@
 import pytest
 
 from testence.assurance import evaluate_attempt, ui_steps
+from testence.export import LoadedRun
 from tests.test_assurance_scope import _ui
 
 # Method, expected properties, observed properties and the decisive boolean.
@@ -110,3 +111,114 @@ def test_interrupted_inconsistent_check_reports_both_causes():
     reasons = reject(events)
     assert "unexpected test API request during UI check: Dish" in reasons
     assert "Dish: conflicting UI observation" in reasons
+
+
+def nested_action(events, position, step="s2"):
+    op = dict(
+        method="click",
+        producer="testence.dsl.steps.Actions.click",
+        engine_type="playwright",
+        browser_context="ctx",
+    )
+    begin = dict(
+        events[1], step=step, target="testid='private'", operation=dict(op, dispatch="not_called")
+    )
+    end = dict(
+        events[-2], step=step, status="ok", operation=dict(op, dispatch="returned"), children=0
+    )
+    events[position:position] = [begin, end]
+    for seq, event in enumerate(events, 1):
+        event.update(seq=seq, event_id=f"controller:{seq}")
+
+
+@pytest.mark.parametrize("case", CASES)
+@pytest.mark.parametrize("position", [2, 3])
+@pytest.mark.parametrize("step", ["s1", "s2"])
+def test_nested_click_cannot_supply_ui_proof_even_with_zero_children(case, position, step):
+    events = observed(case)
+    nested_action(events, position, step)
+    assert events[-2]["children"] == 0
+    assert "Dish: nested step inside UI check" in reject(events)
+
+
+@pytest.mark.parametrize("count", [False, 0.0, "0", -1, 1, None])
+def test_child_count_is_exact_when_present(count):
+    events = observed(CASES[0])
+    events[-2]["children"] = count
+    assert "Dish: invalid child count for UI check" in reject(events)
+
+
+def test_only_standalone_checks_may_omit_the_count_and_still_must_be_leaves():
+    events = observed(CASES[0])
+    del events[-2]["children"]
+    assert "Dish: invalid child count for UI check" in reject(events)
+    del events[0]["plan"]["schema"]
+    assert evaluate_attempt(events, events[-1])["assurance"] == "verified"
+    nested_action(events, 2)
+    assert "Dish: nested step inside UI check" in reject(events)
+
+
+@pytest.mark.parametrize("outcome", ["failed", "inconclusive"])
+def test_nested_action_cannot_turn_a_bad_observation_into_a_product_violation(outcome):
+    events = observed(CASES[0])
+    events[2].update(outcome=outcome, actual={"error": "private"})
+    events[-2]["operation"]["dispatch"] = "raised"
+    events[-2]["status"] = "fail"
+    events[-1]["status"] = "failed"
+    expected = "violated" if outcome == "failed" else "inconclusive"
+    assert evaluate_attempt(events, events[-1])["assurance"] == expected
+    nested_action(events, 2)
+    assert "Dish: nested step inside UI check" in reject(events)
+
+
+@pytest.mark.parametrize("position", [1, 4])
+def test_an_adjacent_click_is_outside_the_bound_check(position):
+    events = observed(CASES[0])
+    nested_action(events, position)
+    assert set(ui_steps(events)) == {"Dish"}
+    assert evaluate_attempt(events, events[-1])["assurance"] == "verified"
+
+
+def test_nested_action_does_not_hide_an_api_write_in_an_empty_child():
+    events = observed(CASES[0])
+    nested_action(events, 3)
+    events.insert(4, dict(kind="api.request", method="POST"))
+    reasons = reject(events)
+    assert "unexpected test API request during UI check: Dish" in reasons
+    assert "Dish: nested step inside UI check" in reasons
+
+
+def test_interleaved_worker_action_is_not_a_child_of_this_attempt():
+    main = _ui(False)
+    other = _ui(False)
+    nested_action(other, 1)
+    other.insert(
+        2,
+        dict(
+            v="testence/2",
+            run="r-proof",
+            kind="api.request",
+            method="POST",
+            url="/api/other",
+            status=201,
+            duration_ms=1.0,
+        ),
+    )
+    for seq, event in enumerate(other, 1):
+        event.update(
+            worker="gw1",
+            proof_id="other",
+            variant_id="other",
+            attempt_id="attempt-gw1-2",
+            test="test_other",
+            project_id="shop",
+            case_id="checkout",
+            run_id="r-proof",
+            event_id=f"gw1:{seq}",
+            seq=seq,
+        )
+    run = LoadedRun.from_events(main[:2] + other + main[2:])
+    assert sorted((test.variant_id, test.assurance) for test in run.tests) == [
+        ("default", "verified"),
+        ("other", "verified"),
+    ]

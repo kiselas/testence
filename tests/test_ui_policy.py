@@ -49,7 +49,7 @@ def plan():
 @pytest.fixture(scope="module")
 def project(tmp_path_factory):
     root = tmp_path_factory.mktemp("ui-policy")
-    records = {}
+    records: dict[str, dict[str, int]] = {}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -470,6 +470,32 @@ def test_ui_step_must_contain_the_observation(real, fault):
     result = evaluate_attempt(events, terminal)
     assert result["assurance"] == "unverified"
     assert result["observed_required_assertions"] == 1
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_nested_click_rejects_the_ui_check_but_preserves_the_independent_read(project, real, after):
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    assert not ui_plan_errors(run, approved)
+    events = run.events
+    click = [e for e in events if e.get("operation", {}).get("method") == "click"]
+    assert len(click) == 2
+    observation = next(e for e in events if e.get("assertion_id") == "a.visible")
+    position = events.index(observation) + int(after)
+    events[position:position] = [
+        dict(e, step="nested", ts=observation["ts"], depth=e["depth"] + 1) for e in click
+    ]
+    for seq, event in enumerate(events, 1):
+        event.update(seq=seq, event_id=f"{event.get('worker', 'controller')}:{seq}")
+    attempt = [e for e in events if e.get("proof_id") == observation["proof_id"]]
+    end = next(e for e in attempt if e["kind"] == "test.end")
+    state = evaluate_attempt(attempt, end)
+    assert state["assurance"] == "unverified"
+    assert state["observed_required_assertions"] == 1 and state["required_assertions"] == 2
+    assert "a.visible: nested step inside UI check" in state["assurance_reasons"]
+    errors = ui_plan_errors(run, approved)
+    assert any("a.visible: nested step inside UI check" in e for e in errors)
+    assert not any("a.stored" in e for e in errors)
 
 
 def test_save_injected_inside_ui_check_is_not_ui_proof(project):

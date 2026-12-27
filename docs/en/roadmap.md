@@ -1,5 +1,12 @@
 # Roadmap
 
+## [S8-408. Single UI check boundaries](../audits/2026-12-23/collection-guard/leaf-checks.md)
+
+Reject actions nested inside a bound check while preserving scenario wrappers.
+Stop processing assertion-free steps after popping their frame. Eight timing
+reports matched byte for byte. Run the 39 controls, inspect broken step nesting
+and separate workload generation from ledger reading next.
+
 ## [S8-407. Assertion fields and simultaneous UI reads](../audits/2026-12-23/collection-guard/assertion-fields.md)
 
 Validate all seven assertion fields for in-memory evaluation and reject

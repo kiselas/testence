@@ -239,9 +239,12 @@ value is distinct from an absent field. The declared oracle can impose
 additional checks on the value. A malformed observation cannot establish
 a verified result or a product violation.
 
-For `expect_together`, every member must come from the same leaf step.
-Its end must declare integer `children=0` and there must be no nested
-step starts inside it. A surrounding scenario step is allowed.
+Bound UI checks must be leaf steps. A click inside the check, even after
+the observation, disqualifies it. A surrounding scenario step is allowed.
+For plans with a schema, the check must end with integer `children=0`.
+A legacy standalone single check may omit the count. It must still have
+no nested step starts. For `expect_together` the count is always required
+and every member must come from the same leaf step.
 
 For `observe_together` and `expect_table` in `test.waits.by_op`, optional `conditions` partitions
 only the calls that returned successfully. The engine can read a document
