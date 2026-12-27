@@ -1,5 +1,14 @@
 # Roadmap
 
+## S8-439 · Two visible frames for a settled panel
+
+[Geometry checks](../audits/2026-12-23/playwright-diagnostics/settled-identity.md)
+now require two consecutive visible frames inside the viewport.
+With Playwright Python 1.62.0 the measurement checks the single match
+against the original visible node. One fewer driver command is expected.
+The paired page and iframe benchmark awaits a live run. The six NextDish
+archives did not call this method.
+
 ## S8-438 · Prevent an unwanted change before autosave
 
 [Native Playwright Python 1.62.0 locators](../audits/2026-12-23/playwright-diagnostics/select-value.md)

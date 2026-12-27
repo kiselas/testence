@@ -22,11 +22,18 @@ changes an otherwise verified attempt to `unverified` for review.
 
 `ex.expect_settled(target, intent=None, *, timeout_ms=None)` (`browser.dom`) waits
 until the target's `getBoundingClientRect` is the same in two consecutive
-`requestAnimationFrame` frames and the box lies wholly inside the viewport. Use it
-before measuring anything that animates in: a drawer is visible from its first frame,
-so its width read after `expect_visible` is a width of the transition. The frames are
-counted in the page in one round trip; the wait is an `expect_settled` entry of the
-wait ledger. An element that never stops, or stays outside the viewport, fails as an
+`requestAnimationFrame` frames. The box must be visible and wholly inside the
+viewport in both frames. A gap restarts the pair. As in Playwright, opacity
+alone does not hide a box for this geometry check. With native locators
+on Playwright Python 1.62.0, the measurement command checks that the locator
+still resolves to the same single node as the visibility wait. A replacement,
+removal or duplicate at that point fails the step. Other bindings use a
+separate lookup after visibility. The locator is not queried on every frame.
+
+Use this check before measuring an animated drawer. `expect_visible` can
+return while its width is still changing. The page measures both frames
+in one command. The wait ledger records `expect_settled`.
+An element that never stops, or stays outside the viewport, fails as an
 assertion naming its last box. Lookup, visibility, acquiring the element
 and receiving the frame result share one timeout. A reply received after
 the deadline fails even if the rectangle is stable. A blocked renderer

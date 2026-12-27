@@ -4,7 +4,7 @@ import re
 from inspect import signature
 from typing import Any
 
-from playwright.sync_api import Locator
+from playwright.sync_api import Locator, Page
 
 try:
     from playwright._repo_version import version as _driver_version
@@ -72,6 +72,18 @@ def visible_only(locator: Locator) -> Locator:
     if _VISIBLE_FILTER and type(locator) is Locator:
         return locator.filter(visible=True)
     return locator.locator(":scope:visible")
+
+
+def page_selector(page: Page | None, locator: Locator) -> str | None:
+    """Only reuse the full selector with the page that owns its frame."""
+    if _driver_version != "1.62.0" or type(locator) is not Locator or type(page) is not Page:
+        return None
+    impl = getattr(locator, "_impl_obj", None)
+    frame = getattr(impl, "_frame", None)
+    selector = getattr(impl, "_selector", None)
+    if frame is None or frame is not getattr(page.main_frame, "_impl_obj", None):
+        return None
+    return selector if isinstance(selector, str) and selector else None
 
 
 def _locator_channel(locator: Locator) -> tuple[str, Any, Any, Any] | None:

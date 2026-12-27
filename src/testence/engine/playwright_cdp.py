@@ -50,6 +50,7 @@ from testence.engine.playwright_wait import (
     is_default_test_id,
     is_scan_css,
     is_simple_css,
+    page_selector,
     select_value,
     visible_only,
     wait_text_candidate,
@@ -259,12 +260,18 @@ _RENDERED_JS = """() => {
 #: expect_settled, in the page: resolve once the element's box is the same in two
 #: consecutive animation frames and lies wholly inside the viewport. A timer guards
 #: the deadline, since a page that paints no frames never runs the callback.
-_SETTLED_JS = """(element, timeout) => new Promise((resolve) => {
+_SETTLED_JS = """(element, timeout) => new Promise((resolve, reject) => {
   const viewport = () => ({width: window.innerWidth, height: window.innerHeight});
   const box = () => {
-    const r = element.getBoundingClientRect();
+    const r = Element.prototype.getBoundingClientRect.call(element);
     return {x: r.x, y: r.y, width: r.width, height: r.height};
   };
+  // Named form controls can shadow methods on their owner. As in Playwright,
+  // opacity alone does not hide a box for this geometry check.
+  const owner = Object.getOwnPropertyDescriptor(Node.prototype, "ownerDocument").get;
+  const visible = () => owner.call(element) === document
+    && getComputedStyle(element).visibility === "visible"
+    && (!Element.prototype.checkVisibility || Element.prototype.checkVisibility.call(element));
   const inside = (b) => b.width > 0 && b.height > 0 && b.x >= -0.5 && b.y >= -0.5
     && b.x + b.width <= window.innerWidth + 0.5 && b.y + b.height <= window.innerHeight + 0.5;
   const same = (a, b) => a !== null && ["x", "y", "width", "height"].every(
@@ -273,33 +280,50 @@ _SETTLED_JS = """(element, timeout) => new Promise((resolve) => {
   let frames = 0;
   let done = false;
   let pending;
-  const finish = (result) => {
+  const finish = (result, complete = resolve) => {
     if (done) return;
     done = true;
     clearTimeout(timer);
     cancelAnimationFrame(pending);
-    resolve(result);
+    complete(result);
+  };
+  const guard = callback => () => {
+    try { callback(); } catch (error) { finish(error, reject); }
   };
   const deadline = performance.now() + timeout;
-  const timer = setTimeout(() => {
+  const timer = setTimeout(guard(() => {
     if (done) return;
     const last = box();
     finish({ok: false, rect: last, viewport: viewport(),
-      reason: !inside(last) ? "outside" : (frames < 2 ? "frames" : "moving")});
-  }, timeout);
-  const frame = () => {
+      reason: !visible() ? "hidden" : !inside(last) ? "outside" :
+        (frames < 2 ? "frames" : "moving")});
+  }), timeout);
+  const frame = guard(() => {
     if (done) return;
     frames += 1;
     const current = box();
-    if (same(previous, current) && inside(current) && performance.now() <= deadline) {
+    const eligible = inside(current) && visible();
+    if (eligible && same(previous, current) && performance.now() <= deadline) {
       finish({ok: true, rect: current, viewport: viewport(), frames});
       return;
     }
-    previous = current;
+    previous = eligible ? current : null;
     if (performance.now() < deadline) pending = requestAnimationFrame(frame);
-  };
+  });
   pending = requestAnimationFrame(frame);
 })"""
+
+# Resolve the locator again in the measurement command. Never let a different
+# node inherit visibility, or use a first match to hide a newly ambiguous list.
+_SETTLED_MATCH_JS = (
+    """(nodes, [element, timeout]) => {
+  if (nodes.length > 1) return {ok: false, reason: "ambiguous"};
+  if (nodes[0] !== element) return {ok: false, reason: "replaced"};
+  return ("""
+    + _SETTLED_JS
+    + """)(element, timeout);
+}"""
+)
 
 
 def _box(rect: Any) -> dict[str, float]:
@@ -2138,21 +2162,31 @@ class PlaywrightCdpEngine(Engine):
         with self._timed("expect_settled", target.describe()) as record:
             deadline = time.monotonic() + timeout / 1000
             locator = self._locate(target)
-            try:
-                locator.wait_for(
-                    state="visible",
-                    timeout=self._remaining_read_budget(deadline, timeout, "visibility"),
-                )
-            except PlaywrightTimeoutError as exc:
-                raise AssertionError(f"target did not become visible: {target.describe()}") from exc
-            # Locator.evaluate resolves a handle first, but its JS argument is
-            # already fixed by then. Charge that lookup before starting the timer.
+            page = self._page
+            selector = page_selector(page, locator)
             element = None
             try:
-                remaining = self._remaining_read_budget(deadline, timeout, "settled box")
-                element = locator.element_handle(timeout=remaining)
-                remaining = self._remaining_read_budget(deadline, timeout, "animation frames")
-                result = element.evaluate(_SETTLED_JS, remaining)
+                remaining = self._remaining_read_budget(deadline, timeout, "visibility")
+                if selector is not None and page is not None:
+                    # Locator.wait_for discards this same visible handle.
+                    element = page.wait_for_selector(
+                        selector, state="visible", strict=True, timeout=remaining
+                    )
+                    if element is None:
+                        raise PlaywrightError("visible wait returned no element")
+                else:
+                    locator.wait_for(state="visible", timeout=remaining)
+            except PlaywrightTimeoutError as exc:
+                raise AssertionError(f"target did not become visible: {target.describe()}") from exc
+            try:
+                if element is None:
+                    remaining = self._remaining_read_budget(deadline, timeout, "settled box")
+                    element = locator.element_handle(timeout=remaining)
+                    remaining = self._remaining_read_budget(deadline, timeout, "animation frames")
+                    result = element.evaluate(_SETTLED_JS, remaining)
+                else:
+                    remaining = self._remaining_read_budget(deadline, timeout, "animation frames")
+                    result = locator.evaluate_all(_SETTLED_MATCH_JS, [element, remaining])
                 received = time.monotonic()
                 if (
                     result.get("ok")
@@ -2169,6 +2203,14 @@ class PlaywrightCdpEngine(Engine):
                 if element is not None:
                     element.dispose()
             if not result.get("ok"):
+                if result.get("reason") == "ambiguous":
+                    raise AssertionError(
+                        f"multiple elements match {target.describe()} after visibility"
+                    )
+                if result.get("reason") == "replaced":
+                    raise AssertionError(
+                        f"{target.describe()} disappeared or changed after visibility"
+                    )
                 rect = result.get("rect") or {}
                 viewport = result.get("viewport") or {}
                 where = (
@@ -2178,6 +2220,7 @@ class PlaywrightCdpEngine(Engine):
                 )
                 reason = {
                     "moving": "it was still moving",
+                    "hidden": "it was hidden",
                     "outside": "it was not wholly inside the viewport; scroll it into view",
                     "frames": "the page painted no animation frames",
                 }.get(str(result.get("reason")), str(result.get("reason")))
