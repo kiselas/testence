@@ -287,9 +287,10 @@ class Profiler:
         if not isinstance(parent, str) or parent not in PARENTS:
             parent = None
         scope = "test" if event.get("test") else "worker"
-        row = self.preparation.setdefault(
-            (scope, phase, parent),
-            {
+        key = scope, phase, parent
+        row = self.preparation.get(key)
+        if row is None:
+            row = self.preparation[key] = {
                 "scope": scope,
                 "phase": phase,
                 "nested_in": parent,
@@ -298,8 +299,7 @@ class Profiler:
                 "failed": 0,
                 "skipped": 0,
                 "reused": 0,
-            },
-        )
+            }
         if event.get("skipped") is True:
             row["skipped"] += 1
         elif event.get("reused") is True:

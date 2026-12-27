@@ -369,7 +369,8 @@ def _reconcile(
                 if not isinstance(name, str) or not name.strip():
                     bad_name = True
                     continue
-                selected.setdefault(name, _display_name(name))
+                if name not in selected:
+                    selected[name] = _display_name(name)
             if bad_name:
                 history.error("invalid_collection_nodeids", "invalid collection node ID")
             cases = event.get("cases", [])
@@ -439,7 +440,8 @@ def _reconcile(
                 locator = str(event.get("nodeid") or raw_test)
                 aliases[raw_test][str(event.get("worker") or "")] = event
                 event.setdefault("nodeid", locator)
-                event.setdefault("display_name", _display_name(locator))
+                if "display_name" not in event:
+                    event["display_name"] = _display_name(locator)
                 history.record(event, key in started)
                 started[key] = event
                 selected.setdefault(locator, str(event["display_name"]))

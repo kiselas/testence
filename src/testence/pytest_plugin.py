@@ -1957,26 +1957,20 @@ def pytest_terminal_summary(terminalreporter: Any) -> None:
     state = config.stash.get(_LIFECYCLE_KEY, None) if config is not None else None
     if state is not None and state.writer.active and not state.writer.worker:
         try:
-            from testence.profiling import render, summarize
+            from testence.profiling import render
 
             if state.profiler is not None and state.profiler.ended:
                 profile = state.profiler.result()
             else:
                 # xdist controller reads all worker shards after completion.
-                from testence.metrics import load_run
+                from testence._terminal_profile import terminal_profile
+                from testence.metrics import read_raw_run
 
-                events = load_run(state.writer.run_dir)
-                profile = summarize(events, limit=3)
-                if not _RUN_WAITS:
-                    for event in events:
-                        if event["kind"] == "test.waits":
-                            waits.observe(event)
-                        elif event["kind"] in ("ledger.damage", "worker.crash") or event.get(
-                            "synthetic"
-                        ):
-                            waits.invalid = True
-                    for line in render_waits(wait_row([waits], complete=profile["run_end_seen"])):
-                        terminalreporter.write_line(line)
+                profile, lines = terminal_profile(
+                    read_raw_run(state.writer.run_dir), include_waits=not _RUN_WAITS
+                )
+                for line in lines:
+                    terminalreporter.write_line(line)
             for line in render(profile):
                 terminalreporter.write_line(line)
         except Exception:

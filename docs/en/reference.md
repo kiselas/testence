@@ -295,7 +295,13 @@ and keys read by features: `capture_policy`, `evidence`, `export`, `readiness`,
 
 ## Latency profile
 
-Recorded pytest runs print a `testence profile` automatically. Inspect an existing
+Recorded pytest runs print a `testence profile` automatically. When pytest
+reconstructs the wait breakdown from ledgers, a missing or duplicate worker
+boundary, a worker count mismatch, an integrity error or inconsistent wait
+counts can produce `Wait totals withheld`. Recorded slow steps remain visible
+for diagnosis. A failed assertion alone does not suppress the breakdown.
+
+Inspect an existing
 run or compare two runs with
 
 ```bash

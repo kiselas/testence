@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-450 · Wait totals in pytest
+
+The [controller summary](../audits/2026-12-23/playwright-diagnostics/terminal-profile.md) flags incomplete worker
+ledgers. All 63 archived retries with shared evidence packs now retain
+slow steps and withhold misleading wait totals. Speed results varied.
+Next measure decoding and validation of worker ledgers separately.
+
 ## S8-449 · Inspection with timing
 
 [`testence inspect RUN --timing`](../audits/2026-12-23/playwright-diagnostics/inspect-timing.md)
