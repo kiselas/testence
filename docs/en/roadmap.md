@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-473 · Keep only candidate events for UI comparisons
+
+[Control indexing](../audits/2026-12-23/collection-guard/control-index.md) retained 44 of 11,000 events per large run.
+Offline attempt indexing and pinned review took 8.12% less time across
+two 1,000-case archives and 10.80% less across six NextDish runs.
+Forced full lookup took 0.89–2.54% longer. The 26 cases await pytest.
+Next examine repeated Playwright calls while waiting for grouped checks.
+
 ## S8-472 · Enforce approved actions in negative controls
 
 [Plan review](../audits/2026-12-23/collection-guard/negative-actions.md) excluded an archived mismatch without its required

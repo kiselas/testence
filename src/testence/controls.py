@@ -165,18 +165,22 @@ def iter_proof_attempts(run: LoadedRun) -> Iterable[ProofAttempt]:
     failed: dict[AttemptKey, dict[str, set[str]]] = {}
     aliases: dict[str, AttemptKey] = {}
     for event in run.events:
-        if not event.get("test"):
+        kind = event.get("kind")
+        if kind not in ("test.start", "assertion") or not event.get("test"):
             continue
-        if event.get("kind") == "test.start":
+        if kind == "test.start":
             key = _event_key(event, aliases)
             aliases[str(event["test"])] = key
             starts[key] = event
-        elif event.get("kind") == "assertion" and event.get("outcome") == "failed":
+        elif event.get("outcome") == "failed":
             key = _event_key(event, aliases)
             if claim := event.get("claim_id"):
                 ids = failed.setdefault(key, {}).setdefault(str(claim), set())
                 if assertion_id := event.get("assertion_id"):
                     ids.add(str(assertion_id))
+    # Aliases have served their purpose. Do not retain them while the
+    # consumer builds its attempt index and compares UI observations.
+    del aliases
     for test in run.tests:
         key = _test_key(test)
         start = starts.get(key, {})
@@ -229,15 +233,24 @@ def _obscured(value: Any) -> bool:
 class _UIIndex:
     """Build only for a failed UI pair. Keep targets private to this comparison."""
 
-    def __init__(self, run: LoadedRun, plan: PlanSpec | None = None) -> None:
+    def __init__(
+        self, run: LoadedRun, plan: PlanSpec | None = None, *, nodes: set[str] | None = None
+    ) -> None:
         self.run = run
         self.plan = plan
+        self._nodes = nodes
         self._eligible: set[tuple[AttemptKey, str]] | None = None
         self._groups: dict[AttemptKey, list[dict[str, Any]]] | None = None
         self._checks: dict[AttemptKey, dict[str, tuple[Any, ...]]] = {}
 
     def _group(self) -> dict[AttemptKey, list[dict[str, Any]]]:
-        grouped: dict[AttemptKey, list[dict[str, Any]]] = {}
+        # Node IDs only narrow the search. Keep all collisions and resolve
+        # exact attempt coordinates independently on each side of the pair.
+        grouped: dict[AttemptKey, list[dict[str, Any]]] = {
+            _test_key(test): []
+            for test in self.run.tests
+            if self._nodes is None or test.nodeid in self._nodes
+        }
         aliases: dict[str, AttemptKey] = {}
         for event in self.run.events:
             kind = event.get("kind")
@@ -251,9 +264,17 @@ class _UIIndex:
             ):
                 continue
             key = _event_key(event, aliases)
+            bucket = grouped.get(key)
             if kind == "test.start" and event.get("test"):
-                aliases[str(event["test"])] = key
-            grouped.setdefault(key, []).append(event)
+                # An unrelated start can rebind a selected alias or mask a
+                # literal legacy node. Other names cannot reach these buckets.
+                name = str(event["test"])
+                if bucket is not None or name in grouped:
+                    aliases[name] = key
+                else:
+                    aliases.pop(name, None)
+            if bucket is not None:
+                bucket.append(event)
         return grouped
 
     def checks(self, attempt: ProofAttempt) -> dict[str, tuple[Any, ...]]:
@@ -472,11 +493,22 @@ def _variant_outcome(
 
 class _AttemptIndex:
     def __init__(self, run: LoadedRun, plan: PlanSpec | None = None) -> None:
-        self.ui = _UIIndex(run, plan)
         self.rows = list(iter_proof_attempts(run))
+        self.failed_nodes: set[str] = set()
         self.by_node: dict[str, list[ProofAttempt]] = {}
         for row in self.rows:
             self.by_node.setdefault(row.nodeid, []).append(row)
+            if (
+                row.assurance == "violated"
+                and not row.repeated
+                and any(
+                    row.oracles.get((claim, aid)) == "ui"
+                    for claim, ids in row.failed_ids.items()
+                    for aid in ids
+                )
+            ):
+                self.failed_nodes.add(row.nodeid)
+        self.ui = _UIIndex(run, plan, nodes=self.failed_nodes)
 
     def match(self, green: ProofAttempt, claim: str) -> ProofAttempt | None:
         candidates = self.by_node.get(green.nodeid, [])
@@ -497,16 +529,18 @@ def evaluate_negative_proof(
 ) -> dict[str, Any]:
     """Per required claim of ``green``: its negative-proof outcome and the evidence."""
     runs = [(run, run_control(run), _AttemptIndex(run, ui_plan)) for run in negatives]
-    green_ui = _UIIndex(green)
+    failed_nodes: set[str] = set()
     # A single injected defect may target thousands of claims. Index them
     # once, preserving the order of the supplied evidence for each claim.
     by_claim: dict[str, list[tuple[str, Control, _AttemptIndex, set[str]]]] = {}
     for run, control, attempts in runs:
         if control is not None:
+            failed_nodes.update(attempts.failed_nodes)
             target_set = set(control.claims)
             source = (run.run_id, control, attempts, target_set)
             for claim in control.claims:
                 by_claim.setdefault(claim, []).append(source)
+    green_ui = _UIIndex(green, nodes=failed_nodes)
     claims: dict[str, dict[str, Any]] = {}
     expected = inventory.bindings if inventory else {}
     outcomes: dict[Binding, set[str]] = {}
