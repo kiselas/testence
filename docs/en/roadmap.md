@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-461 · Private fingerprints within a form
+
+[Reuse the original field locator](../audits/2026-12-23/playwright-diagnostics/scoped-field.md)
+in the isolated diagnostic selector for exact labels and named controls
+within one simple CSS scope. The 276 archived reads cost 1.003 seconds.
+Check privacy, parity and time through the next action on both channels.
+
 ## S8-460 · Last polling pause
 
 [After a middle sample](../audits/2026-12-23/collection-guard/window-pause.md)

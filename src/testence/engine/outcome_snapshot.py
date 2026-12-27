@@ -12,7 +12,12 @@ from dataclasses import dataclass, replace
 from playwright.sync_api import FrameLocator, Locator, Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from testence.engine.playwright_wait import is_scan_css, simple_css_syntax, visible_only
+from testence.engine.playwright_wait import (
+    is_scan_css,
+    page_selector,
+    simple_css_syntax,
+    visible_only,
+)
 from testence.engine.protocol import Target
 
 # Every or_ arm runs synchronously in the same isolated selector world.
@@ -238,6 +243,36 @@ def _rows(scope: Page, row: str, marker: str, container: str | None = None) -> L
     token = "ancestors" if container is None else f"above:{container}"
     parents = scope.locator(marker).locator(f"testence_scan={token}")
     return parents.and_(scope.locator(row))
+
+
+def private_field_scope(scope: Page, locator: Locator, target: Target) -> bool:
+    """Only reuse an unmodified exact field locator under a single CSS scope."""
+    owner = target.within
+    if (
+        owner is None
+        or owner.kind != "css"
+        or owner.within is not None
+        or owner.nth is not None
+        or target.nth is not None
+        or not target.matches_exactly()
+        or not simple_css_syntax(owner.value)
+    ):
+        return False
+    original = page_selector(scope, locator)
+    if original is None:
+        return False
+    # Compare Playwright's own escaped child selector. Neither construction
+    # queries the page. A different scope or custom locator keeps evaluate_all.
+    if target.kind == "label" and target.value:
+        child = scope.get_by_label(target.value, exact=True)
+    elif target.kind == "role" and target.value in ("textbox", "combobox") and target.name:
+        child = scope.get_by_role(
+            "textbox" if target.value == "textbox" else "combobox", name=target.name, exact=True
+        )
+    else:
+        return False
+    field = page_selector(scope, child)
+    return bool(field and original == f"{owner.value} >> {field}")
 
 
 def scoped_row(

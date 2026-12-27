@@ -3836,6 +3836,12 @@ class PlaywrightCdpEngine(Engine):
             elif main and target.within is not None:
                 page = self._require_page()
                 scoped = outcome_snapshot.scoped_row(page, locator, target, self._locate)
+                if (
+                    scoped is None
+                    and omit_text
+                    and outcome_snapshot.private_field_scope(page, locator, target)
+                ):
+                    scoped = locator
                 fingerprint = (
                     outcome_snapshot.fingerprint(page, scoped, omit_text=omit_text)
                     if scoped is not None
