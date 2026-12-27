@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-395](../audits/2026-12-23/playwright-diagnostics/ledger-ranges.md) · Ledger parsing now matches the test binding directly
+in the input bytes. All six archived files round-tripped byte for byte.
+Parsing 42,894 events took 976 versus 911 ms in one comparison. Both orders,
+damaged ledgers and end-to-end report costs still need verification.
+
 [S8-394](../audits/2026-12-23/playwright-diagnostics/text-sync.md) · All six archives reconcile 475 bound text checks
 and three synchronization waits with 478 engine operations each. The selector
 now reuses its JSON encoder. The 41 new controls and a timing comparison
