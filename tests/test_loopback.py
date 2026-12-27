@@ -57,6 +57,59 @@ def test_the_stdlib_server_does_the_reverse_lookup_this_module_avoids(monkeypatc
         ThreadingHTTPServer(("127.0.0.1", 0), _Hello)  # loopback-exempt: the control case
 
 
+def test_short_lived_servers_poll_shutdown_more_often_but_respect_explicit_intervals(monkeypatch):
+    from testence.loopback import main
+
+    intervals = []
+
+    def record(self, poll_interval=0.5):
+        intervals.append(poll_interval)
+
+    monkeypatch.setattr(ThreadingHTTPServer, "serve_forever", record)
+    with LoopbackHTTPServer(("127.0.0.1", 0), _Hello) as server:
+        server.serve_forever()
+        server.serve_forever(0.2)
+        server.serve_forever(poll_interval=0.01)
+    main(["0"])
+    assert intervals == [0.05, 0.2, 0.01, 0.5]
+
+
+def test_stopping_the_listener_preserves_the_active_response():
+    from http.client import HTTPConnection
+
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    class Waiting(_Hello):
+        def do_GET(self):  # noqa: N802
+            calls.append(self.path)
+            started.set()
+            if release.wait(timeout=10):
+                super().do_GET()
+
+    with LoopbackHTTPServer(("127.0.0.1", 0), Waiting) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        client = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        thread.start()
+        try:
+            client.request("GET", "/in-flight")
+            assert started.wait(timeout=5)
+            server.shutdown()
+            thread.join(timeout=5)
+            assert not thread.is_alive()
+            release.set()
+            response = client.getresponse()
+            assert response.status == 200 and response.read() == b"hello"
+            assert calls == ["/in-flight"]
+        finally:
+            release.set()
+            if thread.is_alive():
+                server.shutdown()
+                thread.join(timeout=5)
+            client.close()
+
+
 def test_no_stdlib_server_is_constructed_in_repository_code():
     # A plain http.server bind costs 35 s per process on macOS; keep it out.
     pattern = re.compile(r"(?<![A-Za-z_])(?:Threading)?HTTPServer\(|\"-m\",\s*\"http\.server\"")

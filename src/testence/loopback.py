@@ -21,6 +21,10 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 class LoopbackHTTPServer(ThreadingHTTPServer):
     """A ``ThreadingHTTPServer`` whose bind records the address without resolving it."""
 
+    def serve_forever(self, poll_interval: float = 0.05) -> None:
+        """Check for shutdown promptly when a fixture finishes its last request."""
+        super().serve_forever(poll_interval=poll_interval)
+
     def server_bind(self) -> None:
         socketserver.TCPServer.server_bind(self)
         host, port = self.server_address[:2]
@@ -36,7 +40,8 @@ def main(argv: list[str] | None = None) -> None:
     handler = functools.partial(SimpleHTTPRequestHandler, directory=args.directory)
     with LoopbackHTTPServer(("127.0.0.1", args.port), handler) as server:
         try:
-            server.serve_forever()
+            # A long-lived static server can keep the standard idle poll rate.
+            server.serve_forever(poll_interval=0.5)
         except KeyboardInterrupt:
             pass
 
