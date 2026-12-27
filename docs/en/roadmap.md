@@ -1,5 +1,12 @@
 # Roadmap
 
+## [S8-417. First catalog selection](../audits/2026-12-23/playwright-diagnostics/row-order.md)
+
+The first step was slower than the mean of the next two in all 138
+archived triples. The largest click difference preceded the first
+attempt. Run the balanced marker experiment on ready and delayed lists.
+Then correlate the response and first visible row in one document.
+
 ## [S8-416. Find the container along the ancestor path](../audits/2026-12-23/playwright-diagnostics/row-ancestors.md)
 
 Nested row fingerprints no longer issue a document-wide container query.
