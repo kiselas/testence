@@ -12,6 +12,7 @@ import html
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 from testence.evidence.sanitize import redact_events
 from testence.metrics import load_run
@@ -251,7 +252,11 @@ def _script_json(value: object) -> str:
 
 
 def render_report(run_dir: Path, out: Path) -> Path:
-    events = redact_events(load_run(run_dir))
+    return _render_redacted(redact_events(load_run(run_dir)), run_dir, out)
+
+
+def _render_redacted(events: list[dict[str, Any]], run_dir: Path, out: Path) -> Path:
+    """Render the redacted logical ledger before integration-specific projections."""
     run_id = str(next((e.get("run_id") or e.get("run") for e in events), run_dir.name))
     # One pass, so a run id that spells a placeholder stays a run id.
     values = {"__RUN_ID__": html.escape(run_id), "__EVENTS__": _script_json(events)}

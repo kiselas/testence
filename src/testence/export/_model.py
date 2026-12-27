@@ -356,7 +356,11 @@ class LoadedRun:
 
     @classmethod
     def from_events(cls, events: list[dict[str, Any]], run_dir: Path | str = "") -> LoadedRun:
-        events = reconcile_events(events)
+        return cls._from_reconciled(reconcile_events(events), run_dir)
+
+    @classmethod
+    def _from_reconciled(cls, events: list[dict[str, Any]], run_dir: Path | str) -> LoadedRun:
+        """Build one consumer's model from the output of reconcile_events."""
         run = cls(events=events, run_dir=Path(run_dir))
         projections: dict[AttemptKey, _Attempt] = {}
 

@@ -583,6 +583,7 @@ to three. [Access from MCP](mcp.md).
 | `testence timing RUN [OTHER]` | setup, call, teardown, API calls and waits; a comparison |
 | `testence cases [--run RUN]` | manual cases against tests and outcomes |
 | `testence export RUN --to allure\|ctrf\|junit` | an integration format |
+| `testence export RUN --to allure --to junit --html -o DIR` | [several formats from one read](reporting.md#exporting-a-run) |
 | `testence metrics RUN... [--series-manifest FILE]` | aggregate metrics and [compare first attempts](reporting.md#stability-across-runs) |
 | `testence inventory RUN` | screen references from a run |
 | `testence oracle suggest RUN` | the API checks a run implies |

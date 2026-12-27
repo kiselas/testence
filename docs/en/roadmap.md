@@ -1,5 +1,12 @@
 # Roadmap
 
+## [S8-413. Multiple reports from one ledger read](../audits/2026-12-23/collection-guard/export-many.md)
+
+Repeat `--to` and add `--html` for one redacted snapshot and isolated
+exporters. Preparing four views of 1,000 cases took 5.37 s versus 15.22 s,
+with peak working set rising from 157 to 161 MiB. Run 29 controls and verify
+final files. Next separate successful Playwright waits from framework overhead.
+
 ## [S8-412. Redaction before reporting](../audits/2026-12-23/collection-guard/ledger-redaction.md)
 
 One pass over 136 archives took 15.79 s for redaction, down from 81.80 s.

@@ -191,6 +191,27 @@ testence export runs/r-20260827-083736-29ae2f --to ctrf -o build/ctrf
 
 Without `-o`, output lands in `<run-dir>/<name>-results`.
 
+Repeat `--to` to prepare multiple formats from one finished run. Add
+`--html` for the same standalone report as `testence report`.
+
+```bash
+testence export runs/r-local --to allure --to ctrf --to junit --html -o build/reports
+```
+
+With multiple exporters or `--html`, `-o` sets the parent directory.
+The example creates `allure-results/`, `ctrf-results/`, `junit-results/`
+and `report.html` under `build/reports`. Without `-o` the parent is the
+run directory. For one exporter alone, `-o` still names its exact directory.
+For HTML alone use `testence report`.
+
+In Python, `testence.export.export_many(run_dir, ["allure", "junit"], out_dir, html=True)`
+returns a flat list of paths. The batch reads and redacts the ledger once.
+Exporters run in order with independent models. Attachments are read on
+demand, so keep the input directory stable. A new request reads the ledger
+again. Names must be unique ignoring case. Unknown exporters fail before
+writing. A later write failure can leave partial output. Use a fresh output
+directory when changing attachment policy because old files are retained.
+
 Export applies the run's redaction policy again to every event and text attachment
 ([configuration](configuration.md#redaction-and-screenshot-masks)), so a run written
 before a rule existed does not leave in clear text. The run directory itself is never

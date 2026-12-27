@@ -603,6 +603,7 @@ testence timing runs/r-1 --aggregate > timing.json
 | `testence timing RUN [OTHER]` | setup, call, teardown, вызовы API и ожидания; сравнение |
 | `testence cases [--run RUN]` | ручные кейсы против тестов и итогов |
 | `testence export RUN --to allure\|ctrf\|junit` | формат для интеграций |
+| `testence export RUN --to allure --to junit --html -o DIR` | [несколько отчётов за одно чтение](reporting.md) |
 | `testence metrics RUN... [--series-manifest FILE]` | сводные метрики и [сравнение первых попыток](reporting.md#стабильность-между-запусками) |
 | `testence inventory RUN` | справочники экранов по прогону |
 | `testence oracle suggest RUN` | проверки API, которые подразумевает прогон |

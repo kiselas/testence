@@ -276,12 +276,22 @@ def main(argv: list[str] | None = None) -> int:
     p_report.add_argument("run_dir", type=Path, help="run directory to render")
     p_report.add_argument("-o", "--out", type=Path, default=None)
 
-    p_export = sub.add_parser("export", help="render an integration format from a run")
+    p_export = sub.add_parser("export", help="render integration formats from a run")
     p_export.add_argument("run_dir", nargs="?", type=Path)
     p_export.add_argument(
-        "--to", default=None, metavar="EXPORTER", help="exporter name (see --list)"
+        "--to",
+        action="append",
+        metavar="EXPORTER",
+        help="exporter name (see --list), repeat for a batch",
     )
-    p_export.add_argument("-o", "--out", type=Path, default=None)
+    p_export.add_argument("--html", action="store_true", help="include report.html in a batch")
+    p_export.add_argument(
+        "-o",
+        "--out",
+        type=Path,
+        default=None,
+        help="single exporter directory, or root for <name>-results with multiple --to or --html",
+    )
     p_export.add_argument(
         "--attachments",
         choices=("full", "minimal", "none", "raw"),
@@ -804,6 +814,7 @@ def main(argv: list[str] | None = None) -> int:
             "testence export --list",
             "testence export runs/r-local --to allure",
             "testence export runs/r-local --to ctrf -o build/ctrf --attachments minimal",
+            "testence export runs/r-local --to allure --to junit --html -o build/reports",
         ],
         p_plan_prepare: ["testence plan prepare specs/checkout.md --project ."],
         p_batch: ["testence plan batch specs/login.json --group login-group.json --json"],
@@ -1314,7 +1325,7 @@ def main(argv: list[str] | None = None) -> int:
         # Imported here, not at module scope: an exporter module is loaded only when
         # its format is asked for, so `testence report` and every test run pay nothing
         # for formats they do not use (ADR-0013).
-        from .export import ExporterError, available, default_out_dir, export_run
+        from .export import ExporterError, available, default_out_dir, export_many, export_run
 
         if args.list_:
             for exporter, source in sorted(available().items()):
@@ -1322,13 +1333,21 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.run_dir is None or not args.to:
             p_export.error("needs a run directory and --to <exporter>, or --list")
-        out = args.out or default_out_dir(args.run_dir, args.to)
         try:
-            files = export_run(args.run_dir, args.to, out, attachments=args.attachments)
+            if len(args.to) == 1 and not args.html:
+                label = args.to[0]
+                out = args.out or default_out_dir(args.run_dir, label)
+                files = export_run(args.run_dir, label, out, attachments=args.attachments)
+            else:
+                label = ", ".join(args.to) + (", report.html" if args.html else "")
+                out = args.out or args.run_dir
+                files = export_many(
+                    args.run_dir, args.to, out, attachments=args.attachments, html=args.html
+                )
         except (ExporterError, OSError, ValueError) as exc:
             print(f"export failed: {exc}", file=sys.stderr)
             return 2
-        print(f"{args.to} -> {out} ({len(files)} files)")
+        print(f"{label} -> {out} ({len(files)} files)")
         return 0
 
     if args.command == "bench":
