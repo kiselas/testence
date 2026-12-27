@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-482 · Attempt accounting
+
+[All 85 archived runs](../audits/2026-12-23/playwright-diagnostics/attempt-scopes.md) retained the same test and worker reports.
+Processing attempts in two 1,000-case journals took 35.50 ms in total
+versus 52.89 ms. Pairing remains independent for each test and the run.
+Next measure the settle call directly inside failure capture.
+
 ## S8-481 · Faster wait summaries
 
 [All 85 saved reports](../audits/2026-12-23/playwright-diagnostics/wait-projection.md) retained their data and rendered text.

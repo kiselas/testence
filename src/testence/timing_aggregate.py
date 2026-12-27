@@ -357,7 +357,7 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
     for name, row in zip(workers, rows, strict=True):
         w = workers[name]
         row["attempt_order"] = None if issues else w.order.row(w.durations)
-        row["attempt_timing"] = attempt_row([w.times], complete=not issues)
+        row["attempt_timing"] = w.times.row(complete=not issues)
         row["fixture_timing"] = fixture_report([fixtures.get(name)], complete=not issues)
         row["polling"] = polling_row([polls[name]], complete=not issues)
         row["browser_reads"] = browser_row([browser[name]], complete=not issues)

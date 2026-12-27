@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ._repeated_steps import RepeatedSteps, render_repeats
-from .timing_attempts import AttemptTimes, attempt_row, render_attempts
+from .timing_attempts import AttemptTimes, render_attempts
 from .timing_browser import BrowserReads, browser_row, render_browser
 from .timing_deadlines import ranked as ranked_deadlines
 from .timing_fingerprints import FingerprintReads, render_fingerprints
@@ -124,11 +124,12 @@ def _from_reconciled(
             starts[str(event.get("worker") or "controller")] += 1
         elif kind == "run.end" and event.get("duration_ms") is not None:
             wall_ms = float(event["duration_ms"])
-        elif kind == "test.start":
-            attempts.observe(event)
+        elif kind in ("test.start", "test.end"):
             timing = of(event)
+            attempts.observe(event, per_test=timing.attempts if timing is not None else None)
             if timing is not None:
-                timing.attempts.observe(event)
+                if kind == "test.end":
+                    timing.status = str(event.get("status") or "")
                 timing.polling.first = None
         elif kind == "test.phase":
             timing = of(event)
@@ -158,13 +159,6 @@ def _from_reconciled(
                 timing.probes.observe(event)
                 timing.waits.observe(event)
                 timing.waited_ms += float(event.get("waited_ms") or 0.0)
-        elif kind == "test.end":
-            attempts.observe(event)
-            timing = of(event)
-            if timing is not None:
-                timing.attempts.observe(event)
-                timing.status = str(event.get("status") or "")
-                timing.polling.first = None
         elif kind == "step.end" and event.get("status") == "fail":
             op = event.get("operation")
             if isinstance(op, dict) and op.get("method") == "expect_together":
@@ -203,7 +197,7 @@ def _from_reconciled(
         "tests": len(rows),
         **({"workload": workload} if workload is not None else {}),
         "phases_ms": totals,
-        "attempt_timing": attempt_row([attempts], complete=complete),
+        "attempt_timing": attempts.row(complete=complete),
         "fixture_timing": fixture_report(fixtures, complete=complete, names=True),
         "api": {
             "calls": polling["api_events"],
@@ -227,7 +221,7 @@ def _from_reconciled(
                 "test": t.test,
                 "status": t.status,
                 "ms": round(t.total_ms, 1),
-                "attempt_timing": attempt_row([t.attempts], complete=complete),
+                "attempt_timing": t.attempts.row(complete=complete),
                 **{phase: round(t.phases.get(phase, 0.0), 1) for phase in PHASES},
                 "api_calls": t.api_calls,
                 "browser_reads": browser_row([browser[t.test]], complete=complete)

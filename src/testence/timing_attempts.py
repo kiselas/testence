@@ -8,7 +8,6 @@ from typing import Any, Iterable
 
 from .timing_polling import measured_ms
 
-_ID = ("project_id", "run_id", "case_id", "variant_id", "attempt_id", "proof_id")
 _STATUSES = ("saved", "failed", "not_requested", "no_engine", "missing", "invalid")
 
 
@@ -24,46 +23,69 @@ class AttemptTimes:
     capture_ms: float = 0
     counts: Counter[str] = field(default_factory=Counter)
 
-    def observe(self, event: dict[str, Any]) -> None:
+    def observe(self, event: dict[str, Any], *, per_test: AttemptTimes | None = None) -> None:
+        """Decode once, pairing independently in the run and the optional test."""
+        scopes = (self,) if per_test is None or per_test is self else (self, per_test)
         worker = str(event.get("worker") or "controller")
         test = event.get("nodeid") or event.get("test")
-        identity = (test, *(event.get(key) for key in _ID))
+        proof = event.get("proof_id")
+        identity = (
+            test,
+            event.get("project_id"),
+            event.get("run_id"),
+            event.get("case_id"),
+            event.get("variant_id"),
+            event.get("attempt_id"),
+            proof,
+        )
         if not test or event.get("synthetic"):
-            self.invalid = True
+            for scope in scopes:
+                scope.invalid = True
         if event["kind"] == "test.start":
-            if worker in self.active:
-                self.invalid = True
-            proof = event.get("proof_id")
-            if isinstance(proof, str) and proof:
-                if proof in self.seen:
-                    self.invalid = True
-                self.seen.add(proof)
-            self.active[worker] = identity
+            for scope in scopes:
+                if worker in scope.active:
+                    scope.invalid = True
+                if isinstance(proof, str) and proof:
+                    if proof in scope.seen:
+                        scope.invalid = True
+                    scope.seen.add(proof)
+                scope.active[worker] = identity
             return
         duration = measured_ms(event.get("duration_ms"))
-        if self.active.pop(worker, None) != identity or duration is None:
-            self.invalid = True
-            return
-        self.completed += 1
-        self.elapsed += duration
-        self.counts[self._capture(event, duration)] += 1
+        capture = None
+        for scope in scopes:
+            if scope.active.pop(worker, None) != identity or duration is None:
+                scope.invalid = True
+                continue
+            if capture is None:
+                capture = _capture(event, duration)
+            status, ms = capture
+            scope.completed += 1
+            scope.elapsed += duration
+            scope.capture_ms += ms
+            scope.counts[status] += 1
 
-    def _capture(self, event: dict[str, Any], duration: float) -> str:
-        if "failure_capture" not in event:
-            return "missing"
-        capture = event["failure_capture"]
-        if not isinstance(capture, dict):
-            return "invalid"
-        status = capture.get("status")
-        if not isinstance(status, str) or bool(event.get("pack")) != (status == "saved"):
-            return "invalid"
-        if status in ("no_engine", "not_requested"):
-            return "invalid" if "duration_ms" in capture else status
-        ms = measured_ms(capture.get("duration_ms"))
-        if status not in ("saved", "failed") or ms is None or ms > duration:
-            return "invalid"
-        self.capture_ms += ms
-        return status
+    def row(self, *, complete: bool) -> dict[str, Any] | None:
+        if not complete or self.invalid or self.active or not self.completed:
+            return None
+        return _report(self.completed, self.elapsed, self.capture_ms, self.counts)
+
+
+def _capture(event: dict[str, Any], duration: float) -> tuple[str, float]:
+    if "failure_capture" not in event:
+        return "missing", 0.0
+    capture = event["failure_capture"]
+    if not isinstance(capture, dict):
+        return "invalid", 0.0
+    status = capture.get("status")
+    if not isinstance(status, str) or bool(event.get("pack")) != (status == "saved"):
+        return "invalid", 0.0
+    if status in ("no_engine", "not_requested"):
+        return ("invalid" if "duration_ms" in capture else status), 0.0
+    ms = measured_ms(capture.get("duration_ms"))
+    if status not in ("saved", "failed") or ms is None or ms > duration:
+        return "invalid", 0.0
+    return status, ms
 
 
 def attempt_row(groups: Iterable[AttemptTimes], *, complete: bool) -> dict[str, Any] | None:
@@ -83,6 +105,12 @@ def attempt_row(groups: Iterable[AttemptTimes], *, complete: bool) -> dict[str, 
         counts.update(group.counts)
     if not completed:
         return None
+    return _report(completed, elapsed, capture_ms, counts)
+
+
+def _report(
+    completed: int, elapsed: float, capture_ms: float, counts: Counter[str]
+) -> dict[str, Any]:
     return {
         "completed": completed,
         "ms": round(elapsed, 1),
