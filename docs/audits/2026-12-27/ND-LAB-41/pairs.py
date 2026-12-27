@@ -68,9 +68,9 @@ assert Path(source.__file__).resolve().parents[1] == Path(os.environ["PYTHONPATH
     print(version, len(starts), len(events), data["id"], flush=True)
 
 
-def pairs(root):
+def pairs(root, base=BASE, new=NEW):
     root.mkdir()
-    times = {BASE: [], NEW: []}
+    times = {base: [], new: []}
     for version in times:
         snapshot(root / version, version)
     for pair in range(6):
@@ -97,7 +97,7 @@ def pairs(root):
             (root / "times.json").write_text(json.dumps(times))
     for k, values in times.items():
         print(k, "median", statistics.median(values), "sum", sum(values))
-    print("paired", statistics.median(b - a for a, b in zip(times[BASE], times[NEW], strict=True)))
+    print("paired", statistics.median(b - a for a, b in zip(times[base], times[new], strict=True)))
 
 
 if __name__ == "__main__":
@@ -107,4 +107,4 @@ if __name__ == "__main__":
         sys.path.insert(0, str(Path(os.environ["PYTHONPATH"]).parent / "bench"))
         measure(sys.argv[2], Path(sys.argv[3]))
     else:
-        pairs(Path(sys.argv[1]).resolve())
+        pairs(Path(sys.argv[1]).resolve(), *sys.argv[2:])
