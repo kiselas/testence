@@ -167,11 +167,222 @@ def result_edges(run, key):
     return first, check, last
 
 
+def failed_selection(selection):
+    path, result = selection
+    run = LoadedRun.from_events(load_run(Path(result["run_dir"])))
+    _, check, end = result_edges(run, "selected")
+    check.update(outcome="failed", actual={"error": "private wrong selection"})
+    end["status"] = "fail"
+    end["operation"]["dispatch"] = "raised"
+    return run, load_plan(path)
+
+
+def test_diagnostics_link_one_failed_selection_to_the_later_success(selection):
+    run, plan = failed_selection(selection)
+    earlier = result_edges(run, "selected")[1]
+    later = result_edges(run, "later")[1]
+    assert later["outcome"] == "passed"
+    ordinary = ui_plan_errors(run, plan)
+    reports = []
+    assert ui_plan_errors_batch(run, [plan, plan], diagnostics=reports) == [ordinary, ordinary]
+    assert len(ordinary) == 2 and len(reports) == 2
+    assert reports[0] == reports[1] and reports[0] is not reports[1]
+    assert reports[0]["counts"] == dict(
+        recorded_failure=1, prerequisite=1, missing_action=0, other=0
+    )
+    assert reports[0]["findings"] == [
+        dict(
+            kind="recorded_failure",
+            assertion_id="selected",
+            step=earlier["step"],
+            error_number=1,
+            first_in_attempt=True,
+        ),
+        dict(
+            kind="prerequisite",
+            assertion_id="later",
+            step=later["step"],
+            error_number=2,
+            requires="selected",
+            prior_outcome="failed",
+            requires_error_number=1,
+        ),
+    ]
+    assert "private" not in json.dumps(reports)
+    assert later["outcome"] == "passed"
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "later_in_time",
+        "missing",
+        "private_target",
+        "foreign_attempt",
+        "wrong_claim",
+        "duplicate",
+        "interrupted",
+        "different_engine",
+        "contradiction",
+        "report_identity",
+    ],
+)
+def test_diagnostics_do_not_invent_a_failed_prerequisite(selection, fault):
+    run, plan = failed_selection(selection)
+    begin, check, end = result_edges(run, "selected")
+    if fault == "later_in_time":
+        last = result_edges(run, "later")[-1]
+        left = run.events.index(begin)
+        right = run.events.index(end) + 1
+        block = run.events[left:right]
+        del run.events[left:right]
+        after = run.events.index(last) + 1
+        run.events[after:after] = block
+    elif fault == "missing":
+        run.events.remove(check)
+    elif fault == "private_target":
+        check["expected"]["target"] = begin["target"] = "private-selector"
+    elif fault == "foreign_attempt":
+        for edge in (begin, check, end):
+            edge["variant_id"] = "private-variant"
+    elif fault == "wrong_claim":
+        check["claim_id"] = "private-claim"
+    elif fault == "duplicate":
+        run.events.insert(run.events.index(check), dict(check))
+    elif fault == "interrupted":
+        run.events.insert(run.events.index(check), dict(check, kind="api.request", method="POST"))
+    elif fault == "different_engine":
+        for edge in (begin, end):
+            edge["operation"]["engine_type"] = "private-engine"
+    elif fault == "contradiction":
+        check["actual"] = {"target": begin["target"], "matched": True, "visible": True}
+    else:
+        run.tests[0].variant_id = "private-variant"
+    reports = []
+    (errors,) = ui_plan_errors_batch(run, [plan], diagnostics=reports)
+    report = reports[0]
+    assert errors == ui_plan_errors(run, plan) and errors
+    assert sum(report["counts"].values()) == len(errors)
+    assert all(
+        "requires_error_number" not in row and "prior_outcome" not in row
+        for row in report["findings"]
+    )
+    assert "private" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_diagnostics_first_failure_uses_event_order(selection, reverse):
+    run, plan = failed_selection(selection)
+    start, check, end = result_edges(run, "later")
+    check.update(outcome="failed", actual={"error": "private wrong selection"})
+    end["status"] = "fail"
+    end["operation"]["dispatch"] = "raised"
+    if reverse:
+        before = result_edges(run, "selected")[0]
+        left = run.events.index(start)
+        right = run.events.index(end) + 1
+        block = run.events[left:right]
+        del run.events[left:right]
+        where = run.events.index(before)
+        run.events[where:where] = block
+    reports = []
+    ui_plan_errors_batch(run, [plan], diagnostics=reports)
+    failures = [r for r in reports[0]["findings"] if r["kind"] == "recorded_failure"]
+    assert [r["assertion_id"] for r in failures] == ["selected", "later"]
+    assert [r["first_in_attempt"] for r in failures] == [not reverse, reverse]
+
+
+def test_diagnostics_keep_failure_and_missing_action_distinct_in_ci(missing_transition):
+    path, result = missing_transition
+    receipt = evaluate_ci(
+        run_dir=result["run_dir"], run_id=result["run_id"], test_exit=1, ui_plan=path
+    )
+    quality = receipt["quality"]
+    report = quality["ui_plan"]["diagnostics"]
+    assert report["counts"] == dict(recorded_failure=1, prerequisite=0, missing_action=1, other=0)
+    failure, action = report["findings"]
+    assert failure["kind"] == "recorded_failure" and action["kind"] == "missing_action"
+    assert (
+        action["method"] == "select"
+        and action["assertion_id"] == failure["assertion_id"] == "later"
+    )
+    assert quality["errors"][report["error_offset"] + action["error_number"] - 1].endswith(
+        "later: transition: missing ordered UI action select after selected and before check"
+    )
+    assert receipt["final_exit"] == 1 and quality["exit_code"] == QUALITY_FAILURE_EXIT
+
+
+def test_diagnostics_use_one_pass_and_do_not_reuse_prior_evidence(selection):
+    path, result = selection
+    run = LoadedRun.from_events(load_run(Path(result["run_dir"])))
+
+    class Counted(list):
+        reads = 0
+
+        def __iter__(self):
+            self.reads += 1
+            return super().__iter__()
+
+    run.events = events = Counted(run.events)
+    reports = []
+    plan = load_plan(path)
+    assert ui_plan_errors_batch(run, [plan] * 3, diagnostics=reports) == [[]] * 3
+    assert events.reads == 1 and all(
+        not r["findings"] and not sum(r["counts"].values()) for r in reports
+    )
+    events.clear()
+    (errors,) = ui_plan_errors_batch(run, [plan], diagnostics=reports)
+    assert errors and events.reads == 2 and len(reports) == 4
+    assert reports[-1]["counts"]["other"] == len(errors)
+    assert not reports[-1]["findings"]
+
+
+@pytest.mark.parametrize("label", ["private-name", "s1-private", "s", "s" + "3" * 16, "s١", "s1\n"])
+def test_diagnostics_only_export_short_numeric_step_ids(selection, label):
+    run, plan = failed_selection(selection)
+    for edge in result_edges(run, "selected"):
+        edge["step"] = label
+    reports = []
+    ui_plan_errors_batch(run, [plan], diagnostics=reports)
+    first, second = reports[0]["findings"]
+    assert "step" not in first
+    assert second["requires_error_number"] == first["error_number"]
+
+
+def test_diagnostics_never_link_variants_with_the_same_display_name(selection):
+    from copy import deepcopy
+
+    from testence.identity import proof_id
+
+    run, plan = failed_selection(selection)
+    original = run.tests[0]
+    other = deepcopy(original)
+    other.variant_id = "private-second"
+    other.proof_id = proof_id(run.run_id, other.case_id, other.variant_id, other.attempt_id)
+    clone = [
+        dict(e, proof_id=other.proof_id, variant_id=other.variant_id)
+        for e in run.events
+        if e.get("proof_id") == original.proof_id
+        and not (e["kind"] == "assertion" and e["assertion_id"] == "selected")
+    ]
+    run.tests.append(other)
+    run.events.extend(clone)
+    reports = []
+    (errors,) = ui_plan_errors_batch(run, [plan], diagnostics=reports)
+    report = reports[0]
+    assert sum(report["counts"].values()) == len(errors)
+    left, right = [r for r in report["findings"] if r["kind"] == "prerequisite"]
+    assert left["requires_error_number"] == 1
+    assert "requires_error_number" not in right
+    assert "private" not in json.dumps(report)
+
+
 def test_real_dispatch_and_failed_result_do_not_imply_action_omission(selection):
     path, result = selection
     run = LoadedRun.from_events(load_run(Path(result["run_dir"])))
     _, check, end = result_edges(run, "later")
     check["outcome"] = "failed"
+    check["actual"] = {"error": "value did not match"}
     end["status"] = "fail"
     end["operation"]["dispatch"] = "raised"
     plan = load_plan(path)
@@ -227,6 +438,7 @@ def test_no_guessed_action_when_result_or_boundary_is_unknown(missing_transition
     elif change == "previous_failed":
         _, anchor, end = result_edges(run, "selected")
         anchor["outcome"] = "failed"
+        anchor["actual"] = {"error": "value did not match"}
         end["status"] = "fail"
         end["operation"]["dispatch"] = "raised"
     else:

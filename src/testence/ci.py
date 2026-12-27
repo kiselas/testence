@@ -299,6 +299,7 @@ def evaluate_ci(
     # Discover reviewed errors before resolving any addresses. Keep their
     # messages after the local errors in the receipt, as before.
     reviewed = None
+    plan_diagnostics: list[dict[str, Any]] = []
     plan_errors: list[str] = []
     if ui_plan is not None:
         from .contracts import load_plan
@@ -308,7 +309,7 @@ def evaluate_ci(
             raise CIError("--ui-plan requires assurance or proven")
         try:
             approved = load_plan(ui_plan)
-            plan_errors = review_ui_plans(run, [approved], labels)[0]
+            plan_errors = review_ui_plans(run, [approved], labels, diagnostics=plan_diagnostics)[0]
             reviewed = {
                 "id": approved.id,
                 "digest": approved.digest,
@@ -343,6 +344,8 @@ def evaluate_ci(
                         f"{labels(test)}: {reason}. Bind a browser check such as "
                         "ex.expect_text. A dictionary comparison cannot prove UI state."
                     )
+    if reviewed is not None and plan_errors:
+        reviewed["diagnostics"] = {"error_offset": len(quality_errors), **plan_diagnostics[0]}
     quality_errors.extend(plan_errors)
     negative_proof: dict[str, Any] | None = None
     if quality_mode == "proven":

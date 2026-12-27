@@ -5,7 +5,7 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 from ._outcome_labels import OutcomeLabels
 from .assurance import (
@@ -345,6 +345,13 @@ def _resolve_contexts(
     return contexts
 
 
+class _ActionGap(NamedTuple):
+    message: str
+    kind: str
+    value: str
+    earlier_failure: bool = False
+
+
 def _action_error(
     rule: dict[str, Any],
     step: dict[str, Any],
@@ -356,7 +363,7 @@ def _action_error(
     *,
     writes: list[_RequestPosition],
     failed_check: bool = False,
-) -> str | None:
+) -> str | _ActionGap | None:
     stop = spans.get(id(step))
     if not stop:
         return None if failed_check else "missing UI check boundaries"
@@ -378,20 +385,27 @@ def _action_error(
     if previous:
         anchor = steps.get(previous)
         boundary = spans.get(id(anchor))
-        if (
-            not anchor
-            or not boundary
-            or boundary[1] >= stop[0]
-            or seen.get(previous, {}).get("outcome") != "passed"
-            or (context and anchor["operation"].get("browser_context") != context)
-            or not _same_attempt(anchor, step)
-        ):
+        earlier = (
+            anchor is not None
+            and boundary is not None
+            and boundary[1] < stop[0]
+            and (not context or anchor["operation"].get("browser_context") == context)
+            and _same_attempt(anchor, step)
+        )
+        prior_outcome = seen.get(previous, {}).get("outcome")
+        if not earlier or prior_outcome != "passed":
             # A failed prerequisite is already reported. It cannot establish
             # where a missing action should have occurred on a failed result.
             if failed_check:
                 return None
             prefix = "transition: " if transition else ""
-            return f"{prefix}missing earlier successful UI check {previous}"
+            return _ActionGap(
+                f"{prefix}missing earlier successful UI check {previous}",
+                "prerequisite",
+                previous,
+                earlier and prior_outcome == "failed",
+            )
+        assert boundary is not None
         cursor = boundary[1] + 1
         first = cursor
     for action in rule.get("actions", ()):
@@ -424,7 +438,11 @@ def _action_error(
             window = f"after {previous} and before check" if previous else "before check"
             prefix = "transition: " if transition else ""
             actor = f" in the browser context of {ref}" if owner else ""
-            return f"{prefix}missing ordered UI action {action['method']} {window}{actor}"
+            return _ActionGap(
+                f"{prefix}missing ordered UI action {action['method']} {window}{actor}",
+                "missing_action",
+                action["method"],
+            )
         if first is None:
             first = entries[pos][0]
         if transition:
@@ -469,13 +487,16 @@ def ui_plan_errors(run: LoadedRun, plan: PlanSpec) -> list[str]:
     return ui_plan_errors_batch(run, [plan])[0]
 
 
-def ui_plan_errors_batch(run: LoadedRun, plans: Sequence[PlanSpec]) -> list[list[str]]:
+def ui_plan_errors_batch(
+    run: LoadedRun, plans: Sequence[PlanSpec], *, diagnostics: list[dict[str, Any]] | None = None
+) -> list[list[str]]:
     """Review each plan in input order, including repeated IDs and every test attempt.
 
     Index the entire ledger once per call. LoadedRun is mutable, so retaining the
     index across calls could reuse evidence that has since been removed.
+    If requested, append one diagnostic breakdown per plan in the same order.
     """
-    return review_ui_plans(run, plans, OutcomeLabels(run))
+    return review_ui_plans(run, plans, OutcomeLabels(run), diagnostics=diagnostics)
 
 
 _EACH_ERRORS = {
@@ -507,8 +528,71 @@ def _run_evidence_issues(run: LoadedRun) -> list[str]:
     return errors
 
 
+_Issue = str | tuple[Test, str] | tuple[Test, str, dict[str, Any]]
+
+
+def _detail(kind: str, aid: str, observation: dict[str, Any]) -> dict[str, Any]:
+    detail: dict[str, Any] = {"kind": kind, "assertion_id": aid}
+    step = observation.get("step")
+    if (
+        isinstance(step, str)
+        and len(step) <= 16
+        and step.startswith("s")
+        and step.isascii()
+        and step[1:].isdecimal()
+    ):
+        detail["step"] = step
+    return detail
+
+
+def _failure_matches(
+    spec: AssertionSpec,
+    observation: dict[str, Any],
+    steps: dict[str, dict[str, Any]],
+    rules: dict[str, dict[str, Any]],
+) -> bool:
+    if spec.oracle != "ui":
+        return True
+    step = steps.get(spec.id)
+    if not step or step["operation"]["engine_type"] not in BUILTIN_ENGINE_TYPES:
+        return False
+    rule = rules.get(spec.id)
+    return not rule or _binding_error(rule, step, observation) is None
+
+
+def _breakdown(issues: list[_Issue]) -> dict[str, Any]:
+    """Link by attempt object and approved ID, never by label or message text."""
+    counts = dict(recorded_failure=0, prerequisite=0, missing_action=0, other=0)
+    findings: list[dict[str, Any]] = []
+    failures: dict[tuple[int, str], int] = {}
+    links: list[tuple[dict[str, Any], tuple[int, str]]] = []
+    for number, issue in enumerate(issues, 1):
+        if isinstance(issue, str) or len(issue) == 2:
+            counts["other"] += 1
+            continue
+        test, _, detail = issue
+        counts[detail["kind"]] += 1
+        row: dict[str, Any] = {"error_number": number, **detail}
+        findings.append(row)
+        if detail["kind"] == "recorded_failure":
+            failures[id(test), detail["assertion_id"]] = number
+        elif detail.get("prior_outcome") == "failed":
+            links.append((row, (id(test), detail["requires"])))
+    # The plan may declare the prerequisite after the dependent assertion.
+    for row, key in links:
+        if key in failures:
+            row["requires_error_number"] = failures[key]
+        else:
+            row.pop("prior_outcome")
+    return {"counts": counts, "findings": findings}
+
+
 def review_ui_plans(
-    run: LoadedRun, plans: Sequence[PlanSpec], labels: OutcomeLabels
+    run: LoadedRun,
+    plans: Sequence[PlanSpec],
+    labels: OutcomeLabels,
+    *,
+    diagnostics: list[dict[str, Any]] | None = None,
 ) -> list[list[str]]:
     if not plans:
         return []
@@ -524,6 +608,8 @@ def review_ui_plans(
     }
     if requested:
         labels.prepare(requested)
+    if diagnostics is not None:
+        diagnostics.extend(_breakdown(group) for group in issues)
     return [
         [issue if isinstance(issue, str) else labels(issue[0]) + issue[1] for issue in group]
         for group in issues
@@ -570,7 +656,7 @@ def _unstarted(
     return issues, not orphan_writes.issubset(bindings)
 
 
-def _plan_issues(run: LoadedRun, plans: Sequence[PlanSpec]) -> list[list[str | tuple[Test, str]]]:
+def _plan_issues(run: LoadedRun, plans: Sequence[PlanSpec]) -> list[list[_Issue]]:
     """Release the full event index before resolving diagnostic addresses."""
     by_proof: dict[str, list[dict[str, Any]]] = defaultdict(list)
     by_case: dict[tuple[str, str], list[Test]] = defaultdict(list)
@@ -675,10 +761,10 @@ def _review_plan(
     collected: bool,
     misbound_writes: set[str],
     late: set[str],
-) -> list[str | tuple[Test, str]]:
+) -> list[_Issue]:
     rules = ui_rules(plan)
     persistence = persistence_rules(plan)
-    errors: list[str | tuple[Test, str]] = []
+    errors: list[_Issue] = []
     if project_id != plan.project_id:
         return ["UI plan belongs to a different project"]
     for cid in sorted(missing_ui_claims(plan)):
@@ -692,7 +778,8 @@ def _review_plan(
             errors.append(f"{case.id}: missing approved UI scenario")
             continue
         covered = {test.proof_id for test in tests}
-        if len(covered) != len(tests):
+        duplicate_proof = len(covered) != len(tests)
+        if duplicate_proof:
             errors.append(f"{case.id}: repeated proof across approved UI attempts")
         # A recorded retry can be folded under its final result by LoadedRun.
         for test in tests:
@@ -711,6 +798,7 @@ def _review_plan(
         if recorded.get((plan.id, case.id), set()) - covered:
             errors.append(f"{case.id}: missing recorded UI attempt in report")
         for test in tests:
+            before_attempt = len(errors)
             events = by_proof.get(test.proof_id, [])
             starts = [e for e in events if e["kind"] == "test.start"]
             if len(starts) != 1 or starts[0].get("plan_digest") != plan.digest:
@@ -745,6 +833,9 @@ def _review_plan(
             terminal = next((e for e in reversed(events) if e["kind"] == "test.end"), {})
             if terminal.get("status") in ("skipped", "aborted", "not_run"):
                 errors.append((test, f": approved UI scenario ended as {terminal['status']}"))
+            bound_attempt = (
+                len(errors) == before_attempt and not duplicate_proof and test.proof_id not in late
+            )
             if persistence:
                 complete = {
                     a.id: persistence[a.id].declaration() for a in specs if a.id in persistence
@@ -763,14 +854,16 @@ def _review_plan(
                 if needs_actions
                 else None
             )
+            first_failure = None
             for spec in specs:
                 observation = seen.get(spec.id, {})
                 item = declared.get(spec.id, {})
-                if (
-                    item.get("required", True) is not True
-                    or item.get("claim_id") != spec.claim_id
-                    or item.get("oracle") != spec.oracle
-                ):
+                approved = (
+                    item.get("required", True) is True
+                    and item.get("claim_id") == spec.claim_id
+                    and item.get("oracle") == spec.oracle
+                )
+                if not approved:
                     errors.append((test, f" / {spec.id}: missing or changed approved declaration"))
                 if spec.id in interrupted:
                     errors.append(
@@ -785,7 +878,27 @@ def _review_plan(
                 )
                 failed = observation.get("outcome") == "failed"
                 if not matches or observation.get("outcome") != "passed":
-                    errors.append((test, f" / {spec.id}: missing approved {spec.oracle} proof"))
+                    message = f" / {spec.id}: missing approved {spec.oracle} proof"
+                    if (
+                        matches
+                        and failed
+                        and bound_attempt
+                        and approved
+                        and _failure_matches(spec, observation, steps, rules)
+                    ):
+                        # The inventory is in plan order. The observation index
+                        # retains event order and this attempt has no duplicate IDs.
+                        if first_failure is None:
+                            first_failure = next(
+                                aid
+                                for aid, event in seen.items()
+                                if event.get("outcome") == "failed"
+                            )
+                        detail = _detail("recorded_failure", spec.id, observation)
+                        detail["first_in_attempt"] = spec.id == first_failure
+                        errors.append((test, message, detail))
+                    else:
+                        errors.append((test, message))
                     # Only a bound mismatch can establish an independent action window.
                     if not matches or not failed or not rules.get(spec.id, {}).get("actions"):
                         continue
@@ -848,6 +961,18 @@ def _review_plan(
                         writes=writes,
                         failed_check=failed,
                     )
-                    if error:
+                    if isinstance(error, _ActionGap):
+                        message = f" / {spec.id}: {error.message}"
+                        if not bound_attempt or not approved or spec.id not in steps or binding:
+                            errors.append((test, message))
+                            continue
+                        detail = _detail(error.kind, spec.id, observation)
+                        detail["requires" if error.kind == "prerequisite" else "method"] = (
+                            error.value
+                        )
+                        if error.earlier_failure and error.value in steps:
+                            detail["prior_outcome"] = "failed"
+                        errors.append((test, message, detail))
+                    elif error:
                         errors.append((test, f" / {spec.id}: {error}"))
     return errors

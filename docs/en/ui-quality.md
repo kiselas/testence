@@ -351,6 +351,24 @@ assertion per executed variant. UI proof requires a built-in engine. Omitting
 a scenario or replacing UI with API fails quality. The receipt includes
 `quality.ui_plan`. The `proven` mode still needs negative controls.
 
+When plan review reports errors, read `quality.ui_plan.diagnostics`.
+Its `counts` partition those messages. `recorded_failure` means a bound
+assertion reported failure. `prerequisite` means an earlier success
+required by `actions_after` or `transition_from` could not be established.
+`missing_action` means a required gesture could not be confirmed in
+order. Remaining messages count as `other`. One assertion can have both
+a recorded failure and a missing action. These counts do not measure
+the number of product defects.
+
+In `findings`, use `first_in_attempt` for the first failed assertion in
+event order. It may be absent when that failure cannot be identified
+reliably. For a dependent check, `requires` names its prerequisite.
+`requires_error_number` links to an earlier recorded failure in the
+same attempt when available. Both this number and `error_number` start
+at 1 within the plan. Look up `quality.errors[error_offset + number - 1]`.
+Plan order can differ from execution order. The original messages and
+exit codes remain authoritative.
+
 Each recorded attempt must have its own result. The reviewer compares the
 report with the recorded variants, checks each required declaration against
 the plan and binds UI observations and linked reads to the same attempt.

@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-399](../audits/2026-12-23/collection-guard/plan-findings.md) · UI plan diagnostics identify the first
+recorded failure in each attempt and link dependent checks to earlier
+failures. Six archives matched 132 failed assertions and six links from
+s50 to s45. The 22 new cases await execution.
+
 [S8-398](../audits/2026-12-23/collection-guard/visual-observation.md) · Screenshot assurance checks the pixel verdict,
 baseline binding and artifact references. Read 240 archived comparisons.
 Each of six NextDish runs has 22 failed assertions and one unmet
