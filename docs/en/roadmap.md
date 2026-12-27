@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-432 · Playwright polling after clicks
+
+[Text wait timing](../audits/2026-12-23/playwright-diagnostics/poll-spans.md) isolates 64 positions
+responsible for 74.28% of send time among consistently repeated waits
+after clicks. Separate callback, gap and post-cancellation time. Measure
+observer overhead before comparing schedules. No live speed result yet.
+
 ## [S8-431. Descendant CSS diagnostics](../audits/2026-12-23/playwright-diagnostics/descendant-cost.md)
 
 The new diagnostic path fits 90 reads in each of four archives.

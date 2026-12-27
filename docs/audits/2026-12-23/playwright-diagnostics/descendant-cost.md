@@ -54,10 +54,16 @@ of the previous reads. Actual savings and match counts remain unknown.
   and replaces the first element's text on every block. Alternate arms
   on 1, 50 and 500 matches, 12 pairs of 20 reads after a warm-up.
 
-SwarmLift review 39 was queued during preparation. Resume that batch
-without resubmission. Snapshot `425dd1909ba8d5bbce16e651eac20aecf2b03e09ac2f05b676d34b66b4a11ea9`.
-Formatting the regex changed the playwright_wait excerpt after submission.
-Review any suggestions against the current files. No peer verdict yet.
+Collected SwarmLift review 39, snapshot
+`425dd1909ba8d5bbce16e651eac20aecf2b03e09ac2f05b676d34b66b4a11ea9`.
+The only excerpt conflict was regex formatting and the shifted end of
+the excerpt. Claude found no blocker in that text. Checked the shadow
+question against the bundled source in [S8-432](poll-spans.md).
+The descendant combinator walks parentElementOrShadowHostInContext,
+and _queryCSS visits light DOM before open roots. Keep the matches
+guard against an inconsistent querySelector. Still to exercise in a
+browser are changed DOM methods, slots, closed roots and the cost of a
+miss across many hosts. Fingerprints are diagnostics only.
 
 ## Executed from D:/Projects/testence-s873
 

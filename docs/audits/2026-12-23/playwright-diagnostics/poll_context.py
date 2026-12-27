@@ -1,6 +1,7 @@
 """Read sanitized S8-375 ledgers and timers only. No driver or project imports."""
 
 import json
+import re
 import sys
 from collections import Counter
 from hashlib import sha256
@@ -16,6 +17,21 @@ SYNC = {
     ("banquets.ru.core-465", "default", "s143"): (839, 1),
 }
 ARCHIVES = tuple("s8295-ch" + tag + "-pairedcss" for tag in ("y", "z", "aa", "ab", "ac", "ad"))
+FAMILIES = {"summary total": 65, "section row": 23, "first metric": 14}
+Position = tuple[str, str, str]
+
+
+def family(target):
+    """Fixed groups from the archived steps. Never emit target text as a label."""
+    if target == "css='.banquet-summary .banquet-total dd'":
+        return "summary total"
+    if target == "css='.serving-metrics > span:first-child strong'":
+        return "first metric"
+    if re.fullmatch(
+        r"""css='section:has\(>h2:text-is\("[^"\\\r\n]+"\)\) \.banquet-row > span'""", target
+    ):
+        return "section row"
+    return None
 
 
 def sync_step(event):
@@ -26,6 +42,7 @@ class Context(NamedTuple):
     immediate: tuple | None
     source: tuple | None
     binding: tuple
+    family: str | None = None
 
     @property
     def label(self):
@@ -95,13 +112,13 @@ def read_steps(events, clocks, run, *, require_totals=False, measurements=None):
     seen = set()
     proofs = set()
     workers = set()
-    stack = []
-    children = Counter()
-    result = {}
+    stack: list[tuple[str, list[dict]]] = []
+    children: Counter[tuple[str, str]] = Counter()
+    result: dict[Position, Wait] = {}
     previous = source = None
     last = 0
     rows = iter(clocks)
-    items = []
+    items: list[Wait] = []
     group = None
     for e in events:
         kind = e["kind"]
@@ -185,7 +202,8 @@ def read_steps(events, clocks, run, *, require_totals=False, measurements=None):
         for calls, ns, errors in ops.values():
             assert positive(ns) <= own and type(errors) is int and 0 <= errors <= positive(calls)
         method = (e.get("operation") or {}).get("method")
-        binding = None
+        binding: tuple | None = None
+        shape = None
         if sync_step(e):
             assert "operation" not in e and not checks and not e["children"] and e["status"] == "ok"
             assert set(ops) == {"send", "evaluate"}
@@ -212,6 +230,7 @@ def read_steps(events, clocks, run, *, require_totals=False, measurements=None):
             expected = check["expected"]
             assert expected["exact"] is True and isinstance(expected["text"], str)
             assert isinstance(expected["target"], str) and expected["target"]
+            shape = family(expected["target"])
             assert check["actual"]["target"] == expected["target"]
             assert check["actual"]["matched"] is True and check["diff"] is None
             expected_digest = sha256(json.dumps(expected, sort_keys=True).encode()).digest()
@@ -226,12 +245,12 @@ def read_steps(events, clocks, run, *, require_totals=False, measurements=None):
                 expected_digest,
             )
         if binding is not None:
-            key = e["case_id"], e["variant_id"], step
-            assert key not in result
+            position = e["case_id"], e["variant_id"], step
+            assert position not in result
             calls, ns, errors = ops["send"]
             assert calls == errors + 1
-            result[key] = Wait(seq, Context(previous, source, binding), calls, ns, own)
-            items.append(result[key])
+            result[position] = Wait(seq, Context(previous, source, binding, shape), calls, ns, own)
+            items.append(result[position])
         # A wrapper's timer excludes its children. The clock gives an unordered
         # set of commands, never the order of operations inside that step.
         previous = step, method
@@ -260,6 +279,7 @@ def series(suite, folder, *, measurements=None):
             measurements=measurements,
         )
     assert SYNC.keys() <= steps.keys() and len(steps) == 475 + len(SYNC)
+    assert Counter(w.context.family for w in steps.values() if w.context.family) == FAMILIES
     return steps
 
 
@@ -274,7 +294,7 @@ def align(reference, current):
 
 
 def history(suite, root):
-    runs = []
+    runs: list[dict[Position, Wait]] = []
     for name in ARCHIVES:
         steps = series(suite, root / name.removesuffix("-pairedcss") / name)
         if runs:
@@ -287,12 +307,16 @@ def history(suite, root):
 
 def cohorts(steps, baseline):
     assert set(baseline) == steps.keys() - SYNC.keys()
-    groups = {"repeated": [], "single": [], "variable": []}
+    groups: dict[str, list[Position]] = {"repeated": [], "single": [], "variable": []}
     for key, n in baseline.items():
         group = {6: "repeated", 0: "single"}.get(n, "variable")
         groups[group].append(key)
         if n == 6:
             groups.setdefault("repeated / " + steps[key].context.label, []).append(key)
+        if label := steps[key].context.family:
+            groups.setdefault("CSS / " + label, []).append(key)
+            if n == 6 and steps[key].context.label == "click":
+                groups.setdefault("CSS repeated after click / " + label, []).append(key)
     if extra := [k for k in steps if k in SYNC]:
         groups["sync only"] = extra
     return groups

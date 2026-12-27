@@ -22,18 +22,24 @@ const listener = {
     if (meta.type !== "Frame" || meta.method !== "waitForSelector") return;
     const id = /^call@(\d+)$/.exec(meta.id);
     const p = meta.params;
+    // The pinned Python binding only sends this flag for the text wait
+    // under observation. Other frame waits must not inflate the totals.
+    if (p.omitReturnValue !== true) return;
     const row = {
       id: id ? Number(id[1]) : null,
       strict: p.strict === true, visible: p.state === "visible", omit: p.omitReturnValue === true,
-      budget: null, backoff: null, loops: 0, polls: 0, ok: null, late: 0
+      budget: null, backoff: null, loops: 0, polls: 0, ok: null, late: 0,
+      spans: [], elapsedNs: null, abortNs: null
     };
-    active.set(meta, {row, start: process.cpuUsage()});
+    active.set(meta, {row, start: process.cpuUsage(), origin: process.hrtime.bigint()});
     rows.push(row);
   },
   onAfterCall(_, meta) {
     const sample = active.get(meta);
     if (!sample) return;
-    const {row, start} = sample;
+    const {row, start, origin} = sample;
+    row.elapsedNs = Number(process.hrtime.bigint() - origin);
+    sample.detach?.();
     const cpu = process.cpuUsage(start);
     row.cpuUs = cpu.user + cpu.system;
     row.ok = !meta.error;
@@ -52,16 +58,51 @@ function observe(frame) {
   const retry = frame.retryWithProgressAndTimeouts;
   if (typeof retry !== "function") throw Error("Unexpected frame");
   frame.retryWithProgressAndTimeouts = function (progress, delays, action) {
-    const row = active.get(progress.metadata)?.row;
-    if (!row) return retry.call(this, progress, delays, action);
+    const sample = active.get(progress.metadata);
+    if (!sample) return retry.call(this, progress, delays, action);
+    const {row, origin} = sample;
     row.loops++;
     row.budget = progress.timeout;
     row.backoff = [...delays];
-    // Preserve this, callback arguments and promise identity. Do not await or reschedule.
+    // ProgressController signals cancellation synchronously, before the
+    // pending race rejects and onAfterCall observes dispatcher cleanup.
+    const abort = () => {
+      row.abortNs = Number(process.hrtime.bigint() - origin);
+      const last = row.spans.at(-1);
+      if (last && last[1] === null) {
+        last[1] = row.abortNs;
+        last[2] = "cut";
+      }
+    };
+    if (progress.signal.aborted) abort();
+    else {
+      progress.signal.addEventListener("abort", abort, {once: true});
+      sample.detach = () => progress.signal.removeEventListener("abort", abort);
+    }
+    // Monitor settlement on a side branch. Return the original promise to
+    // Playwright. No selector, node or rejection payload is retained.
     return retry.call(this, progress, delays, function (...args) {
-      if (row.ok === null) row.polls++;
-      else row.late++;
-      return action.apply(this, args);
+      if (row.ok !== null || row.abortNs !== null) {
+        row.late++;
+        return action.apply(this, args);
+      }
+      row.polls++;
+      const span = [Number(process.hrtime.bigint() - origin), null, null];
+      row.spans.push(span);
+      const again = args[1];
+      function finish(kind) {
+        if (span[1] !== null) return;
+        span[1] = Number(process.hrtime.bigint() - origin);
+        span[2] = kind;
+      }
+      try {
+        const result = action.apply(this, args);
+        result.then(value => finish(value === again ? "retry" : "return"), () => finish("error"));
+        return result;
+      } catch (error) {
+        finish("error");
+        throw error;
+      }
     });
   };
 }

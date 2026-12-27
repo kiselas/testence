@@ -20,6 +20,52 @@ def integer(value, minimum=0):
     return value
 
 
+def phases(row, status, host_ns):
+    """Partition driver wall time. Callback spans include prechecks and browser traffic."""
+    duration = integer(row["elapsedNs"], 1)
+    assert duration <= integer(host_ns, 1) and duration <= 2**53 - 1
+    spans = row["spans"]
+    assert type(spans) is list and len(spans) == integer(row["polls"], 1)
+    assert status in ("ok", "timeout", "error")
+    costs = Counter(driver_ns=duration, outside_driver_ns=host_ns - duration)
+    abort = row["abortNs"]
+    if abort is not None:
+        assert status != "ok" and integer(abort) <= duration
+        costs["aborts"] = 1
+        costs["after_abort_ns"] = duration - abort
+    else:
+        assert status != "timeout"
+    limit = duration if abort is None else abort
+    previous = 0
+    for i, span in enumerate(spans):
+        assert type(span) is list and len(span) == 3
+        begin, end, kind = span
+        assert previous <= integer(begin) <= integer(end) <= limit
+        last = i == len(spans) - 1
+        assert kind in ("retry", "error", "return", "cut")
+        if kind == "cut":
+            assert last and end == abort
+        if kind == "return":
+            assert last and status == "ok"
+        if last and status == "ok":
+            assert kind == "return"
+        if i == 0:
+            costs["setup_ns"] = begin
+        else:
+            gap = begin - previous
+            costs["gap_ns"] += gap
+            if not row["backoff"]:
+                costs["gap_without_timer_ns"] += gap
+        costs["callback_ns"] += end - begin
+        costs[kind + "_ns"] += end - begin
+        costs[kind + "_polls"] += 1
+        previous = end
+    costs["tail_ns"] = duration - previous
+    assert costs["after_abort_ns"] <= costs["tail_ns"]
+    assert sum(costs[k] for k in ("setup_ns", "callback_ns", "gap_ns", "tail_ns")) == duration
+    return costs
+
+
 def join(host, driver, run, mode, expected):
     assert host["run"] == run and host["mode"] == mode and mode in ("split", "paced")
     assert re.fullmatch("[a-f0-9]{32}", host["session"]) and driver["session"] == host["session"]
@@ -34,7 +80,7 @@ def join(host, driver, run, mode, expected):
     for (seq, outcome), (actual, calls) in zip(expected.items(), host["rows"], strict=True):
         assert integer(actual, 1) == seq and seq not in results and calls
         prefix = (15, 85, 100, 100) if mode == "split" else (100, 100, 100)
-        totals = Counter()
+        totals: Counter[str] = Counter()
         for i, (budget, ids, elapsed, status) in enumerate(calls):
             if i < len(prefix):
                 assert budget == prefix[i]
@@ -42,7 +88,8 @@ def join(host, driver, run, mode, expected):
             (key,) = ids
             assert integer(key, 1) > previous
             previous = key
-            row = by_id[key]
+            assert key in by_id
+            row = by_id.pop(key)
             assert all(row[field] is True for field in ("strict", "visible", "omit"))
             assert integer(row["loops"]) == 1 and integer(row["late"]) == 0
             assert row["ok"] is (status == "ok")
@@ -58,21 +105,39 @@ def join(host, driver, run, mode, expected):
             totals["host_ns"] += integer(elapsed, 1)
             totals["cpu_us"] += integer(row["cpuUs"])
             totals["polls"] += integer(row["polls"], 1)
+            totals.update(phases(row, status, elapsed))
             if not row["backoff"]:
                 totals["extra_polls_without_timer"] += row["polls"] - 1
         results[seq] = totals
+    assert not by_id, "unmatched driver command"
     return results
+
+
+def partition_ms(totals):
+    """Five disjoint wall times. CPU and partial-poll counters overlap these."""
+    assert totals["host_ns"] == totals["driver_ns"] + totals["outside_driver_ns"]
+    assert totals["polls"] == sum(totals[k + "_polls"] for k in ("return", "retry", "cut", "error"))
+    assert totals["callback_ns"] == sum(
+        totals[k + "_ns"] for k in ("return", "retry", "cut", "error")
+    )
+    parts = ("setup", "callback", "gap", "tail", "outside_driver")
+    assert sum(totals[k + "_ns"] for k in parts) == totals["host_ns"]
+    assert totals["after_abort_ns"] <= totals["tail_ns"]
+    return {k: round(totals[k + "_ns"] / 1e6, 3) for k in parts}
 
 
 def describe(label, rows):
     assert rows
-    totals = Counter()
+    totals: Counter[str] = Counter()
     for item in rows:
         totals.update(item)
+    parts = partition_ms(totals)
     times = sorted(r["host_ns"] / 1e6 for r in rows)
     print(
         label,
         len(rows),
+        "wall ms",
+        parts,
         dict(totals),
         "p50/p95 ms",
         round(median(times), 3),
@@ -83,7 +148,7 @@ def describe(label, rows):
 def reconcile_host(measurements, records):
     seen = set()
     for seqs, probes in measurements:
-        calls = Counter()
+        calls: Counter[str] = Counter()
         for seq in seqs:
             assert seq not in seen
             seen.add(seq)
@@ -98,7 +163,7 @@ def reconcile_host(measurements, records):
 
 def field(suite, folder, mode):
     assert mode in ("plain", "split", "paced")
-    measurements = []
+    measurements: list[tuple[tuple[int, ...], dict[str, int]]] = []
     steps = series(suite, folder, measurements=measurements)
     if measurements or mode != "plain" or folder.name not in ARCHIVES:
         assert len(measurements) == 24

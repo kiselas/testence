@@ -39,6 +39,11 @@ def corrupt(host, driver, folder, mode, expected):
         "budget",
         "omit",
         "backoff",
+        "span",
+        "clock",
+        "end",
+        "unmatched",
+        "abort",
     ):
         h, d = deepcopy(host), deepcopy(driver)
         first = h["rows"][0]
@@ -62,6 +67,16 @@ def corrupt(host, driver, folder, mode, expected):
             row["budget"] += 1
         elif fault == "omit":
             row["omit"] = False
+        elif fault == "span":
+            row["spans"].pop()
+        elif fault == "clock":
+            row["elapsedNs"] = call[2] + 1
+        elif fault == "end":
+            row["spans"][-1][1] = row["elapsedNs"] + 1
+        elif fault == "unmatched":
+            d["rows"].append(dict(row, id=max(r["id"] for r in d["rows"]) + 1))
+        elif fault == "abort":
+            row["abortNs"] = row["elapsedNs"] + 1
         else:
             row["backoff"].append(100)
         try:
