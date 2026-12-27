@@ -13,22 +13,31 @@ import session_scale as fixture  # noqa: E402
 BUTTONS = [f"#catalog > .dish{n} > button" for n in (12, 54, 93)]
 
 
-def configure(capture, eager, *, catalog=None):
+def configure(capture, eager, *, catalog=None, reverse=False):
     plan = fixture.PLAN
+    if reverse:
+        plan["id"] = "session.scale.reverse"
+    expected = "93,54,12" if reverse else "12,54,93"
     plan["scenarios"][0]["claims"].insert(0, "selection")
     plan["claims"].append(
         dict(id="selection", statement="Select the three items in order", oracles=["ui"])
     )
     plan["assertions"].append(
-        dict(id="a.selection", claim_id="selection", oracle="ui", expected="12,54,93")
+        dict(id="a.selection", claim_id="selection", oracle="ui", expected=expected)
     )
     actions = plan["x-testence-ui"]["a.visible"]["actions"]
-    clicks = [dict(method="click", target=f"css={selector!r}") for selector in BUTTONS]
+    buttons = BUTTONS[::-1] if reverse else BUTTONS
+    clicks = [dict(method="click", target=f"css={selector!r}") for selector in buttons]
     actions[1:1] = clicks
     plan["x-testence-ui"]["a.selection"] = dict(
         check="expect_text", target="testid='selection'", actions=actions[:-1]
     )
     fixture.TEST = (HERE / "case.py").read_text(encoding="utf-8")
+    if reverse:
+        assert fixture.TEST.count("(12, 54, 93)") == 1 and fixture.TEST.count('"12,54,93"') == 2
+        fixture.TEST = fixture.TEST.replace("(12, 54, 93)", "(93, 54, 12)").replace(
+            '"12,54,93"', '"93,54,12"'
+        )
     page = catalog if catalog is not None else (HERE / "catalog.html").read_text(encoding="utf-8")
     page = page.replace("CAPTURE", "true " if capture else "false").replace(
         "EAGER", "true " if eager else "false"
@@ -56,17 +65,18 @@ def configure(capture, eager, *, catalog=None):
     return selections
 
 
-def run(path, mode, *, catalog=None, channel=None, cases=12):
+def run(path, mode, *, catalog=None, channel=None, cases=12, reverse=False):
     assert mode in ("eager", "late", "plain-eager", "plain-late")
     capture = not mode.startswith("plain-")
-    selections = configure(capture, mode.endswith("eager"), catalog=catalog)
+    selections = configure(capture, mode.endswith("eager"), catalog=catalog, reverse=reverse)
     if capture:
         os.environ["LAB44_DIR"] = str(path)
         os.environ["LAB44_METER"] = (LAB44 / "meter.cjs").as_posix()
         source = (LAB44 / "probe.py").read_text(encoding="utf-8")
         check = """assert params["selector"] == 'internal:role=button[name="Save"s]' """
         assert source.count(check.rstrip()) == 1
-        selectors = [*BUTTONS, 'internal:role=button[name="Save"s]']
+        buttons = BUTTONS[::-1] if reverse else BUTTONS
+        selectors = [*buttons, 'internal:role=button[name="Save"s]']
         # Only the three fixed CSS buttons and Save may be clicked, in order.
         probe = source.replace(
             check.rstrip(),

@@ -50,7 +50,11 @@ def trace(py, node):
                 seek=states[2] - a,
                 states=states[3] - states[2],
                 after=b - states[3],
+                until_mouse=mouse[0][2] - states[3],
                 mouse=mouse[-1][3] - mouse[0][2],
+                mouse_sum=sum(r[3] - r[2] for r in mouse),
+                mouse_tail=max(r[3] for r in mouse) - mouse[-1][3],
+                finish=b - mouse[-1][3],
                 queries=len(queries),
                 gaps=gaps,
                 query=sum(r[3] - r[2] for r in queries),
@@ -69,10 +73,10 @@ def trace(py, node):
     return clicks
 
 
-def marks(triple, events, delay):
+def marks(triple, events, delay, *, ids=IDS):
     previous = None
     common = None
-    for dish, row, event in zip(IDS, triple, events, strict=True):
+    for dish, row, event in zip(ids, triple, events, strict=True):
         seen, trusted, visible, down, click, data = event
         assert trusted is visible is True
         assert row["window"][0] <= seen <= row["window"][1]
@@ -96,7 +100,9 @@ def marks(triple, events, delay):
         )
 
 
-def orders(path, mode, *, read_node=read, cases=12):
+def orders(path, mode, *, read_node=read, cases=12, ids=IDS):
+    assert ids in (IDS, IDS[::-1])
+    targets = TARGETS if ids == IDS else [*TARGETS[2::-1], TARGETS[-1]]
     result = read(path / "result.json")
     assert result["run_id"] == "session-" + path.name
     assert (
@@ -139,7 +145,7 @@ def orders(path, mode, *, read_node=read, cases=12):
             selected = [r for r in rows if (r.get("operation") or {}).get("method") == "click"]
             assert len(selected) == 2 * len(TARGETS)
             begin, end = selected[::2], selected[1::2]
-            assert [r["target"] for r in begin] == TARGETS
+            assert [r["target"] for r in begin] == targets
             (waits,) = [r["by_op"] for r in rows if r["kind"] == "test.waits"]
             assert "click(fast)" not in waits and waits["click"]["n"] == 4
             assert waits["click"]["outcomes"] == {"ok": {"n": 4, "ms": waits["click"]["ms"]}}
@@ -147,7 +153,7 @@ def orders(path, mode, *, read_node=read, cases=12):
             delay = 0 if mode.endswith("eager") else (18, 36, 70)[number % 3]
             four = details[4 * i : 4 * i + 4] if captured else [{} for _ in range(4)]
             if captured:
-                marks(four[:3], node["frames"][3 * i : 3 * i + 3], delay)
+                marks(four[:3], node["frames"][3 * i : 3 * i + 3], delay, ids=ids)
                 assert sum(r["wire"] for r in four) <= waits["click"]["ms"] + 0.1
             for index, (left, right, row) in enumerate(zip(begin, end, four, strict=True), 1):
                 assert left["kind"] == "step.start" and not left.get("weakenings")

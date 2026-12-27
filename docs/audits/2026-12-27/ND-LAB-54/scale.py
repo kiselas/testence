@@ -18,7 +18,7 @@ SIZES = (12, 96)
 PAIRS = 6
 
 
-def check(path, n, channel):
+def check(path, n, channel, *, traced=False):
     data = json.loads((path / "result.json").read_bytes())
     assert data["channel"] == CHANNELS[channel]
     assert data["run_id"] == "session-" + path.name
@@ -34,7 +34,8 @@ def check(path, n, channel):
     assert not close["deadline_exceeded"] and not close["missing_duration"]
     assert len(list(path.glob("*.browser"))) == 4
     for i in range(4):
-        assert (path / f"gw{i}.browser").read_text() == BINARY[channel]
+        stamp = f"node-gw{i}.json.browser" if traced else f"gw{i}.browser"
+        assert (path / stamp).read_text() == BINARY[channel]
     return data
 
 

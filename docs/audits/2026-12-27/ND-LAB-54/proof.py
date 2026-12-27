@@ -9,21 +9,28 @@ from scale import HERE, check
 
 sys.path.insert(0, str(HERE.parent / "ND-LAB-53"))
 from contract import declarations, encode  # noqa: E402
-from measure import orders, read_raw_run  # noqa: E402
+from measure import IDS, orders, read_raw_run  # noqa: E402
 
 CLAIMS = ("selection", "visible", "stored")
-APPROVED = encode(
-    [
-        dict(id="a.visible", claim_id="visible", oracle="ui", required=True, expected="Saved"),
-        dict(id="a.stored", claim_id="stored", oracle="api", required=True),
-        dict(
-            id="a.selection", claim_id="selection", oracle="ui", required=True, expected="12,54,93"
-        ),
-    ]
-)
 
 
-def evidence(rows, number, url):
+def approved(selection):
+    return encode(
+        [
+            dict(id="a.visible", claim_id="visible", oracle="ui", required=True, expected="Saved"),
+            dict(id="a.stored", claim_id="stored", oracle="api", required=True),
+            dict(
+                id="a.selection",
+                claim_id="selection",
+                oracle="ui",
+                required=True,
+                expected=selection,
+            ),
+        ]
+    )
+
+
+def evidence(rows, number, url, *, choice="12,54,93"):
     starts = [e for e in rows if e["kind"] == "step.start"]
     ends = [e for e in rows if e["kind"] == "step.end"]
     assert (
@@ -48,9 +55,12 @@ def evidence(rows, number, url):
         for s, e in zip(starts, ends, strict=True)
     )
     assert all(x["seq"] < y["seq"] for x, y in zip(ends, starts[1:]))
+    buttons = [ends[i]["fingerprint"] for i in (4, 5, 6, 8)]
+    assert all(f and f["tag"] == f["role"] == "button" for f in buttons)
+    assert [f["text"] for f in buttons] == [*(f"Add {n}" for n in choice.split(",")), "Save"]
     selection, visible, stored = [e for e in rows if e["kind"] == "assertion"]
     for item, label, text, i in (
-        (selection, "selection", "12,54,93", 7),
+        (selection, "selection", choice, 7),
         (visible, "message", "Saved", 9),
     ):
         target = f"testid='{label}'"
@@ -70,7 +80,7 @@ def evidence(rows, number, url):
     assert before["seq"] < starts[0]["seq"] and ends[-1]["seq"] < final["seq"] < oracle["seq"]
     assert oracle["seq"] < stored["seq"] < delete["seq"] < empty["seq"]
     assert before["response"]["body"] == empty["response"]["body"] == {"order": None}
-    expected = {"order": f"order-{number}", "selection": "12,54,93"}
+    expected = {"order": f"order-{number}", "selection": choice}
     assert final["response"]["body"] == expected
     assert oracle["observation"]["attempts"] == 1 and oracle["ok"] is True
     for item in (oracle, stored):
@@ -81,15 +91,22 @@ def evidence(rows, number, url):
     return [e["duration_ms"] for e in ends]
 
 
-def inspect(path, n, channel):
-    data = check(path, n, channel)
+def inspect(path, n, channel, *, ids=IDS, read_node=None, details=None):
+    traced = read_node is not None
+    data = check(path, n, channel, traced=traced)
+    choice = ",".join(map(str, ids))
     for name, file in (("test", "test_save.py"), ("plan", "plan.json")):
         assert data[name + "_sha256"] == hashlib.sha256((path / file).read_bytes()).hexdigest()
-    clicks, identity, timing = orders(path, "plain-eager", cases=n)
+    if traced:
+        clicks, identity, timing = orders(path, "eager", cases=n, ids=ids, read_node=read_node)
+    else:
+        clicks, identity, timing = orders(path, "plain-eager", cases=n, ids=ids)
     assert sorted(row["order"] for row in clicks if row["index"] == 1) == list(range(n))
     events = read_raw_run(path / "runs" / data["run_id"])
     names = [f"test_save.py::test_save[{i}]" for i in range(n)]
-    bindings = declarations(events, APPROVED, nodes=names, project="session-scale", claims=CLAIMS)
+    bindings = declarations(
+        events, approved(choice), nodes=names, project="session-scale", claims=CLAIMS
+    )
     url = json.loads((path / "testence.json").read_bytes())["base_url"] + "/state"
     starts = defaultdict(list)
     by_proof = defaultdict(list)
@@ -114,7 +131,7 @@ def inspect(path, n, channel):
             (end,) = [e for e in rows if e["kind"] == "test.end"]
             assert end["status"] == "passed"
             number = int(start["test"].split("[")[-1][:-1])
-            steps = evidence(rows, number, url)
+            steps = evidence(rows, number, url, choice=choice)
             phases = {}
             for e in rows:
                 key = e.get("lifecycle_phase") or (
@@ -149,4 +166,6 @@ def inspect(path, n, channel):
         startup=[e["duration_ms"] for e in lifecycle["browser.worker_start"]],
         shutdown=[e["duration_ms"] for e in lifecycle["browser.worker_close"]],
     )
+    if details is not None:
+        details.extend(clicks)
     return records, metrics, (identity, bindings), timing
