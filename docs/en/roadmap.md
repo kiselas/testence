@@ -1,5 +1,12 @@
 # Roadmap
 
+## [S8-406. Ledger parsing and missing wait totals](../audits/2026-12-23/playwright-diagnostics/ledger-strings.md)
+
+Kept the current parser. A single pass with a temporary dictionary saved
+3.9% on two large archives and cost 9.4% on six NextDish archives. Five
+test modules now pass extended type checks. Run those controls in pytest
+and review the payload types for required and simultaneous assertions next.
+
 ## S8-405. Comparing recorded network activity
 
 [Timing comparisons](../audits/2026-12-23/playwright-diagnostics/network-comparison.md) now include writes, mock and WebSocket gate

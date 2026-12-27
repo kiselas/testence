@@ -14,6 +14,7 @@ from testence.triage.heal import propose
 
 KNOWN = {"role": "heading", "tag": "h4", "text": "Orders", "id": "orders", "classes": ["panel"]}
 OLD = Target("css", "#previous")
+HEADING = Target("role", "heading", name="Orders")
 ROLE = {"kind": "role", "value": "heading", "name": "Orders"}
 ROW = {"target": ROLE, "fingerprint": KNOWN}
 
@@ -64,10 +65,12 @@ def test_repeated_addresses_keep_ambiguity_and_a_fresh_next_scan(count):
     engine.candidate_elements.return_value = [dict(ROW, target=dict(ROLE)) for _ in range(5)]
     engine.count.side_effect = [count, 1]
     proposal = propose(engine, "review", OLD, KNOWN)
+    assert proposal is not None
     assert proposal.ambiguous and proposal.runner_up == proposal.score == 1
     assert len(proposal.considered) == 5 and f"matches {count} elements" in proposal.rationale
-    engine.count.assert_called_once_with(Target(**ROLE))
+    engine.count.assert_called_once_with(HEADING)
     again = propose(engine, "review", OLD, KNOWN)
+    assert again is not None
     assert again.ambiguous and "matches " not in again.rationale
     assert engine.count.call_count == engine.candidate_elements.call_count == 2
 
@@ -80,8 +83,13 @@ def test_unique_alternative_still_checked_once_within_top_five():
     engine.candidate_elements.return_value = [dict(ROW, target=dict(a)) for a in addresses]
     engine.count.side_effect = [2, 2, 1]
     proposal = propose(engine, "review", OLD, KNOWN)
+    assert proposal is not None
     assert proposal.new_target == unique and proposal.ambiguous
-    assert engine.count.call_args_list == [call(Target(**a)) for a in (ROLE, other, unique)]
+    assert engine.count.call_args_list == [
+        call(HEADING),
+        call(Target("role", "heading", name="Yesterday")),
+        call(Target("role", "heading", name="Today")),
+    ]
     assert [r["target"] for r in proposal.considered] == addresses
 
 
@@ -111,14 +119,17 @@ def test_unconfirmed_match_is_ambiguous(result):
     engine.candidate_elements.return_value = [ROW]
     engine.count.side_effect = [result]
     suggestion = propose(engine, "review", OLD, KNOWN)
+    assert suggestion is not None
     assert suggestion.ambiguous and "uniqueness could not be verified" in suggestion.rationale
     assert "private" not in suggestion.rationale
-    engine.count.assert_called_once_with(Target(**ROLE))
+    engine.count.assert_called_once_with(HEADING)
 
 
 def test_engine_without_count_keeps_an_explicitly_unconfirmed_hint():
-    engine = SimpleNamespace(candidate_elements=lambda: [ROW])
+    engine = Mock(spec_set=["candidate_elements"])
+    engine.candidate_elements.return_value = [ROW]
     suggestion = propose(engine, "review", OLD, KNOWN)
+    assert suggestion is not None
     assert suggestion.ambiguous and suggestion.new_target == ROLE
 
 
@@ -138,7 +149,7 @@ def test_engine_without_count_keeps_an_explicitly_unconfirmed_hint():
 def test_malformed_adapter_row_invalidates_the_entire_set(bad):
     engine = Mock()
     engine.candidate_elements.return_value = [ROW, bad]
-    report = {}
+    report: dict[str, object] = {}
     assert propose(engine, "review", OLD, KNOWN, diagnostics=report) is None
     assert report == {"candidate_scan": "invalid"}
     engine.count.assert_not_called()
@@ -151,7 +162,7 @@ def test_malformed_adapter_row_invalidates_the_entire_set(bad):
 def test_invalid_scores_cannot_win_or_imply_deletion(monkeypatch, response):
     engine = Mock()
     engine.candidate_elements.return_value = [ROW]
-    report = {}
+    report: dict[str, object] = {}
     monkeypatch.setattr(kernels, "score_candidates", Mock(side_effect=[response]))
     assert propose(engine, "review", OLD, KNOWN, diagnostics=report) is None
     assert report == {
@@ -170,10 +181,11 @@ def test_summary_reset_and_equivalent_css_targets():
         CandidateScanFailure("limit"),
     ]
     engine.count.return_value = 2
-    report = {"unchanged": True}
+    report: dict[str, object] = {"unchanged": True}
     proposal = propose(engine, "review", OLD, KNOWN, diagnostics=report)
+    assert proposal is not None
     assert proposal.ambiguous and report["candidate_count"] == 2
-    engine.count.assert_called_once_with(Target(**address))
+    engine.count.assert_called_once_with(Target("css", "#new"))
     assert propose(engine, "review", OLD, KNOWN, diagnostics=report) is None
     assert report == {"unchanged": True, "candidate_scan": "limit"}
     assert propose(engine, "review", OLD, None, diagnostics=report) is None
@@ -195,28 +207,28 @@ def test_pack_marks_unavailable_scan_without_publishing_a_false_verdict(
     engine = PlaywrightCdpEngine()
     engine._page = Mock()
     engine._page.evaluate.side_effect = [data]
-    engine._testence_state = {}
+    state: dict[str, bool] = {}
+    monkeypatch.setattr(engine, "_testence_state", state, raising=False)
     failure = SimpleNamespace(target=OLD, intent="review")
     store = Mock()
     store.get.return_value = KNOWN
-    item = SimpleNamespace(
+    item = Mock(
+        spec=pytest.Item,
         stash={
             pytest_plugin._ENGINE_KEY: engine,
             pytest_plugin._ACTIONS_KEY: SimpleNamespace(last_failure=failure),
             pytest_plugin._FINGERPRINTS_KEY: store,
-        }
+        },
     )
     writer = Mock(run_dir=tmp_path)
     pack = Mock(return_value=tmp_path / "evidence")
     monkeypatch.setattr(pytest_plugin, "assemble_pack", pack)
-    assert (
-        pytest_plugin._failure_pack(item, SimpleNamespace(writer=writer), "case", "original")
-        == "evidence"
-    )
+    lifecycle = Mock(spec=pytest_plugin._LifecycleState, writer=writer)
+    assert pytest_plugin._failure_pack(item, lifecycle, "case", "original") == "evidence"
     receipt = item.stash[pytest_plugin._CAPTURE_KEY]
     assert receipt["status"] == "saved" and receipt["candidate_scan"] == reason
     assert "private" not in repr(receipt)
-    assert engine._testence_state["any_failed"]
+    assert state["any_failed"]
     assert pack.call_args.kwargs["error"] == "original"
     if reason == "complete":
         assert (
@@ -232,6 +244,7 @@ def test_successful_empty_scan_retains_deletion_hint():
     engine._page = Mock()
     engine._page.evaluate.return_value = []
     proposal = propose(engine, "review", OLD, KNOWN)
+    assert proposal is not None
     assert proposal.verdict_hint == "real_bug" and proposal.new_target is None
 
 
@@ -277,8 +290,9 @@ def test_identical_names_on_different_levels_are_ambiguous(browser):
     rows = browser.candidate_elements()
     assert [r["fingerprint"]["tag"] for r in rows] == ["h2", "h4", "h6"]
     proposal = propose(browser, "review", OLD, rows[1]["fingerprint"])
+    assert proposal is not None
     assert proposal.ambiguous and "matches 3 elements" in proposal.rationale
-    browser.expect_count(Target(**ROLE), 3)
+    browser.expect_count(HEADING, 3)
     browser.expect_count(OLD, 0)
 
 
@@ -301,9 +315,10 @@ def test_cutoff_cannot_hide_a_late_twin(browser, count):
         page.evaluate("document.body.insertAdjacentHTML('beforeend','<h6>Orders</h6>')")
     rows = browser.candidate_elements()
     if count == 2001:
-        assert isinstance(rows, CandidateScanFailure) and rows == []
+        assert isinstance(rows, CandidateScanFailure)
         assert rows.reason == "limit"
+        assert rows == []
         assert propose(browser, "review", OLD, KNOWN) is None
-        browser.expect_count(Target(**ROLE), 2)
+        browser.expect_count(HEADING, 2)
     else:
         assert len(rows) == count and rows[0]["target"] == ROLE

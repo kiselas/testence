@@ -3,6 +3,7 @@
 import json
 import time
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -34,6 +35,12 @@ def payload(*entries):
     )
 
 
+def complete_wait_row(outcomes: list[WaitOutcomes]) -> dict[str, Any]:
+    row = wait_row(outcomes, complete=True)
+    assert row is not None, "A complete wait ledger must retain its totals"
+    return row
+
+
 def observed(event):
     result = WaitOutcomes()
     result.observe(event)
@@ -57,7 +64,7 @@ def test_probe_count_and_elapsed_host_time(monkeypatch, ready, trace, budget, ca
     assert actual == calls
     assert entry["visibility_probes"] == prefix
     assert secondary_waits.summary(entry)["visibility_probes"] == prefix
-    summary = wait_row([observed(payload(entry))], complete=True)
+    summary = complete_wait_row([observed(payload(entry))])
     assert summary["ok"] == {"n": 1, "ms": ready} and summary["failed"]["n"] == 0
     probes = summary["visibility_probes"]
     assert probes["calls"] == len(calls) and probes["timeouts"] == len(calls) - 1
@@ -76,7 +83,11 @@ def test_error_cannot_supply_a_successful_measurement(monkeypatch, reason):
     p = Probe(monkeypatch, ready=130)
     errors = (AssertionError, Error)
     if reason == "rewrite":
-        p.engine._response_rewrites = SimpleNamespace(check=Mock(side_effect=Error("rewrite")))
+        monkeypatch.setattr(
+            p.engine,
+            "_response_rewrites",
+            SimpleNamespace(check=Mock(side_effect=Error("rewrite"))),
+        )
     elif reason == "deadline":
         p.ready = None
     else:
@@ -97,7 +108,7 @@ def test_error_cannot_supply_a_successful_measurement(monkeypatch, reason):
         assert p.budgets == [100, 100]
     (entry,) = p.engine.wait_ledger()
     assert not entry["ok"] and "visibility_probes" not in entry
-    summary = wait_row([observed(payload(entry))], complete=True)
+    summary = complete_wait_row([observed(payload(entry))])
     assert "visibility_probes" not in summary and summary["failed"]["n"] == 1
 
 
@@ -161,10 +172,10 @@ def test_corrupt_group_does_not_leak_or_supply_a_partial_breakdown(monkeypatch, 
     event["by_op"]["expect_visible"]["visibility_probes"][key] = value
     bad = observed(event)
     for pair in ([good, bad], [bad, good]):
-        row = wait_row(pair, complete=True)
+        row = complete_wait_row(pair)
         assert "visibility_probes" not in row and "private" not in json.dumps(row)
         assert row["ok"] == dict(n=2, ms=460.0) and "deadlines" in row
-    assert wait_row([good], complete=True)["visibility_probes"]["calls"] == 3
+    assert complete_wait_row([good])["visibility_probes"]["calls"] == 3
     assert wait_row([good], complete=False) is None
 
 
@@ -183,7 +194,7 @@ def test_secondary_waits_only_carry_trusted_fields(monkeypatch, changes):
     _, entry = measure(monkeypatch)
     changed = {**entry, **changes}
     assert "visibility_probes" not in secondary_waits.summary(changed)
-    assert "visibility_probes" not in wait_row([observed(payload(changed))], complete=True)
+    assert "visibility_probes" not in complete_wait_row([observed(payload(changed))])
 
 
 def test_experimental_pair_keeps_total_budget_and_first_read(monkeypatch):

@@ -16,10 +16,10 @@ from testence.evidence import EvidenceWriter
 from testence.timing_aggregate import load_aggregate
 from testence.timing_waits import render_waits, wait_row
 from tests.test_text_wait_budget import Probe
-from tests.test_visibility_probes import observed, payload
+from tests.test_visibility_probes import complete_wait_row, observed, payload
 
 
-def combined(monkeypatch, ready, overhead=4):
+def combined(monkeypatch, ready, overhead=4) -> Probe:
     p = Probe(monkeypatch, ready=ready, overhead=overhead)
     monkeypatch.setattr(
         playwright_cdp, "text_collection", lambda scope, target, locator, text, exact: locator
@@ -50,7 +50,7 @@ def test_one_confirmed_wait_counts_only_elapsed_prefix(
     (entry,) = p.engine.wait_ledger()
     assert entry["text_probes"] == prefix and entry["ms"] == ready
     assert secondary_waits.summary(entry)["text_probes"] == prefix
-    row = wait_row([observed(payload(entry))], complete=True)
+    row = complete_wait_row([observed(payload(entry))])
     assert row["ok"] == dict(n=1, ms=ready) and row["failed"]["n"] == 0
     assert row["text_probes"] == dict(
         measured=1,
@@ -86,14 +86,18 @@ def test_separate_candidate_and_layout_are_unmeasured(monkeypatch):
     assert p.budgets == [15, 85] and len(p.confirmations) == 1
     (entry,) = p.engine.wait_ledger()
     assert "text_probes" not in entry and "confirmation" in entry
-    assert "text_probes" not in wait_row([observed(payload(entry))], complete=True)
+    assert "text_probes" not in complete_wait_row([observed(payload(entry))])
 
 
 @pytest.mark.parametrize("reason", ["deadline", "late", "strict", "rewrite"])
 def test_failed_operation_never_contributes_a_sample(monkeypatch, reason):
     p = combined(monkeypatch, 50)
     if reason == "rewrite":
-        p.engine._response_rewrites = SimpleNamespace(check=Mock(side_effect=Error("rewrite")))
+        monkeypatch.setattr(
+            p.engine,
+            "_response_rewrites",
+            SimpleNamespace(check=Mock(side_effect=Error("rewrite"))),
+        )
     elif reason == "deadline":
         p.ready = None
     else:
@@ -114,7 +118,7 @@ def test_failed_operation_never_contributes_a_sample(monkeypatch, reason):
         assert p.budgets == [15, 85]
     (entry,) = p.engine.wait_ledger()
     assert not entry["ok"] and "text_probes" not in entry
-    row = wait_row([observed(payload(entry))], complete=True)
+    row = complete_wait_row([observed(payload(entry))])
     assert row["failed"]["n"] == 1 and "text_probes" not in row
 
 
@@ -183,11 +187,11 @@ def test_bad_text_group_does_not_affect_visibility_or_totals(monkeypatch, key, v
     event["by_op"]["expect_text"]["text_probes"][key] = value
     bad = observed(event)
     for pair in ([good, bad], [bad, good]):
-        row = wait_row(pair, complete=True)
+        row = complete_wait_row(pair)
         assert "text_probes" not in row and "private" not in json.dumps(row)
         assert row["visibility_probes"]["calls"] == 4 and "deadlines" in row
         assert row["ok"] == dict(n=4, ms=300.0)
-    assert wait_row([good], complete=True)["text_probes"]["calls"] == 2
+    assert complete_wait_row([good])["text_probes"]["calls"] == 2
     assert wait_row([good], complete=False) is None
 
 
@@ -207,7 +211,7 @@ def test_secondary_only_forwards_valid_text_samples(changes):
     entry = dict(op="expect_text", ms=22.0, ok=True, text_probes=(1, 15, 19000))
     entry.update(changes)
     assert "text_probes" not in secondary_waits.summary(entry)
-    assert "text_probes" not in wait_row([observed(payload(entry))], complete=True)
+    assert "text_probes" not in complete_wait_row([observed(payload(entry))])
 
 
 @pytest.mark.parametrize(
@@ -220,7 +224,7 @@ def test_mixed_schedules_use_only_successful_time(monkeypatch, second):
     successful = dict(op="expect_text", ok=True, ms=220.0, text_probes=second)
     failed = dict(op="expect_text", ok=False, ms=5000.0)
     event = payload(first, successful, failed)
-    result = wait_row([observed(event)], complete=True)
+    result = complete_wait_row([observed(event)])
     assert result["text_probes"] == dict(
         measured=2,
         unmeasured=0,
@@ -233,10 +237,10 @@ def test_mixed_schedules_use_only_successful_time(monkeypatch, second):
     assert result["failed"] == dict(n=1, ms=5000.0)
     group = event["by_op"]["expect_text"]["text_probes"]
     group["elapsed_us"] = 260000
-    assert "text_probes" not in wait_row([observed(event)], complete=True)
+    assert "text_probes" not in complete_wait_row([observed(event)])
     group["elapsed_us"] = 200000
     group["requested_ms"] = 500
-    assert "text_probes" not in wait_row([observed(event)], complete=True)
+    assert "text_probes" not in complete_wait_row([observed(event)])
 
 
 @pytest.fixture(scope="module")

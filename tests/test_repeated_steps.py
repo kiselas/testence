@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from testence._repeated_steps import RepeatedSteps
 
 
-def _pair(intent="open", target=None, method=None, **end):
+def _pair(intent="open", target=None, method=None, **end) -> tuple[dict[str, Any], dict[str, Any]]:
     start = {"intent": intent, "target": target, "case_id": "c1"}
     finish = {"status": "ok", "case_id": "c1", **end}
     if method is not None:

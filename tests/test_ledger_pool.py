@@ -106,6 +106,9 @@ def test_bad_row_after_repeated_shape_keeps_its_original_diagnostic(tail):
         )
     assert str(parsed.value) == str(direct.value)
     if isinstance(direct.value, json.JSONDecodeError):
+        assert isinstance(parsed.value, json.JSONDecodeError)
         assert parsed.value.doc == direct.value.doc
     else:
+        assert isinstance(direct.value, UnicodeDecodeError)
+        assert isinstance(parsed.value, UnicodeDecodeError)
         assert parsed.value.object == direct.value.object
