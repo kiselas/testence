@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-465 · Reuse one locator inside a step
+
+[Step-scoped locator reuse](../audits/2026-12-23/playwright-diagnostics/step-locator.md)
+reduced returned locator objects from 2,524 to 1,232 per projected
+NextDish module. Each browser observation stays fresh. Next check
+replacement fingerprints and full module time including GC pauses.
+
 ## S8-464 · Time the menu transition through button readiness
 
 [The paired experiment](../audits/2026-12-23/playwright-diagnostics/button-clock.md)

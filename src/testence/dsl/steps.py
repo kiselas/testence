@@ -25,6 +25,7 @@ from testence.engine import (
     NetRecord,
     Target,
     UnsupportedCapability,
+    _step_locator,
     engine_capabilities,
     require_capabilities,
     secondary_waits,
@@ -303,6 +304,8 @@ class Actions:
         elif secondary_waits.active.get() is not None:
             token = secondary_waits.active.set(None)
         started = None
+        slot = None
+        locator_token = None
         try:
             # Absence on an unrendered page proves nothing. Probe as for
             # a step without a target before starting the step timer.
@@ -322,9 +325,15 @@ class Actions:
                 _operation is not None and _operation.method in ("expect_value", "expect_table")
             )
             selection = _operation is not None and _operation.method == "select"
+            if target is not None and _step_locator.reusable(target):
+                slot = _step_locator.StepLocator(self.engine, target)
+            if slot is not None or _step_locator.active.get() is not None:
+                locator_token = _step_locator.active.set(slot)
             started = time.perf_counter()
             yield
         except Exception as exc:
+            if slot is not None:
+                slot.clear()
             if started is None:  # Render or writer failure before the step began.
                 raise
             matches = (
@@ -393,17 +402,27 @@ class Actions:
             ):
                 failure.earlier_step = self._first_failed_step
             raise failure from exc
-        finally:
+        else:
+            # Keep diagnostics outside the secondary wait ledger and the
+            # action failure handler, but inside the locator's lifetime.
             if token is not None:
                 secondary_waits.active.reset(token)
-        fingerprint, reason = self._fingerprint(
-            intent,
-            target,
-            private_field=private_field
-            or selection
-            or (_operation is not None and _operation.method == "fill"),
-            snapshot=_operation.snapshot if _operation else None,
-        )
+                token = None
+            fingerprint, reason = self._fingerprint(
+                intent,
+                target,
+                private_field=private_field
+                or selection
+                or (_operation is not None and _operation.method == "fill"),
+                snapshot=_operation.snapshot if _operation else None,
+            )
+        finally:
+            if slot is not None:
+                slot.clear()
+            if locator_token is not None:
+                _step_locator.active.reset(locator_token)
+            if token is not None:
+                secondary_waits.active.reset(token)
         if reason == "stored":
             self._annotations[-1]["fingerprint_kept"] = reason
         elif reason:

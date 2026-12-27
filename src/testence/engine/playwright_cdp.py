@@ -44,7 +44,7 @@ from playwright.sync_api import expect as pw_expect
 
 from testence._process import ProcessTree
 from testence.config import default_browser_channel
-from testence.engine import outcome_snapshot, secondary_waits, table
+from testence.engine import _step_locator, outcome_snapshot, secondary_waits, table
 from testence.engine.playwright_wait import (
     has_fixed_visibility_backoff,
     is_default_test_id,
@@ -1295,6 +1295,27 @@ class PlaywrightCdpEngine(Engine):
     def _locate(self, target: Target, *, unique_depth: int | None = None) -> Locator:
         if self._render_due:
             self.flush_render_probe()  # see _require_page
+        # A Locator resolves the current DOM on every call, including after
+        # navigation. Only its Python construction is shared with diagnostics.
+        slot = _step_locator.active.get()
+        if (
+            slot is not None
+            and slot.engine is self
+            and slot.target is target
+            and unique_depth is None
+            and not self._tracing
+            and self._scope is self._page
+            and type(self._page) is Page
+        ):
+            if slot.page is self._page and slot.locator is not None:
+                return slot.locator
+            origin = self._page
+            locator = self._build_locator(target, unique_depth=None)
+            slot.page, slot.locator = origin, locator
+            return locator
+        return self._build_locator(target, unique_depth=unique_depth)
+
+    def _build_locator(self, target: Target, *, unique_depth: int | None) -> Locator:
         page: Locator | FrameLocator | Page
         if target.within:
             parent_depth = unique_depth + 1 if unique_depth is not None else None
