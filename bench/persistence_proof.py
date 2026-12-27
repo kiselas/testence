@@ -40,6 +40,7 @@ OUTCOMES = {
     "offline": "inconclusive",
 }
 TEST = """import copy
+import os
 import pytest
 from testence.engine import Target
 from testence.oracle import ExpectedState, RequestExpectation, save_and_verify_state
@@ -47,6 +48,8 @@ from testence.oracle import ExpectedState, RequestExpectation, save_and_verify_s
 @pytest.mark.parametrize("variant", VARIANTS)
 @pytest.mark.testence(plan="plan.json",case_id="save",claims=["visible","stored"])
 def test_save(ex,testence_api,variant):
+    if "TESTENCE_BROWSER_CHANNEL" in os.environ:
+        assert ex.engine.browser_channel == os.environ["TESTENCE_BROWSER_CHANNEL"]
     state="/api/state/"+variant
     def fresh():
         return testence_api.get_fresh(state)
@@ -203,7 +206,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send('{"stored":true}')
 
 
-def run(out, variants, *, plan=PLAN, test=TEST, handler=Handler, expected_writes=None):
+def run(
+    out, variants, *, plan=PLAN, test=TEST, handler=Handler, expected_writes=None, channel=None
+):
     out = out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     write(out / "plan.json", plan)
@@ -234,6 +239,8 @@ def run(out, variants, *, plan=PLAN, test=TEST, handler=Handler, expected_writes
                 PYTEST_ADDOPTS="",
                 PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"),
             )
+            if channel:
+                env["TESTENCE_BROWSER_CHANNEL"] = channel
             with (out / "pytest.log").open("w") as log:
                 proc = subprocess.run(
                     [
@@ -276,6 +283,7 @@ def run(out, variants, *, plan=PLAN, test=TEST, handler=Handler, expected_writes
     assert server.writes == (expected if expected_writes is None else expected_writes)
     data = dict(
         id=rid,
+        **({"channel": channel} if channel else {}),
         results=results,
         quality=ci["quality"]["exit_code"],
         writes=dict(server.writes),
@@ -292,8 +300,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--group", choices=("valid", "gaps", "all"), default="all")
+    parser.add_argument("--channel", choices=("chromium", "chromium-headless-shell"))
     args = parser.parse_args()
     variants = {"valid": VALID, "gaps": GAPS, "all": list(OUTCOMES)}[args.group]
-    result = run(args.out, variants)
+    result = run(args.out, variants, channel=args.channel)
     assert result["results"] == {v: OUTCOMES[v] for v in variants}
     assert result["quality"] == (0 if args.group == "valid" else 10)
