@@ -12,6 +12,7 @@ from statistics import median
 from playwright.sync_api import sync_playwright
 
 BASE = "c8f6bc40079e91836402ce63f956dfdf76659e42"
+BEFORE_NAMED = "c04266802d400f035e8904818b143873f011f3a3"
 SOURCE = "src/testence/engine/rendered_text.py"
 ROOT = Path(__file__).resolve().parents[4]
 WRAPPED = '<div style="font:16px monospace;width:6ch"><span>Order</span> <span>saved</span></div>'
@@ -28,7 +29,7 @@ SAMPLE = """([loops,token])=>{
     let styles=0, ranges=0, spellings=0;
     function countStyle390(el){ ++styles; return window.getComputedStyle(el); }
     function countRange390(){ ++ranges; return document.createRange(); }
-    function countText391(el){ ++spellings; return el.innerText; }
+    function countText391(text){ ++spellings; return text; }
     const selector=__SELECTOR__;
     const root=document.querySelector('#target');
     const start=performance.now();
@@ -52,17 +53,21 @@ def selector(data):
     return script
 
 
+def metered(script):
+    assert all(name not in script for name in ("countStyle390", "countRange390", "countText391"))
+    assert script.count(".innerText") == script.count("parent.innerText")
+    # Count the actual getter result, preserving the selected access path.
+    for read in ("parent.innerText", "renderedOf.call(parent)"):
+        script = script.replace(read, f"countText391({read})")
+    assert script.count("countText391(") == int("function wrappedSpace(" in script)
+    return script.replace("getComputedStyle(", "countStyle390(").replace(
+        "document.createRange()", "countRange390()"
+    )
+
+
 def sample(page, script, loops, *, meter=False):
     if meter:
-        assert all(
-            name not in script for name in ("countStyle390", "countRange390", "countText391")
-        )
-        assert script.count(".innerText") == script.count("parent.innerText")
-        script = (
-            script.replace("getComputedStyle(", "countStyle390(")
-            .replace("document.createRange()", "countRange390()")
-            .replace("parent.innerText", "countText391(parent)")
-        )
+        script = metered(script)
     return page.evaluate(SAMPLE.replace("__SELECTOR__", script), [loops, 'x"Order saved"'])
 
 
@@ -89,6 +94,50 @@ def paired(page, scripts, markup, reverse):
         pairs=pairs,
         median_ms={key: median(pair[key] for pair in pairs) for key in scripts},
         faster=sum(pair["candidate"] < pair["base"] for pair in pairs),
+    )
+
+
+def run_named(page, reverse):
+    scripts = {
+        "base": selector(
+            subprocess.check_output(["git", "show", BEFORE_NAMED + ":" + SOURCE], cwd=ROOT)
+        ),
+        "candidate": selector((ROOT / SOURCE).read_bytes()),
+    }
+    faults = {}
+    for key in ("parentNode", "assignedSlot", "nodeType"):
+        owner = "form" if key == "nodeType" else "section"
+        page.set_content(
+            '<section><form id="receipt"><output id="target">Order saved</output></form></section>'
+            f'<input form="receipt" name="{key}">'
+        )
+        assert page.evaluate("k => document.forms[0][k] === document.querySelector('input')", key)
+        page.evaluate("tag => document.querySelector(tag).style.opacity='0'", owner)
+        faults[key] = {k: sample(page, s, 1)["matches"] for k, s in scripts.items()}
+        assert faults[key] == dict(base=1, candidate=0), faults
+        page.evaluate("tag => document.querySelector(tag).style.opacity='1'", owner)
+        assert all(sample(page, s, 1)["matches"] == 1 for s in scripts.values())
+    # Bound the old walk even if it reaches document.host.
+    page.set_content(
+        '<form name="host" style="opacity:0"></form><output id="target">Order saved</output>'
+    )
+    assert page.evaluate("() => document.host === document.forms[0]")
+    faults["host"] = {k: sample(page, s, 1)["matches"] for k, s in scripts.items()}
+    assert faults["host"] == dict(base=0, candidate=1), faults
+    report = {}
+    for name, markup in SHAPES.items():
+        row = paired(page, scripts, markup, reverse)
+        assert row["counts"]["candidate"] == row["counts"]["base"], row
+        report[name] = row
+    return dict(
+        base=BEFORE_NAMED,
+        playwright=version("playwright"),
+        reverse=reverse,
+        sha256={k: hashlib.sha256(s.encode()).hexdigest() for k, s in scripts.items()},
+        loops=LOOPS,
+        blocks=BLOCKS,
+        faults=faults,
+        shapes=report,
     )
 
 
@@ -141,13 +190,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--reverse", action="store_true")
+    parser.add_argument(
+        "--named", action="store_true", help="Compare the named-control fix with its parent"
+    )
     args = parser.parse_args()
     if args.out.exists():
         raise FileExistsError(args.out)
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
         try:
-            result = run(browser.new_page(), args.reverse)
+            measure = run_named if args.named else run
+            result = measure(browser.new_page(), args.reverse)
             result["chromium"] = browser.version
         finally:
             browser.close()

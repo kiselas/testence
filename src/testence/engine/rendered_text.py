@@ -15,12 +15,24 @@ _encode_text = json.JSONEncoder(ensure_ascii=False).encode
 # For collections, ambiguity must be checked before discarding hidden text.
 # The expected value is selector data, never interpolated into the script.
 SELECTOR = r"""(() => {
+    // Named form controls can shadow traversal properties. Keep only the
+    // native getters, never a document, computed style or resolved node.
+    const getter = (type, key) => Object.getOwnPropertyDescriptor(type.prototype, key).get;
+    const parentOf = getter(Node, 'parentNode');
+    const slotOf = getter(Element, 'assignedSlot');
+    const firstOf = getter(Node, 'firstChild');
+    const nextOf = getter(Node, 'nextSibling');
+    const shadowOf = getter(Element, 'shadowRoot');
+    const contentOf = getter(Node, 'textContent');
+    const renderedOf = getter(HTMLElement, 'innerText');
+
     // At a soft wrap the browser may give a single space no ink box.
     // Prove the line change on the two neighbours in this very sample.
     function wrappedSpace(node, style, sample) {
         const parent = node.parentElement;
         const left = node.previousSibling, right = node.nextSibling;
-        if (!parent || !left || !right || node.assignedSlot || parent.shadowRoot ||
+        if (!(parent instanceof HTMLElement) || !left || !right || node.assignedSlot ||
+                shadowOf.call(parent) ||
                 style.writingMode !== 'horizontal-tb' || !(parseFloat(style.fontSize) > 0) ||
                 style.textWrapMode === 'nowrap')
             return false;
@@ -45,22 +57,22 @@ SELECTOR = r"""(() => {
         // describe two blocks. Never recover a hidden or substituted space.
         if (sample.wrapParent !== parent) {
             sample.wrapParent = parent;
-            const rendered = parent.innerText;
-            sample.wrapMatch = typeof rendered === 'string' &&
-                rendered.trim() === parent.textContent.trim();
+            sample.wrapMatch = renderedOf.call(parent).trim() === contentOf.call(parent).trim();
         }
         return sample.wrapMatch;
     }
 
     function painted(node, sample) {
         const text = node.nodeType === Node.TEXT_NODE;
-        const el = text ? node.parentElement || node.parentNode?.host : node;
+        const parent = text ? node.parentNode : node;
+        const el = parent instanceof ShadowRoot ? parent.host : parent;
         const style = el && getComputedStyle(el);
         if (style && style.visibility !== 'visible') return false;
         const slot = text && node.assignedSlot;
         let crossedRoot = false;
-        for (let p = text ? slot || node.parentNode : node; p; p = p.assignedSlot || p.parentNode || p.host) {
-            if (p.nodeType !== Node.ELEMENT_NODE) continue;
+        // Only a real shadow root can lead back to a host. A document
+        // may expose a named form as document.host and create a cycle.
+        for (let p = slot || el; p instanceof Element; ) {
             // Share only the verified opacity chain from this exact root up.
             // Each descendant keeps its own visibility, slot and range checks.
             if (sample && p === sample.root) {
@@ -69,6 +81,8 @@ SELECTOR = r"""(() => {
             }
             const current = p === el ? style : getComputedStyle(p);
             if (current.opacity === '0' || (p === slot && current.visibility !== 'visible')) return false;
+            const next = slotOf.call(p) || parentOf.call(p);
+            p = next instanceof ShadowRoot ? next.host : next;
         }
         if (crossedRoot) sample.clear = true;
         const range = sample ? sample.range : document.createRange();
@@ -91,16 +105,17 @@ SELECTOR = r"""(() => {
             fragments.push(node);
             return false;
         }
-        if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.DOCUMENT_FRAGMENT_NODE)
+        if (!(node instanceof Element) && node.nodeType !== Node.DOCUMENT_FRAGMENT_NODE)
             return false;
         if (['STYLE','SCRIPT','NOSCRIPT'].includes(node.nodeName)) return false;
         if (node.nodeName === 'INPUT' && ['button','submit','reset'].includes(node.type)) {
             fragments.push(node);
             return false;
         }
-        for (let child = node.firstChild; child; child = child.nextSibling)
+        for (let child = firstOf.call(node); child; child = nextOf.call(child))
             if (collect(child, fragments, needle)) return true;
-        return node.shadowRoot && collect(node.shadowRoot, fragments, needle);
+        const shadow = node instanceof Element && shadowOf.call(node);
+        return shadow && collect(shadow, fragments, needle);
     }
     function normalize(value) {
         return value.replace(/[\u200b\u00ad]/g,'').trim().replace(/\s+/g,' ').toLowerCase();
@@ -121,14 +136,14 @@ SELECTOR = r"""(() => {
             depth = next;
             return root;
         }
-        if (root.nodeType !== Node.ELEMENT_NODE) return null;
+        if (!(root instanceof Element)) return null;
         const expected = JSON.parse(token.slice(1));
         const exact = token[0] === 'x';
-        const child = root.firstChild;
+        const child = firstOf.call(root);
         // A single literal needs neither fragment collection nor concatenation.
         // Leave shadow content and non-text sources on the complete traversal.
         if (exact && child && child.nodeType === Node.TEXT_NODE && !child.nextSibling
-                && !root.shadowRoot && !['STYLE','SCRIPT','NOSCRIPT','INPUT'].includes(root.nodeName)) {
+                && !shadowOf.call(root) && !['STYLE','SCRIPT','NOSCRIPT','INPUT'].includes(root.nodeName)) {
             const value = child.data.trim();
             return value === expected.trim() && (!value || painted(child)) ? root : null;
         }

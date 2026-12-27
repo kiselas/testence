@@ -1,5 +1,11 @@
 # Roadmap
 
+## [S8-430. Text inside forms](../audits/2026-12-23/playwright-diagnostics/named-controls.md)
+
+Use native DOM traversal to avoid skipping a transparent ancestor or
+returning to a named form. Run 27 new controls and compare five markup
+shapes, then profile frequent direct CSS targets in NextDish.
+
 ## [S8-429. Preparing Playwright outcome queries](../audits/2026-12-23/playwright-diagnostics/outcome-query.md)
 
 Share live selector construction within a wait. Two archived shapes saved

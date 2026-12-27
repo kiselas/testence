@@ -52,6 +52,97 @@ def check(engine, mode, wanted=WANTED, *, timeout=1500):
 
 
 @pytest.mark.parametrize("mode", ["exact", "contains", "unique"])
+@pytest.mark.parametrize("key", ["assignedSlot", "parentNode", "nodeType"])
+def test_named_controls_cannot_skip_a_transparent_ancestor(engine, mode, key):
+    page = engine.native_page()
+    page.set_content(
+        '<section><form id="receipt"><output id="status">Order saved</output></form></section>'
+        f'<input form="receipt" name="{key}">'
+    )
+    # Keep the decoy outside the transparent ancestor. Following it would
+    # take a shortcut to the body, even though the text still has a box.
+    assert page.evaluate("key => document.forms[0][key] === document.querySelector('input')", key)
+    owner = "form" if key == "nodeType" else "section"
+    page.evaluate("tag => document.querySelector(tag).style.opacity = '0'", owner)
+    assert page.locator("#status").evaluate("el => el.getBoundingClientRect().width > 0")
+    with pytest.raises(AssertionError, match="expected text"):
+        check(engine, mode, timeout=240)
+    assert not engine.wait_ledger()[-1]["ok"]
+    page.evaluate("tag => document.querySelector(tag).style.opacity = '1'", owner)
+    check(engine, mode)
+
+
+@pytest.mark.parametrize("mode", ["exact", "contains", "unique"])
+def test_document_named_host_does_not_extend_the_ancestor_chain(engine, mode):
+    page = engine.native_page()
+    # Opacity zero also terminates the previous walk if it reaches this
+    # unrelated form, keeping the regression control bounded.
+    page.set_content(
+        '<form name="host" style="opacity:0"></form><output id="status"><b>Order</b> saved</output>'
+    )
+    assert page.evaluate("() => document.host === document.forms[0]")
+    check(engine, mode)
+
+
+@pytest.mark.parametrize("mode", ["exact", "contains", "unique"])
+def test_real_slot_wins_over_a_control_with_the_same_name(engine, mode):
+    page = engine.native_page()
+    page.set_content(
+        '<div id="box"><form id="receipt"><output id="status">Order saved</output></form></div>'
+        '<input form="receipt" name="assignedSlot">'
+    )
+    page.evaluate("""() => {
+        const root = document.querySelector('#box').attachShadow({mode:'open'});
+        root.innerHTML = '<slot style="display:block;opacity:0"></slot>';
+    }""")
+    assert page.evaluate("""() => document.forms[0].assignedSlot === document.querySelector('input')
+        && document.querySelector('#box').shadowRoot.querySelector('slot').assignedElements()[0]
+            === document.forms[0]""")
+    with pytest.raises(AssertionError, match="expected text"):
+        check(engine, mode, timeout=240)
+    page.locator("slot").evaluate("el => el.style.opacity = '1'")
+    check(engine, mode)
+
+
+@pytest.mark.parametrize("key", ["firstChild", "nextSibling", "shadowRoot"])
+@pytest.mark.parametrize("match", ["x", "s"])
+def test_fragment_walk_stays_inside_the_form(engine, key, match):
+    page = engine.native_page()
+    # Exercise the selector kernel directly, without Playwright's own
+    # text-content prefilter deciding the candidate set.
+    page.set_content(
+        '<section><form id="receipt"><b>Pending</b></form></section>'
+        f'<button form="receipt" name="{key}">Order saved</button>'
+    )
+    script = """([key, mode]) => {
+        const selector = __SELECTOR__;
+        const form = document.forms[0];
+        const root = key === 'nextSibling' ? form.parentElement : form;
+        const found = text => selector.query(root, mode + JSON.stringify(text)) === root;
+        return [form[key] === document.querySelector('button'), found('Order saved'), found('Pending')];
+    }""".replace("__SELECTOR__", SELECTOR)
+    assert page.evaluate(script, [key, match]) == [True, False, True]
+
+
+@pytest.mark.parametrize("key", ["shadowRoot", "innerText", "textContent"])
+@pytest.mark.parametrize("match", ["x", "s"])
+def test_soft_wrap_reads_the_form_and_not_its_named_control(engine, key, match):
+    page = engine.native_page()
+    page.set_content(
+        WRAP.replace("<div", "<form") + WORDS + f'</form><input form="status" name="{key}">'
+    )
+    assert page.evaluate("key => document.forms[0][key] === document.querySelector('input')", key)
+    assert page.evaluate("() => (" + LINES + ")(document.forms[0])")
+    script = COLLAPSED.replace(
+        "__SELECTOR__", SELECTOR.replace("document.createRange()", "collapsedRange()")
+    )
+    token = match + '"' + WANTED + '"'
+    assert page.evaluate(script, token) == [True, 1]
+    page.evaluate("() => document.forms[0].style.textTransform='uppercase'")
+    assert page.evaluate(script, token) == [False, 1]
+
+
+@pytest.mark.parametrize("mode", ["exact", "contains", "unique"])
 def test_soft_wrap_reflows_without_a_new_document(engine, mode):
     page = engine.native_page()
     page.set_content(WRAP + WORDS + "</div>")
