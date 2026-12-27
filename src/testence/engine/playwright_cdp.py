@@ -3487,15 +3487,10 @@ class PlaywrightCdpEngine(Engine):
     # before visiting open shadow trees in host order. Never wait for a node.
     _DIRECT_FINGERPRINT = """([id, css, omitText = false]) => {
         const simple = !css && /^[A-Za-z0-9_-]+$/.test(id);
-        const split = css ? css.indexOf(' ') : -1;
-        const ancestor = split < 0 ? null : css.slice(0, split);
-        const first = (root, inside = false) => {
-            if (css) {
-                // Native CSS stops at the shadow boundary. When a host or its
-                // ancestor matched, every node below it is already in scope.
-                const selector = inside ? css.slice(split + 1) : css;
+        const first = (root, selector) => {
+            if (selector) {
                 const node = root.querySelector(selector);
-                if (node) return node.matches(selector) ? node : null;
+                if (node) return Element.prototype.matches.call(node, selector) ? node : null;
             } else if (simple) {
                 const node = root.querySelector('[data-testid="' + id + '"]');
                 if (node) return node;
@@ -3505,14 +3500,27 @@ class PlaywrightCdpEngine(Engine):
                 }
             }
             for (const host of root.querySelectorAll('*')) {
-                if (!host.shadowRoot) continue;
-                const inScope = inside || !!(ancestor && host.closest(ancestor));
-                const match = first(host.shadowRoot, inScope);
+                const shadow = host.shadowRoot;
+                if (!(shadow instanceof ShadowRoot)) continue;
+                // Native CSS stops at the root. Consume only the longest
+                // ancestor prefix satisfied on this host's own path. For
+                // ".a .b dd", ".a.b" on a single host cannot satisfy both.
+                let rest = selector;
+                if (selector) {
+                    for (let i = selector.lastIndexOf(' '); i > 0;
+                            i = selector.lastIndexOf(' ', i - 1)) {
+                        if (Element.prototype.closest.call(host, selector.slice(0, i))) {
+                            rest = selector.slice(i + 1);
+                            break;
+                        }
+                    }
+                }
+                const match = first(shadow, rest);
                 if (match) return match;
             }
             return null;
         };
-        const element = first(document);
+        const element = first(document, css);
         return element && (__FINGERPRINT__)(element, omitText);
     }""".replace("__FINGERPRINT__", _CURRENT_FINGERPRINT)
 

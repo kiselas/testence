@@ -1,5 +1,11 @@
 # Roadmap
 
+## [S8-431. Descendant CSS diagnostics](../audits/2026-12-23/playwright-diagnostics/descendant-cost.md)
+
+The new diagnostic path fits 90 reads in each of four archives.
+Compare the first Playwright match and latency at 1, 50 and 500 nodes.
+Separate renderer work from app latency on text waits after clicks.
+
 ## [S8-430. Text inside forms](../audits/2026-12-23/playwright-diagnostics/named-controls.md)
 
 Use native DOM traversal to avoid skipping a transparent ancestor or

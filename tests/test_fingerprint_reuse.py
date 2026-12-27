@@ -195,7 +195,7 @@ def test_snapshot_matches_literal_test_ids_without_interpreting_css(browser):
     # Opaque values must not turn into selectors or match an earlier button.
     for key in ("save", "01-save_2", "сохранить", "a.b", 'x"], #decoy, [id="x', "a\\b"):
         page.locator("#real").evaluate("(el, key) => el.dataset.testid = key", key)
-        expected = {
+        expected: dict[str, Any] = {
             "tag": "button",
             "id": "real",
             "testid": key,
@@ -364,6 +364,121 @@ def test_descendant_css_rechecks_the_host_after_change(browser, monkeypatch):
         page.locator("main").evaluate("el=>el.classList.toggle('card')")
 
 
+@pytest.mark.parametrize("outer", [".summary", "#box"])
+@pytest.mark.parametrize("middle", [".total", "#group"])
+def test_summary_descendants_across_two_shadow_boundaries(browser, monkeypatch, outer, middle):
+    from testence.engine import outcome_snapshot, playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content("""<!doctype html>
+        <aside></aside><main id="box" class="summary"><article></article>
+          <div id="group" class="total"><dd>Light</dd></div></main>
+        <footer></footer>""")
+    page.evaluate("""() => {
+        const shadow = el => el.attachShadow({mode:'open'});
+        shadow(document.querySelector('aside')).innerHTML =
+            '<div class="total" id="group"><dd>Wrong branch</dd></div>';
+        const root = shadow(document.querySelector('article'));
+        root.innerHTML = '<dd>Wrong level</dd><section class="total" id="group"><dd>Outer</dd></section>';
+        shadow(root.querySelector('section')).innerHTML = '<dd>Inner</dd>';
+        shadow(document.querySelector('footer')).innerHTML =
+            '<main class="summary" id="box"><div class="total" id="group"><dd>Local</dd></div></main>';
+    }""")
+    target = Target("css", f"{outer} {middle} dd")
+    locator = page.locator(target.value)
+    assert playwright_wait.is_simple_css(locator, target.value)
+    assert not outcome_snapshot.supports_outcome(target)
+    evaluate = page.evaluate
+    reads = []
+
+    def count(expression, arg):
+        reads.append(arg)
+        return evaluate(expression, arg)
+
+    monkeypatch.setattr(page, "evaluate", count)
+    for expected in ("Light", "Outer", "Inner", "Local", None):
+        reference = locator.evaluate_all(browser._FIRST_FINGERPRINT) or {}
+        assert reference.get("text") == expected
+        assert browser.element_fingerprint(target) == reference
+        if expected:
+            locator.first.evaluate("el => el.remove()")
+    assert reads == [[None, target.value]] * 5
+
+
+@pytest.mark.parametrize("selector", [".summary .total dd", ".summary .total dd.value"])
+def test_summary_needs_two_distinct_ancestors_and_rechecks_after_moving(
+    browser, monkeypatch, selector
+):
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content('<!doctype html><main><article class="summary total"></article></main>')
+    page.evaluate("""() => {
+        document.querySelector("article").attachShadow({mode:"open"}).innerHTML =
+            '<dd class="value">Updated</dd>';
+    }""")
+    locator = page.locator(selector)
+    for owner, expected in (("", None), ("summary", "Updated"), ("total", None)):
+        page.locator("main").evaluate("(node, value) => node.className = value", owner)
+        reference = locator.evaluate_all(browser._FIRST_FINGERPRINT) or {}
+        assert reference.get("text") == expected
+        assert browser.element_fingerprint(Target("css", selector)) == reference
+
+
+@pytest.mark.parametrize("owner", ["aside.inspector", "aside#details"])
+def test_qualified_ancestor_preserves_first_match_and_private_text(browser, monkeypatch, owner):
+    from testence.engine import playwright_wait
+    from testence.engine._fingerprint import private_target
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content("""<!doctype html><main class="inspector" id="details"><h3>Wrong tag</h3></main>
+        <aside class="inspector" id="details"><div></div></aside>""")
+    page.evaluate("""() => {
+        document.querySelector('aside div').attachShadow({mode:'open'}).innerHTML =
+            '<h3 hidden>First</h3><h3>Second</h3>';
+    }""")
+    target = Target("css", f"{owner} h3")
+    locator = page.locator(target.value)
+    assert playwright_wait.is_simple_css(locator, target.value)
+    assert locator.count() == 2
+    assert browser.element_fingerprint(target)["text"] == "First"
+    token = private_target.set(target)
+    try:
+        result = browser.element_fingerprint(target)
+    finally:
+        private_target.reset(token)
+    assert result == locator.evaluate_all(browser._PRIVATE_FIRST_FINGERPRINT)
+    assert result["text"] == ""
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        "section button",
+        ".summary  .total dd",
+        ".summary > .total dd",
+        ".summary .total .inner dd",
+        ".summary .total dd:first-child",
+        ".summary .total dd[attr]",
+        ".summary .total dd, .outside",
+        ".summary .total >> dd",
+        ".summary .total dd\n",
+        "aside.inspector > h3",
+    ],
+)
+def test_descendant_diagnostics_do_not_consume_other_css(browser, monkeypatch, selector):
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    assert not playwright_wait.is_simple_css(browser.native_page().locator(selector), selector)
+
+
 def test_complex_css_and_nondefault_scopes_use_locator_snapshots(browser, monkeypatch):
     from testence.engine import playwright_wait
 
@@ -440,10 +555,12 @@ def test_green_css_reads_keep_the_latest_fingerprint(browser, tmp_path, monkeypa
         for label in ("First", "Second"):
             page.locator("#ready").evaluate("(el,text) => el.textContent = text", label)
             actions.expect_visible(target, "visible")
-            assert store.get("test", "visible")["text"] == label
+            current = store.get("test", "visible")
+            assert current is not None and current["text"] == label
         page.locator("#ready").evaluate("el => el.remove()")
         actions.expect_hidden(target, "visible")
-        assert store.get("test", "visible")["text"] == "Second"
+        last = store.get("test", "visible")
+        assert last is not None and last["text"] == "Second"
 
 
 @pytest.mark.parametrize("change", ["remove", "replace", "adopt"])
@@ -496,7 +613,8 @@ def test_detached_snapshot_does_not_overwrite_green_baseline(
         assert len(ends) == 2 and not ends[1].get("fingerprint")
         if change == "replace":
             actions.expect_visible(SAVE, "save")
-            assert store.get("case", "save")["id"] == "replacement"
+            updated = store.get("case", "save")
+            assert updated is not None and updated["id"] == "replacement"
         else:
             assert browser.element_fingerprint(SAVE) == {}
 

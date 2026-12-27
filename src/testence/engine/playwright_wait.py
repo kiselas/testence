@@ -19,6 +19,10 @@ _ATTRIBUTE = r'\[[A-Za-z_][A-Za-z0-9_-]*="[A-Za-z0-9_./-]+"\]'
 _SIMPLE_CSS = re.compile(
     rf"(?:[.#][A-Za-z_][A-Za-z0-9_-]* )?(?:{_COMPOUND}(?:{_ATTRIBUTE})?|{_ATTRIBUTE})"
 )
+# Diagnostic reads only. One qualified tag or two class/ID ancestors,
+# separated by literal descendant spaces. Keep outcome eligibility separate.
+_IDENT = r"[A-Za-z_][A-Za-z0-9_-]*"
+_DESCENDANT_CSS = re.compile(rf"(?:{_IDENT}[.#]{_IDENT}|[.#]{_IDENT} [.#]{_IDENT}) {_COMPOUND}")
 
 
 def simple_css_syntax(value: str) -> bool:
@@ -32,7 +36,7 @@ def is_simple_css(locator: Locator, value: str) -> bool:
         _driver_version == "1.62.0"
         and type(locator) is Locator
         and getattr(getattr(locator, "_impl_obj", None), "_selector", None) == value
-        and simple_css_syntax(value)
+        and (simple_css_syntax(value) or _DESCENDANT_CSS.fullmatch(value) is not None)
     )
 
 
