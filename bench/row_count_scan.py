@@ -6,7 +6,6 @@ import argparse
 import json
 import math
 import random
-import re
 from contextlib import contextmanager
 from importlib.metadata import version
 from statistics import median
@@ -16,7 +15,7 @@ from playwright.sync_api import FrameLocator, Locator, Page
 
 from testence.engine import rendered_text, row
 from testence.engine.playwright_cdp import PlaywrightCdpEngine
-from testence.engine.playwright_wait import visible_only
+from testence.engine.playwright_wait import text_candidate, visible_only
 from testence.engine.protocol import RowCheck, Target
 from testence.together import counted_list
 
@@ -81,9 +80,9 @@ def compact(
             text = check.expected
             if not text:
                 raise ValueError("missing exact row text")
-            candidate = candidate.filter(
-                has_text=re.compile(rf"^\s*{re.escape(text)}\s*$")
-            ).locator(rendered_text.rendered_text(text, True))
+            candidate = text_candidate(candidate, text, exact=True).locator(
+                rendered_text.rendered_text(text, True)
+            )
         elif check.expected != "1":
             raise ValueError("expected a count of one")
         scan = scan.or_(visible_only(candidate).first.locator(f"testence_row=v{i}"))

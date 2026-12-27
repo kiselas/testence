@@ -52,6 +52,7 @@ from testence.engine.playwright_wait import (
     is_simple_css,
     page_selector,
     select_value,
+    text_candidate,
     visible_only,
     wait_text_candidate,
 )
@@ -2057,8 +2058,7 @@ class PlaywrightCdpEngine(Engine):
             budget = timeout_ms or self.timeout_ms
             deadline = time.monotonic() + budget / 1000
             try:
-                matcher: Any = re.compile(rf"^\s*{re.escape(text)}\s*$") if exact else text
-                locator = self._locate(target).filter(has_text=matcher)
+                locator = text_candidate(self._locate(target), text, exact=exact)
                 combined = text_collection(self._scope, target, locator, text, exact)
                 if combined is not None:
                     remaining = self._remaining_read_budget(deadline, budget, "rendered text")
@@ -2167,8 +2167,7 @@ class PlaywrightCdpEngine(Engine):
             budget = timeout_ms or self.timeout_ms
             deadline = time.monotonic() + budget / 1000
             try:
-                matcher: Any = re.compile(rf"^\s*{re.escape(text)}\s*$") if exact else text
-                candidate = self._locate(target, unique_depth=0).filter(has_text=matcher)
+                candidate = text_candidate(self._locate(target, unique_depth=0), text, exact=exact)
                 rendered = visible_only(candidate.locator(rendered_text(text, exact)))
                 # Both arms resolve synchronously in the same live frame.
                 # The first resets the guard and returns no nodes. The second

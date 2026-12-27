@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-475 · Build exact text filters without redundant Python regex work
+
+[Playwright selector comparison](../audits/2026-12-23/playwright-diagnostics/text-candidate.md) matched 4,898 archived
+observations. Construction took 16.26% less time across two large
+archives and 17.92% less across six NextDish modules. The saving is
+about 5–7 ms per 1,000 text checks. Live time remains unmeasured.
+The 68 new cases await execution. Next profile successful step diagnostics.
+
 ## S8-474 · Count raw matches on the same Playwright path
 
 [Opt-in counted-list experiment](../audits/2026-12-23/playwright-diagnostics/row-count-scan.md) reduced projected selector bytes

@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import math
-import re
 import time
 from typing import Any
 
 from playwright.sync_api import FrameLocator, Locator, Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from .playwright_wait import visible_only
+from .playwright_wait import text_candidate, visible_only
 from .protocol import RowCheck, Target
 from .rendered_text import rendered_text
 
@@ -44,9 +43,9 @@ def build_scan(
             if not check.expected:
                 raise ValueError("missing exact row text")
             text = check.expected
-            candidate = candidate.filter(
-                has_text=re.compile(rf"^\s*{re.escape(text)}\s*$")
-            ).locator(rendered_text(text, True))
+            candidate = text_candidate(candidate, text, exact=True).locator(
+                rendered_text(text, True)
+            )
             if check.target in buttons:
                 candidate = candidate.and_(scope.get_by_role("button", name=text, exact=True))
         elif check.method in ("expect_enabled", "expect_disabled"):

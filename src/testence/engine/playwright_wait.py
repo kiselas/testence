@@ -13,6 +13,7 @@ except ImportError:
 
 
 _VISIBLE_FILTER = "visible" in signature(Locator.filter).parameters
+_TEXT_SELECTOR_META = re.compile(r"""['"\x60\\/>\x00-\x1f\x7f\u2028\u2029\ud800-\udfff]""")
 _COMPOUND = r"[.#]?[A-Za-z_][A-Za-z0-9_-]*(?:[.#][A-Za-z_][A-Za-z0-9_-]*)*"
 # No whitespace, escapes, selector chains or flags inside the attribute. The
 # snapshot script can still split on a single space to find the ancestor.
@@ -65,6 +66,25 @@ def is_scan_css(locator: Locator, value: str) -> bool:
 def has_fixed_visibility_backoff(locator: Locator) -> bool:
     """This native driver switches to 500 ms polls even on a short wait."""
     return _driver_version == "1.49.0" and type(locator) is Locator
+
+
+def text_candidate(locator: Locator, text: str, *, exact: bool) -> Locator:
+    """Keep Playwright's content filter before strictness and rendered-text checks."""
+    if not exact:
+        return locator.filter(has_text=text)
+    pattern = rf"^\s*{re.escape(text)}\s*$"
+    # 1.62 serializes a compiled pattern as its source and JS flags. The
+    # default Unicode flag adds no suffix. Avoid compiling each literal in
+    # Python only when the selector needs no further quoting or escaping.
+    if (
+        _driver_version == "1.62.0"
+        and type(locator) is Locator
+        and type(text) is str
+        and text
+        and not _TEXT_SELECTOR_META.search(text)
+    ):
+        return locator.locator(f"internal:has-text=/{pattern}/")
+    return locator.filter(has_text=re.compile(pattern))
 
 
 def visible_only(locator: Locator) -> Locator:
