@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-443 · Screen inventory
+
+[Inventory collection](../audits/2026-12-23/playwright-diagnostics/inventory-cost.md)
+took 25.72–35.25% less time across four NextDish archives. Successful
+expect_text samples have a separate list. Trap recovery respects worker
+and variant boundaries. Browser duration was outside the comparison.
+
 ## S8-442 · Clock call identity
 
 [Clock review](../audits/2026-12-23/playwright-diagnostics/clock-scope.md)

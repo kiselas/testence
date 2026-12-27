@@ -175,9 +175,14 @@ A file another page already owns is never merged into. Each file has four genera
 - **API calls**: the browser's requests from the run's `net` record (method, path with
   `{id}`, statuses) in tests that visited the page, and the test's own `testence_api`
   calls, marked `test`;
-- **Texts**: what green `expect_*` steps saw, such as toasts and headings;
-- **Traps**: steps that failed at least once, with the error and whether the test then
-  went green (a rerun, a soft check, or a later run).
+- **Texts** lists up to 50 element text samples from successful `expect_text`
+  operations with matching dispatch records. Other checks and legacy intent
+  samples have a separate limit of 50. Neither list establishes assertion proof.
+- **Traps** records failures by project, test, case, variant, worker, intent and
+  target. A passing execution on the same attempt or its explicit retry chain
+  can mark the test as subsequently green. This describes execution only.
+  Existing recovery flags survive merging. Old entries without scope remain
+  separate because their variant cannot be established.
 
 The page of a step is the last navigation its test made. The ledger names it when the
 `goto`/`navigate` intent contains the URL (the default `open <url>` does), or when a
