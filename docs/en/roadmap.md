@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-447 · Button identity and read cost
+
+[126 button checks](../audits/2026-12-23/playwright-diagnostics/button-sample.md)
+spent 723 ms on final visibility and diagnostics across six runs.
+The lab compares three commands with two and challenges the candidate
+with replacements and state changes. Chromium timing is pending.
+
 ## S8-446 · Inline field diagnostics
 
 [Saved-run timing](../audits/2026-12-23/playwright-diagnostics/field-timing.md)
