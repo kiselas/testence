@@ -332,3 +332,39 @@ def test_missing_click_does_not_hide_client_write_during_fill(project, both):
     assert len(errors) == 2
     assert any("a.two: missing ordered UI action click" in msg for msg in errors)
     assert any("unexpected test API request during UI action: fill" in msg for msg in errors)
+
+
+@pytest.mark.parametrize("approved_empty", [False, True])
+def test_unfiltered_role_cannot_stand_in_for_an_empty_accessible_name(tmp_path, approved_empty):
+    # Both buttons show the same confirmation, but filtering by an empty name
+    # before nth(0) selects the second button. A broad target selects the first.
+    approved = plan()
+    target = "role='button' name='' nth=0" if approved_empty else "role='button' nth=0"
+    for rule in approved["x-testence-ui"].values():
+        rule["actions"][1]["target"] = target
+    (tmp_path / "testence.json").write_text(
+        json.dumps({"project_id": "shop", "base_url": "http://127.0.0.1:1"})
+    )
+    (tmp_path / "approved.json").write_text(json.dumps(approved))
+    anonymous = """<button id="anonymous" style="width:40px;height:20px"
+onclick="document.querySelector('output').textContent='Saved'"></button>"""
+    page = TEST.replace("<output ", anonymous + "\n<output ")
+    (tmp_path / "test_save.py").write_text(page.replace('name="Save"', 'name="",nth=0'))
+    result = debug(tmp_path, "test_save.py::test_save[True]")
+    assert result["exit_code"] == 0, result["output_tail"]
+    checked = receipt(result, tmp_path)
+    if approved_empty:
+        assert checked["final_exit"] == 0
+    else:
+        assert checked["final_exit"] == QUALITY_FAILURE_EXIT
+        for aid in ("a.one", "a.two"):
+            assert any(
+                f"{aid}: missing ordered UI action click" in msg
+                for msg in checked["quality"]["errors"]
+            )
+    run = LoadedRun.from_events(load_run(Path(result["run_dir"])))
+    clicks = [e for e in run.events if (e.get("operation") or {}).get("method") == "click"]
+    assert [e["target"] for e in clicks if e["kind"] == "step.start"] == [
+        "role='button' name='' nth=0"
+    ] * 2
+    assert [e["fingerprint"]["id"] for e in clicks if e["kind"] == "step.end"] == ["anonymous"] * 2

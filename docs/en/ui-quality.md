@@ -250,6 +250,14 @@ at the PlanSpec root. Here the click must precede the text check.
 }
 ```
 
+A rule for `role='button'` leaves the accessible name unrestricted.
+`Target("role", "button", name="")` produces `role='button' name=''`,
+which selects an empty accessible name with exact matching. Playwright
+filters by name before applying `nth`, including inside `within`.
+Older logs could record both targets identically. For affected scenarios,
+review the intended target against the approved plan and replay with fresh
+fingerprints.
+
 Use `Target.describe()` strings. Actions support ordered `fill`, `click` and `upload`
 with intervening steps allowed. The five DOM checks above are supported.
 Text must be exact and match the plan's `expected` when supplied. Without

@@ -1010,3 +1010,28 @@ def test_shadow_host_order_in_stored_ui_evidence(browser, tmp_path, monkeypatch)
         assert end["fingerprint"]["id"] == "current" and end["fingerprint"]["text"] == "Saved"
     finally:
         page.goto("about:blank")
+
+
+def test_once_distinguishes_empty_accessible_name_in_parent_scope(browser, tmp_path):
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content("""
+    <div role="group" aria-label="Primary"><button id="first">Save</button></div>
+    <div role="group"><button id="second">Save</button></div>
+    <script>
+    window.clicked = [];
+    document.onclick = e => clicked.push([e.target.id, e.isTrusted]);
+    </script>""")
+    store = FingerprintStore(tmp_path / "fingerprints.json")
+    with EvidenceWriter(tmp_path) as writer:
+        ex = Actions(browser, writer, "fp", store=store, fingerprints="once")
+        for group, wanted in (
+            (Target("role", "group", nth=0), "first"),
+            (Target("role", "group", name="", nth=0), "second"),
+        ):
+            button = Target("role", "button", name="Save", within=group)
+            ex.click(button, "save")
+            assert store.holds("fp", "save", button.describe())
+            fingerprint = store.get("fp", "save")
+            assert fingerprint and fingerprint["id"] == wanted
+    assert page.evaluate("window.clicked") == [["first", True], ["second", True]]
