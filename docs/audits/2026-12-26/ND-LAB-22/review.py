@@ -79,7 +79,7 @@ def phases(rows, log):
         print(arm, [round(sum(column), 2) for column in zip(*group, strict=True)])
 
 
-def review(path, balanced=False):
+def review(path, balanced=False, *, sizes=None):
     rows = cycle.lines(path / "cycles.jsonl")
     wanted = []
     size = rows[0]["n"]
@@ -93,7 +93,10 @@ def review(path, balanced=False):
             first = ((0, 1, 1, 0)[i % 4] if balanced else i % 2) ^ direction
             wanted.extend((direction, i, arm, "ok") for arm in (first, 1 - first))
     wanted.extend((0, 1, arm, fault) for fault in ("wrong-ui", "neighbor") for arm in (0, 1))
-    for row, (direction, i, arm, fault) in zip(rows, wanted, strict=True):
+    if sizes is None:
+        sizes = (size,) * len(rows)
+    for row, (direction, i, arm, fault), size in zip(rows, wanted, sizes, strict=True):
+        assert type(size) is int and size in (2, 100)
         assert row["case"] == f"{fault}-{direction}-{i}-{arm}"
         assert (row["direction"], row["i"], row["arm"], row["fault"]) == (direction, i, arm, fault)
         assert row["n"] == size and row["key"] == f"unit{i % size}"

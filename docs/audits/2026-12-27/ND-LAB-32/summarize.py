@@ -17,7 +17,10 @@ def read(path, size, reverse):
     cases = times.phases.lines(path / "cycles.jsonl")
     log = times.phases.lines(path / "source/run.jsonl")
     assert len(cases) == 48 and len(log) == 4988
-    assert all(c["variant"] == c["arm"] ^ reverse and c["n"] == size for c in cases)
+    sizes = size if isinstance(size, tuple) else (size,) * len(cases)
+    for c, expected in zip(cases, sizes, strict=True):
+        assert type(expected) is int and expected in (2, 100)
+        assert c["variant"] == c["arm"] ^ reverse and c["n"] == expected
     times.cycle.verify(path, cases)
     times.browser.review.check_content(cases, log)
     times.receipts.inspect_receipts(cases, log)
