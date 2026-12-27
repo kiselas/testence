@@ -403,6 +403,14 @@ Use `measured` and `unmeasured` to check coverage before comparing runs.
 The difference between elapsed and requested time cannot establish
 how much earlier the element was visible.
 
+`wait_outcomes.text_probes` uses the same fields for successful
+`expect_text` checks, including `unique=True`. A single selector can
+evaluate the address, text and layout together. On this path, three
+native waits for one match count as one measured success and two
+intermediate timeouts. The fallback that checks layout separately
+stays unmeasured. If no checks have measurements, the section is absent.
+The number of calls does not tell you how often the driver polled the DOM.
+
 Use `--aggregate` on a single existing run to share a numeric breakdown without
 test names, target URLs, worker names, paths, IDs or error text. It writes JSON
 with durations in milliseconds. Review the numbers before sharing.

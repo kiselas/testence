@@ -249,6 +249,12 @@ belongs to an intermediate read within a successful check. The timing
 report converts microseconds to milliseconds. Invalid probe data suppresses
 only this breakdown. Missing samples remain unmeasured.
 
+The optional `test.waits.by_op.expect_text.text_probes` uses the same
+integer totals for successful single-selector text checks. Read it
+independently of visibility probes. The standard schedule starts with
+15 and 85 ms windows. No selector, expected text or result is stored in
+this group. An unsuccessful assertion contributes no probe sample.
+
 An `expect_table` mismatch raises an assertion and counts once under
 `failed`. Only successful table reads contribute to `matched`.
 

@@ -107,6 +107,10 @@ def run(folder, mode):
                     print(mode, name, outcome, (perf_counter_ns() - start) / 1e6)
                     if outcome == "passed":
                         assert page.locator("p").inner_text() == "Ready"
+            measured = [item for item in engine.wait_ledger() if item["op"] == "expect_text"]
+            for (_, _, outcome), item in zip(CASES, measured, strict=True):
+                assert item["ok"] is (outcome == "passed")
+                assert ("text_probes" in item) is item["ok"]
         finally:
             engine.stop()
 
@@ -131,7 +135,15 @@ def run(folder, mode):
         return
     host, driver = load(folder / "poll-host.json"), load(folder / "poll-driver.json")
     rows = join(host, driver, folder.name, mode, expected)
-    for (name, _, _), row in zip(CASES, rows.values(), strict=True):
+    for (name, _, _), row, item, (_, calls) in zip(
+        CASES, rows.values(), measured, host["rows"], strict=True
+    ):
+        if item["ok"]:
+            timeouts, budget, elapsed_us = item["text_probes"]
+            assert timeouts == row["errors"] == len(calls) - 1
+            assert budget == sum(c[0] for c in calls[:-1])
+            assert sum(c[2] for c in calls[:-1]) <= elapsed_us * 1000 + 500
+            assert elapsed_us <= item["ms"] * 1000 + 51
         if name in ("hidden", "wrong"):
             assert row["polls"] > 1 and row["errors"] == row["calls"]
             if mode == "split":

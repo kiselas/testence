@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-393](../audits/2026-12-23/playwright-diagnostics/text-probes.md) · The timing report now counts native calls and
+intermediate timeouts in successful text checks. Each archive contains
+478 engine waits and 475 bound UI steps. The two counts stay separate.
+The 45 controls and the timing comparison await execution.
+
 [S8-392](../audits/2026-12-23/playwright-diagnostics/poll-context.md) · In six archives, 89 consistently repeated waits
 after clicks account for 73.15% of all text-check time inside `send`.
 The report now separates reloads and compares fixed groups across runs.

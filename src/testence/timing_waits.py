@@ -38,24 +38,31 @@ def summarize_operations(ledger: list[dict[str, Any]]) -> dict[str, dict[str, An
     """Use all top-level entries, including those outside the five slowest."""
     by_op: dict[str, dict[str, Any]] = {}
     for entry in ledger:
-        group = by_op.setdefault(entry["op"], {"n": 0, "ms": 0.0, "outcomes": {}})
+        op = entry["op"]
+        group = by_op.get(op)
+        if group is None:
+            group = by_op[op] = {"n": 0, "ms": 0.0, "outcomes": {}}
         ok = entry.get("ok")
         outcome = "ok" if ok is True else "failed" if ok is False else "unknown"
-        part = group["outcomes"].setdefault(outcome, {"n": 0, "ms": 0.0})
-        rows = [group, part]
+        parts = group["outcomes"]
+        part = parts.get(outcome)
+        if part is None:
+            part = parts[outcome] = {"n": 0, "ms": 0.0}
         if "visibility_probes" in entry and (probes := timing_visibility.sample(entry)):
             timing_visibility.add(group, probes)
+        if "text_probes" in entry and (probes := timing_visibility.sample(entry, text=True)):
+            timing_visibility.add(group, probes, text=True)
         if "confirmation" in entry and (sample := timing_deadlines.confirmation(entry)):
             limit, left = sample
             timing_deadlines.merge(group, "deadlines", limit, left, 1, int(left <= limit * 100))
-        if entry["op"] in _GROUPED and ok is True:
+        if op in _GROUPED and ok is True:
             condition = entry.get("condition")
             if condition not in _CONDITIONS:
                 condition = "unknown"
-            rows.append(
-                group.setdefault("conditions", {}).setdefault(condition, {"n": 0, "ms": 0.0})
-            )
-        for row in rows:
+            bucket = group.setdefault("conditions", {}).setdefault(condition, {"n": 0, "ms": 0.0})
+            bucket["ms"] = round(bucket["ms"] + entry["ms"], 1)
+            bucket["n"] += 1
+        for row in (group, part):
             row["ms"] = round(row["ms"] + entry["ms"], 1)
             row["n"] += 1
     return by_op
@@ -82,6 +89,7 @@ class WaitOutcomes:
         self.condition_tenths: Counter[str] = Counter()
         self.deadlines: dict[str, timing_deadlines.Summary] | None = {}
         self.visibility: Counter[str] | None = Counter()
+        self.text: Counter[str] | None = Counter()
         self.invalid = False
 
     def _read_conditions(self, group: dict[str, Any], ok: Any) -> bool:
@@ -115,7 +123,7 @@ class WaitOutcomes:
                 self.invalid = True
                 return
             # Legacy top samples cannot account for the whole operation group.
-            parts = group.get("outcomes", {"unknown": group})
+            parts = group["outcomes"] if "outcomes" in group else {"unknown": group}
             if not isinstance(parts, dict) or not parts:
                 self.invalid = True
                 return
@@ -124,12 +132,15 @@ class WaitOutcomes:
                 self.invalid = True
                 return
             n = duration = 0
+            successful = None
             for key, part in parts.items():
                 sample = _sample(part)
                 if key not in _OUTCOMES or sample is None:
                     self.invalid = True
                     return
                 count, elapsed = sample
+                if key == "ok":
+                    successful = sample
                 n += count
                 duration += elapsed
                 self.counts[name, key] += count
@@ -138,16 +149,20 @@ class WaitOutcomes:
                 self.invalid = True
                 return
             if "deadlines" in group and self.deadlines is not None:
-                if not timing_deadlines.read(
-                    self.deadlines, op, group["deadlines"], _sample(parts.get("ok"))
-                ):
+                if not timing_deadlines.read(self.deadlines, op, group["deadlines"], successful):
                     self.deadlines = None
             if "visibility_probes" in group and self.visibility is not None:
                 probes = group["visibility_probes"]
-                if timing_visibility.read(op, probes, _sample(parts.get("ok"))):
+                if timing_visibility.read(op, probes, successful):
                     self.visibility.update(probes)
                 else:
                     self.visibility = None
+            if "text_probes" in group and self.text is not None:
+                probes = group["text_probes"]
+                if timing_visibility.read(op, probes, successful, text=True):
+                    self.text.update(probes)
+                else:
+                    self.text = None
             total_n += n
             total_time += duration
         if _sample({"n": event.get("ops"), "ms": event.get("waited_ms")}) != (total_n, total_time):
@@ -163,6 +178,7 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
     condition_tenths: Counter[str] = Counter()
     deadlines: dict[str, timing_deadlines.Summary] | None = {}
     visibility: Counter[str] | None = Counter()
+    text: Counter[str] | None = Counter()
     for sample in samples:
         if sample.invalid:
             return None
@@ -174,6 +190,10 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
             visibility = None
         elif visibility is not None:
             visibility.update(sample.visibility)
+        if sample.text is None:
+            text = None
+        elif text is not None:
+            text.update(sample.text)
         if sample.deadlines is None:
             deadlines = None
         elif deadlines is not None:
@@ -198,6 +218,8 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
         result["visibility_probes"] = timing_visibility.report(
             visibility, counts["expect_visible", "ok"]
         )
+    if text:
+        result["text_probes"] = timing_visibility.report(text, counts["expect_text", "ok"])
     if deadlines:
         result["deadlines"] = {
             op: {
@@ -233,9 +255,15 @@ def render_waits(row: dict[str, Any] | None, *, label: str = "engine operations"
                 f"{key} {bucket['ms']:.1f} ms x{bucket['n']} (largest: {largest} {cost:.1f} ms)"
             )
     lines = [f"  {label}: " + ", ".join(parts)]
-    if (v := row.get("visibility_probes")) and v["repeated"]:
+    for metric, operation in (
+        ("visibility_probes", "expect_visible"),
+        ("text_probes", "expect_text"),
+    ):
+        v = row.get(metric)
+        if not v or not v["repeated"]:
+            continue
         lines.append(
-            f"    expect_visible repeated reads in {v['repeated']}/{v['measured']} measured successes, "
+            f"    {operation} repeated reads in {v['repeated']}/{v['measured']} measured successes, "
             f"{v['unmeasured']} unmeasured, {v['calls']} native calls, "
             f"{v['timeouts']} probe timeouts took {v['elapsed_ms']:.3f} ms "
             f"({v['requested_ms']} ms requested, included above)"

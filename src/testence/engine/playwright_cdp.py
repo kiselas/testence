@@ -1218,6 +1218,7 @@ class PlaywrightCdpEngine(Engine):
             if not record["ok"]:
                 record.pop("confirmation", None)
                 record.pop("visibility_probes", None)
+                record.pop("text_probes", None)
             self._record_wait(record)
 
     def _record_wait(self, entry: dict[str, Any]) -> None:
@@ -1936,7 +1937,7 @@ class PlaywrightCdpEngine(Engine):
                 remaining = math.ceil((deadline - last_timeout) * 1000)
                 if remaining <= 0:
                     raise
-                if plain and not text:
+                if plain:
                     # Reuse the deadline clock. A match returns immediately so
                     # no metric calculation precedes the final deadline check.
                     probes = (
@@ -1967,9 +1968,11 @@ class PlaywrightCdpEngine(Engine):
                 combined = text_collection(self._scope, target, locator, text, exact)
                 if combined is not None:
                     remaining = self._remaining_read_budget(deadline, budget, "rendered text")
-                    self._wait_for_visibility(combined, remaining, text=True)
+                    probes = self._wait_for_visibility(combined, remaining, text=True)
                     if budget and _late_confirmation(record, budget, deadline, time.monotonic()):
                         raise PlaywrightTimeoutError("late rendered text")
+                    if probes is not None:
+                        record["text_probes"] = probes
                     return
                 # Wrappers and raw frame transitions keep the two-stage read.
                 self._wait_for_visibility(
@@ -2076,10 +2079,13 @@ class PlaywrightCdpEngine(Engine):
                 remaining = self._remaining_read_budget(deadline, budget, "unique text")
                 if remaining < 500 or self._tracing:
                     result.get_attribute("", timeout=remaining)
+                    probes = (0, 0, 0)
                 else:
-                    self._wait_for_visibility(result, remaining, text=True)
+                    probes = self._wait_for_visibility(result, remaining, text=True)
                 if budget and _late_confirmation(record, budget, deadline, time.monotonic()):
                     raise PlaywrightTimeoutError("late unique text")
+                if probes is not None:
+                    record["text_probes"] = probes
             except PlaywrightTimeoutError as exc:
                 raise AssertionError(
                     f"expected text {text!r} {'exactly' if exact else 'within'} "

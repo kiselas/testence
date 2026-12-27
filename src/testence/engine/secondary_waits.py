@@ -36,4 +36,6 @@ def summary(entry: dict[str, Any]) -> dict[str, Any]:
         row["confirmation"] = sample
     if "visibility_probes" in entry and (probes := timing_visibility.sample(entry)):
         row["visibility_probes"] = probes
+    if "text_probes" in entry and (probes := timing_visibility.sample(entry, text=True)):
+        row["text_probes"] = probes
     return row
