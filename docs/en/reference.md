@@ -192,7 +192,9 @@ testence timing runs/r-1 --aggregate > timing.json
 
 For two runs, look at `workload` before interpreting a change in wall time.
 The comparison reports p95 per attempt and p50/p95 for `page.create` inside
-tests. It excludes worker startup pages from these page measurements.
+tests. With browser reuse, the Playwright worker starts the driver and
+browser. Only test sessions open pages. The comparison excludes worker
+startup pages recorded by earlier versions.
 `wall_change_pct` is negative for a faster second run. It is null if the
 recorded workloads differ or cannot be checked. Phase and test deltas remain
 available. Check `differences` and the two `issues` lists.

@@ -2067,6 +2067,12 @@ def _first_navigation(
             break
 
 
+def _start_worker_browser(owner: Engine) -> None:
+    # Backends without a browser-only entry point still start a full session.
+    start = getattr(owner, "start_worker_browser", owner.start)
+    start()
+
+
 @pytest.fixture(scope="session")
 def _testence_browser_owner(
     testence_settings: Settings,
@@ -2076,7 +2082,7 @@ def _testence_browser_owner(
     try:
         try:
             with _lifecycle_phase(testence_writer, "", "browser.worker_start"):
-                owner.start()
+                _start_worker_browser(owner)
         finally:
             _engine_phase_notes(testence_writer, "", owner, "browser.worker_start")
         yield owner
@@ -2128,7 +2134,7 @@ def testence_engine(
             try:
                 with _lifecycle_phase(testence_writer, test_id, "browser.worker_restart"):
                     owner.stop()
-                    owner.start()
+                    _start_worker_browser(owner)
             finally:
                 _engine_phase_notes(
                     testence_writer, "", owner, "browser.worker_restart", start=mark

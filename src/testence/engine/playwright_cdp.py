@@ -566,13 +566,22 @@ class PlaywrightCdpEngine(Engine):
     # -- lifecycle -------------------------------------------------------
 
     def start(self) -> None:
+        self._start(browser_only=False)
+
+    def start_worker_browser(self) -> None:
+        """Launch a worker owner. Only its isolated siblings need pages."""
+        if self.cdp_url or self.user_data_dir:
+            raise RuntimeError("a worker browser needs an isolated launch")
+        self._start(browser_only=True)
+
+    def _start(self, *, browser_only: bool) -> None:
         # Keep ownership correct if an embedding application deliberately reuses
         # one engine object for more than one start/stop cycle.
         self._launched_here = False
         self.deadline_killed = False
         self._owns_context = False
         try:
-            self._open_session()
+            self._open_session(browser_only=browser_only)
         except BaseException:
             # A start that fails halfway still owns a driver process, and often a
             # browser: the channel is unavailable, the debug port is taken, the
@@ -585,7 +594,7 @@ class PlaywrightCdpEngine(Engine):
             self._context = None
             raise
 
-    def _open_session(self) -> None:
+    def _open_session(self, *, browser_only: bool) -> None:
         if not self.cdp_url and self.debug_port == 0:
             self.debug_port = _free_tcp_port()
         with self._timed("driver.start"):
@@ -650,6 +659,8 @@ class PlaywrightCdpEngine(Engine):
                     args=[f"--remote-debugging-port={self.debug_port}"],
                 )
             self._launched_here = True
+            if browser_only:
+                return
             with self._timed("context.create"):
                 self._context = self._browser.new_context(
                     ignore_https_errors=self.ignore_https_errors, **self._context_options()

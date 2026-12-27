@@ -228,8 +228,21 @@ def test_reuse_preserves_context_isolation_and_failure_trace(consumer, video):
     parts = {(r["scope"], r["phase"]): r for r in profile["preparation"]}
     for phase in ("page.create", "page.emulation", "page.observers", "trace.start"):
         assert parts["test", phase]["n"] == len(ALL_CASES)
-        assert parts["worker", phase]["n"] == 1
+        assert ("worker", phase) not in parts
         assert parts["test", phase]["nested_in"] == "context.configure"
+    for phase in ("context.create", "context.configure"):
+        assert ("worker", phase) not in parts
+        assert parts["test", phase]["n"] == len(ALL_CASES)
+    events = [
+        json.loads(s) for s in (Path(result["run_dir"]) / "run.jsonl").read_text().splitlines()
+    ]
+    for phase in ("browser.launch", "browser.process_close", "driver.start", "driver.stop"):
+        (entry,) = [e for e in events if e.get("lifecycle_phase") == phase]
+        assert entry["ok"] and not entry.get("test")
+    closed = [e for e in events if e.get("lifecycle_phase") == "context.close"]
+    assert len(closed) == len(ALL_CASES)
+    assert {e["test"] for e in closed} == ALL_CASES
+    assert all(e["ok"] for e in closed)
     assert parts["test", "auth"]["skipped"] == len(ALL_CASES)
     assert parts["test", "trace.stop"]["n"] == len(ALL_CASES)
     assert parts["test", "trace.stop"]["nested_in"] == "recording"
@@ -263,6 +276,37 @@ def test_parallel_reuse_has_one_browser_per_worker_and_exact_cleanup(consumer):
     )
     assert len([e for e in events if e.get("lifecycle_phase") == "browser.worker_start"]) == 4
     assert len([e for e in events if e.get("lifecycle_phase") == "browser.worker_close"]) == 4
+    for phase in ("context.create", "page.create", "trace.start", "trace.stop", "context.close"):
+        entries = [e for e in events if e.get("lifecycle_phase") == phase]
+        assert len(entries) == len(PARALLEL_CASES)
+        assert {e["test"] for e in entries} == PARALLEL_CASES
+        assert all(e["ok"] for e in entries)
+
+
+def test_reuse_launches_without_an_idle_context(consumer):
+    (consumer / "test_owner.py").write_text(
+        """
+def test_two_users(ex, _testence_browser_owner):
+    owner = _testence_browser_owner
+    assert owner._context is owner._page is None
+    browser = owner._browser
+    assert browser.contexts == [ex.engine._context]
+    ex.goto("/")
+    ex.engine.eval_js("() => localStorage.setItem('user','first')")
+    other = ex.engine.sibling()
+    try:
+        assert len(browser.contexts) == 2
+        other.goto("/")
+        assert other.eval_js("() => localStorage.getItem('user')") is None
+    finally:
+        other.stop()
+    assert browser.contexts == [ex.engine._context]
+    assert ex.engine.eval_js("() => localStorage.getItem('user')") == "first"
+""",
+        encoding="utf-8",
+    )
+    result = debug(consumer, "test_owner.py", browser_reuse=True)
+    assert result["exit_code"] == 0, result["output_tail"]
 
 
 @pytest.mark.parametrize(
