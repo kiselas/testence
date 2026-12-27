@@ -1,7 +1,8 @@
-"""Version checks for Playwright text waits and diagnostic snapshots."""
+"""Version checks for Playwright locator commands and diagnostic snapshots."""
 
 import re
 from inspect import signature
+from typing import Any
 
 from playwright.sync_api import Locator
 
@@ -73,11 +74,8 @@ def visible_only(locator: Locator) -> Locator:
     return locator.locator(":scope:visible")
 
 
-def wait_text_candidate(locator: Locator, timeout_ms: int) -> None:
-    """Match the JS locator's waitForSelector request without returning an unused node."""
-    # The Python 1.62 binding drops the handle, but the connection holds it
-    # until page close. Restrict this private wire option to the tested build.
-    # Choose the path *before* dispatch. Never replay a failed request.
+def _locator_channel(locator: Locator) -> tuple[str, Any, Any, Any] | None:
+    """Choose the audited wire path before dispatch. Never replay a failed request."""
     if _driver_version == "1.62.0" and type(locator) is Locator:
         impl = getattr(locator, "_impl_obj", None)
         selector = getattr(impl, "_selector", None)
@@ -86,21 +84,50 @@ def wait_text_candidate(locator: Locator, timeout_ms: int) -> None:
         timeout = getattr(frame, "_timeout", None)
         sync = getattr(locator, "_sync", None)
         if isinstance(selector, str) and callable(send) and callable(timeout) and callable(sync):
-            sync(
-                send(
-                    "waitForSelector",
-                    timeout,
-                    {
-                        "selector": selector,
-                        "strict": True,
-                        "state": "visible",
-                        "timeout": timeout_ms,
-                        "omitReturnValue": True,
-                    },
-                )
-            )
-            return
-    locator.wait_for(state="visible", timeout=timeout_ms)
+            return selector, send, timeout, sync
+    return None
+
+
+def select_value(locator: Locator, value: str) -> list[str]:
+    """Send one strict selection. Python 1.62 normally sends valueOrLabel."""
+    channel = _locator_channel(locator)
+    if channel is None:
+        return locator.select_option(value)
+    selector, send, timeout, sync = channel
+    # Keep the frame's default timeout and Playwright's actionability checks.
+    # A label on a different option must never trigger its change handler.
+    selected: list[str] = sync(
+        send(
+            "selectOption",
+            timeout,
+            {"selector": selector, "strict": True, "options": [{"value": value}]},
+        )
+    )
+    return selected
+
+
+def wait_text_candidate(locator: Locator, timeout_ms: int) -> None:
+    """Match the JS locator's waitForSelector request without returning an unused node."""
+    # The Python 1.62 binding drops the handle, but the connection holds it
+    # until page close. Restrict this private wire option to the tested build.
+    channel = _locator_channel(locator)
+    if channel is None:
+        locator.wait_for(state="visible", timeout=timeout_ms)
+        return
+    selector, send, timeout, sync = channel
+    sync(
+        send(
+            "waitForSelector",
+            timeout,
+            {
+                "selector": selector,
+                "strict": True,
+                "state": "visible",
+                "timeout": timeout_ms,
+                "omitReturnValue": True,
+            },
+        )
+    )
 
 
 def is_default_test_id(locator: Locator, value: str) -> bool:

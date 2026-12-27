@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-438 · Prevent an unwanted change before autosave
+
+[Native Playwright Python 1.62.0 locators](../audits/2026-12-23/playwright-diagnostics/select-value.md)
+now send an exact value filter. A label collision must produce one change
+for the intended option. Timing comparisons withhold a run percentage
+when selection modes differ. Four archive pairs checked. Chromium
+verification and live timings remain open.
+
 ## S8-437 · Repeated work in timing reports
 
 [Workload computation](../audits/2026-12-23/playwright-diagnostics/workload-projection.md)

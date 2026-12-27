@@ -13,7 +13,7 @@ from typing import Any, NamedTuple
 
 from .evidence.events import is_count
 from .identity import EVIDENCE_SCHEMA
-from .timing_bindings import binding_digest
+from .timing_bindings import binding_digest, selection_mode
 from .timing_network import NetworkWorkload
 from .timing_polling import Polling
 
@@ -70,7 +70,7 @@ class _Collection(NamedTuple):
 
 class _Attempt(NamedTuple):
     scope: tuple[Any, ...]
-    targets: dict[str, str]
+    steps: dict[str, Event]
     owner: tuple[str, str, str] | None
 
 
@@ -221,7 +221,6 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
             if not e.get("test") or current is None or current.scope != _step_scope(e):
                 issues.add("invalid_operations")
                 continue
-            recorded = ""
             if kind != "api.request":
                 step = e.get("step")
                 if not isinstance(step, str) or not step:
@@ -229,18 +228,18 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
                     continue
                 # Dict insertion order gives both LIFO pairing and constant
                 # time detection of an ID already open on this worker.
-                targets = current.targets
+                steps = current.steps
                 if kind == "step.start":
                     target = e.get("target")
-                    if step in targets or not isinstance(target, (str, type(None))):
+                    if step in steps or not isinstance(target, (str, type(None))):
                         issues.add("invalid_operations")
                         continue
-                    targets[step] = target or ""
+                    steps[step] = e
                     continue
-                if not targets:
+                if not steps:
                     issues.add("invalid_operations")
                     continue
-                opening, recorded = targets.popitem()
+                opening, start = steps.popitem()
                 if opening != step:
                     issues.add("invalid_operations")
                     continue
@@ -251,8 +250,8 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
             ordinals[owner] = ordinal
             # Closing order alone cannot distinguish a wrapper from a later
             # sibling. Record only nonzero depths, using the observed stack.
-            if current.targets:
-                nesting[owner].append((ordinal, len(current.targets)))
+            if current.steps:
+                nesting[owner].append((ordinal, len(current.steps)))
             op = e if kind == "api.request" else e.get("operation")
             method: tuple[str, ...] = (
                 (str(op.get("method") or ""), str(op.get("dispatch") or ""))
@@ -260,7 +259,16 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
                 else ("", "")
             )
             if kind == "step.end":
-                method += (recorded,)
+                method += (start.get("target") or "",)
+                initial = start.get("operation")
+                if method[0] == "select" or (
+                    isinstance(initial, dict) and initial.get("method") == "select"
+                ):
+                    mode = selection_mode(op)
+                    if mode not in ("label", "value") or mode != selection_mode(initial):
+                        issues.add("invalid_operations")
+                    else:
+                        method += (mode,)
             operations.append(owner + (str(ordinal), kind) + method)
             if kind == "api.request":
                 per_worker[worker].request(e)
@@ -362,7 +370,7 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
                         issues.add("invalid_attempt_binding")
                 continue
             current = active.pop(worker, None)
-            if current is None or current.targets or current.scope != _step_scope(e):
+            if current is None or current.steps or current.scope != _step_scope(e):
                 issues.add("invalid_operations")
             if e.get("synthetic"):
                 issues.add("missing_attempt")

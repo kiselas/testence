@@ -23,6 +23,14 @@ _encode = json.JSONEncoder(
 ).encode
 
 
+def selection_mode(operation: Any) -> str | None:
+    """Keep the public selection mode only, never the chosen option."""
+    if not isinstance(operation, dict) or operation.get("method") != "select":
+        return None
+    by = operation.get("by")
+    return by if isinstance(by, str) and by in ("value", "label") else "invalid"
+
+
 def _binding(row: dict[str, Any]) -> tuple[Any, ...] | dict[str, Any]:
     try:
         # Fixed positions avoid sorting every complete pytest envelope.

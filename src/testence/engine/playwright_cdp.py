@@ -50,6 +50,7 @@ from testence.engine.playwright_wait import (
     is_default_test_id,
     is_scan_css,
     is_simple_css,
+    select_value,
     visible_only,
     wait_text_candidate,
 )
@@ -1445,10 +1446,10 @@ class PlaywrightCdpEngine(Engine):
             self._locate(target).fill(value, force=fast)
 
     def select(self, target: Target, value: str) -> None:
-        # Playwright Python can match an earlier label instead of the value.
-        # The selection may already have fired input/change. Never retry it.
+        # Check the whole reply on both paths. In particular a compatibility
+        # binding can match an earlier label. Never repeat the input/change.
         with self._timed("select", target.describe()):
-            selected = self._locate(target).select_option(value)
+            selected = select_value(self._locate(target), value)
             if selected != [value]:
                 raise AssertionError("select by value returned a different option")
 

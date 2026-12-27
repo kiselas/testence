@@ -9,6 +9,7 @@ from typing import Any, NamedTuple
 
 from ._repeated_steps import RepeatedSteps
 from .profiling import OP_HINTS
+from .timing_bindings import selection_mode
 
 Event = dict[str, Any]
 Position = tuple[str, str, str, str]
@@ -86,7 +87,12 @@ def _position_sample(
             or opening.get("engine_type") != engine
         ):
             return None
-    signature = (revision, depth, children, intent, target, method, producer, engine)
+    mode = None
+    if method == "select":
+        mode = selection_mode(closing)
+        if mode not in ("label", "value") or mode != selection_mode(opening):
+            return None
+    signature = (revision, depth, children, intent, target, method, producer, engine, mode)
     return _Sample(signature, line, worker, seq, ticks, method)
 
 

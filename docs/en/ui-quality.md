@@ -426,11 +426,14 @@ windows. Older ledgers without these operation records require a fresh
 replay. Keep private options out of custom intents, targets and expected
 values. Page captures and original browser exceptions can contain page text.
 
-If another option's label matches the requested value, Playwright can
-select that option first. For selection by value Testence checks the
-values Playwright returned. A mismatch fails the step without retrying.
-The page may already have received `input` and `change` events. Use
-isolated data and verify the stored result on autosaving forms.
+For a native locator on Playwright Python 1.62.0, Testence sends a
+value-only filter to the driver. This keeps another option's label from
+matching the requested value. Other versions, wrapped locators and missing
+channel support use the public binding, which may match a label first.
+Testence always checks the list of returned values and fails a mismatch
+without retrying. The page may already have received `input` and `change`
+on the compatibility path. A value alone cannot distinguish options that
+share it. Use isolated data and verify the stored result on autosaving forms.
 
 For repeated edits, require another action after the previous result.
 For example, add this entry beside `a.visible` in the reviewed rules when the

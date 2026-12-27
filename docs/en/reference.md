@@ -348,6 +348,10 @@ For each completed DSL step, `operations` includes the target recorded at
 step start in its digest. A switch to a different recorded locator can
 therefore withhold the percentage even if method counts match. An unpaired
 start or end also prevents comparison. The report omits the locator text.
+For a recorded `select`, both boundaries must specify the same mode,
+`value` or `label`. The mode participates in `operations` and step matching.
+Rebuild prior reports involving dropdowns before comparing them. This
+check does not compare the selected contents or prove the visible result.
 When the engine emits `test.waits`, `operations` also compares per-variant
 counts of `expect_*`, clicks and fills, including the fast forms. This
 catches a switch from a count check to a URL check even when neither
