@@ -12,7 +12,7 @@ CDP-specific abilities must be modeled as optional capabilities, not core method
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, ContextManager, Protocol, runtime_checkable
+from typing import Any, Callable, ContextManager, Literal, Protocol, runtime_checkable
 
 from .ws_match import WsMatch
 
@@ -67,6 +67,18 @@ class Target:
         if self.within is not None:
             result += f" within=({self.within.describe()})"
         return result
+
+
+class FingerprintIssue(dict[str, Any]):
+    """An empty diagnostic carrying a reason for this call only.
+
+    Existing engine clients still see an empty mapping. Never carry the
+    exception or rejected page data into the ledger or fingerprint store.
+    """
+
+    def __init__(self, reason: Literal["timeout", "read-error", "invalid"]) -> None:
+        super().__init__()
+        self.reason = reason
 
 
 @dataclass(frozen=True)

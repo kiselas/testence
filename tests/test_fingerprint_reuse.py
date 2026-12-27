@@ -1035,3 +1035,98 @@ def test_once_distinguishes_empty_accessible_name_in_parent_scope(browser, tmp_p
             fingerprint = store.get("fp", "save")
             assert fingerprint and fingerprint["id"] == wanted
     assert page.evaluate("window.clicked") == [["first", True], ["second", True]]
+
+
+@pytest.mark.parametrize("reason", ["timeout", "read-error", "invalid"])
+def test_failed_fingerprint_is_reported_only_on_its_own_step(
+    browser, tmp_path, monkeypatch, reason
+):
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+    from testence.engine import outcome_snapshot
+
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content("""<button id="known">Save</button>
+    <output id="result">Pending</output>
+    <script>
+      window.clicks = [];
+      document.querySelector("button").onclick = e => {
+        clicks.push(e.isTrusted);
+        document.querySelector("output").textContent = "Saved";
+      };
+    </script>""")
+    store = FingerprintStore(tmp_path / "fp.json", worker="")
+    calls = []
+
+    def damaged(*args):
+        calls.append(True)
+        if reason == "timeout":
+            raise PlaywrightTimeoutError("private-error-detail")
+        if reason == "read-error":
+            raise RuntimeError("private-error-detail")
+        return {"text": "private-error-detail"}
+
+    with EvidenceWriter(tmp_path, worker="") as writer:
+        ex = Actions(browser, writer, "case", store=store)
+        ex.expect_visible(SAVE, "save")
+        known = store.get("case", "save")
+        assert known and known["id"] == "known"
+        page.locator("button").evaluate("el=>el.id='changed'")
+        with monkeypatch.context() as patch:
+            patch.setattr(outcome_snapshot, "fingerprint", damaged)
+            ex.click(SAVE, "save")
+        assert calls == [True] and page.evaluate("clicks") == [True]
+        assert store.get("case", "save") == known
+        ex.expect_text(Target("css", "#result"), "Saved", claim_id="order", assertion_id="visible")
+        ex.fingerprints = "once"
+        ex.expect_visible(SAVE, "save")
+        ex.fingerprints = "every-green"
+        page.locator("button").evaluate("el=>el.remove()")
+        ex.expect_hidden(SAVE)
+    log = writer.path.read_text(encoding="utf-8")
+    assert "private-error-detail" not in log
+    rows = [json.loads(line) for line in log.splitlines()]
+    ends = [row for row in rows if row["kind"] == "step.end"]
+    assert [row.get("fingerprint_issue") for row in ends] == [None, reason, None, None, None]
+    assert all(row["status"] == "ok" for row in ends)
+    assert not ends[1].get("fingerprint") and "fingerprint_kept" not in ends[1]
+    assert ends[1]["operation"]["dispatch"] == "returned"
+    assert ends[3]["fingerprint_kept"] == "stored" and not ends[4].get("fingerprint")
+    (check,) = [row for row in rows if row["kind"] == "assertion"]
+    assert (check["claim_id"], check["assertion_id"], check["outcome"]) == (
+        "order",
+        "visible",
+        "passed",
+    )
+    assert check["step"] == ends[2]["step"] and check["oracle_kind"] == "ui"
+
+
+def test_rejected_testid_diagnostic_is_distinct_from_absence(browser, tmp_path, monkeypatch):
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content('<output data-testid="receipt">Saved</output>')
+    target = Target("testid", "receipt")
+    real = page.evaluate
+
+    def redirect(expression, arg=None):
+        answer = real(expression, arg)
+        if expression == browser._DIRECT_FINGERPRINT:
+            return dict(answer, testid="private-other-receipt")
+        return answer
+
+    with EvidenceWriter(tmp_path, worker="") as writer:
+        ex = Actions(browser, writer, "case")
+        with monkeypatch.context() as patch:
+            patch.setattr(page, "evaluate", redirect)
+            ex.expect_visible(target)
+        page.locator("output").evaluate("el=>el.remove()")
+        ex.expect_hidden(target)
+    log = writer.path.read_text(encoding="utf-8")
+    assert "private-other-receipt" not in log
+    ends = [row for row in map(json.loads, log.splitlines()) if row["kind"] == "step.end"]
+    assert [row.get("fingerprint_issue") for row in ends] == ["invalid", None]
+    assert all(not row.get("fingerprint") for row in ends)

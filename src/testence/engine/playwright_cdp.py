@@ -57,7 +57,7 @@ from testence.engine.rendered_text import SELECTOR, rendered_text, text_collecti
 
 from .capabilities import Capability
 from .native_routes import NativeRoutes
-from .protocol import Engine, NetRecord, RowCheck, Target
+from .protocol import Engine, FingerprintIssue, NetRecord, RowCheck, Target
 from .response_rewrites import ResponseRewrites
 from .ws_gates import DropRule, WsGate
 from .ws_match import WsMatch
@@ -3294,8 +3294,10 @@ class PlaywrightCdpEngine(Engine):
                 fingerprint = self._require_page().evaluate(
                     self._DIRECT_FINGERPRINT, [target.value, None]
                 )
-                if not isinstance(fingerprint, dict) or fingerprint.get("testid") != target.value:
-                    return {}
+                if fingerprint is not None and (
+                    not isinstance(fingerprint, dict) or fingerprint.get("testid") != target.value
+                ):
+                    return FingerprintIssue("invalid")
             elif direct and target.kind == "css" and is_simple_css(locator, target.value):
                 fingerprint = self._require_page().evaluate(
                     self._DIRECT_FINGERPRINT, [None, target.value]
@@ -3312,9 +3314,15 @@ class PlaywrightCdpEngine(Engine):
                 fingerprint = outcome_snapshot.fingerprint(self._require_page(), locator)
             else:
                 fingerprint = locator.evaluate_all(self._FIRST_FINGERPRINT)
-            return fingerprint if self._valid_fingerprint(fingerprint) else {}
+            if fingerprint is None:
+                return {}
+            return (
+                fingerprint if self._valid_fingerprint(fingerprint) else FingerprintIssue("invalid")
+            )
+        except PlaywrightTimeoutError:
+            return FingerprintIssue("timeout")
         except Exception:  # noqa: BLE001 - browser evidence is best-effort
-            return {}
+            return FingerprintIssue("read-error")
 
     def candidate_elements(self) -> list[dict[str, Any]]:
         script = """fpOf => {

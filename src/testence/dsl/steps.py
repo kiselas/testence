@@ -29,6 +29,7 @@ from testence.engine import (
     require_capabilities,
 )
 from testence.engine.network import capture_mark
+from testence.engine.protocol import FingerprintIssue
 from testence.evidence import EvidenceWriter
 from testence.fingerprints import FingerprintStore
 
@@ -399,6 +400,9 @@ class Actions:
         ):
             return None, "stored"
         fingerprint = self.engine.element_fingerprint(target)
+        if isinstance(fingerprint, FingerprintIssue):
+            self._annotations[-1]["fingerprint_issue"] = fingerprint.reason
+            return None, ""
         if private_field and fingerprint:
             # Textarea textContent can be its initial value, even after an edit.
             fingerprint = {**fingerprint, "text": ""}

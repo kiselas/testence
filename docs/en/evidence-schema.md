@@ -106,7 +106,7 @@ a deterministic source-derived fallback that does not promise stability across r
 | `test.deadline` | `phase` (`setup`/`call`/`teardown`), `deadline_s`, `in_driver` (the test was inside a browser call), `killed` (process trees killed), `stack` (where the test was) |
 | `test.waits` | `waited_ms`, `ops` (count), `by_op` {op: {ms, n, outcomes?}}, `top` (5 slowest). Browserless API tests use `api.request`. Each present outcome (`ok`, `failed`, `unknown`) has its own `ms` and `n` for top-level engine calls. The Boolean recorded by the engine describes the call only. Test verdicts and HTTP status are separate. |
 | `step.start` | `step` (id), `intent` (human sentence), `target`? (described), `depth` |
-| `step.end` | `step`, `status`, `duration_ms`, `depth`, `children`, `fingerprint`? (green runs; with `evidence.fingerprints: once` only the first time per step and target), `fingerprint_kept`? (`stored`: not taken again, `once`), `error`?, `navigation`? (`navigate`/`goto`, `ex.open`), `read`? (a reader: what it read in size, never the value) |
+| `step.end` | `step`, `status`, `duration_ms`, `depth`, `children`, `fingerprint`? (green runs; with `evidence.fingerprints: once` only the first time per step and target), `fingerprint_issue`?, `fingerprint_kept`? (`stored`: not taken again, `once`), `error`?, `navigation`? (`navigate`/`goto`, `ex.open`), `read`? (a reader: what it read in size, never the value) |
 | `net` | one per test with a browser, at the end of its call phase: `mutations` [{`method`, `origin`, `path` (identifiers templated as `{id}`), `status`, `failure`?, `request_keys`, `response_keys`, `id_path`?, `reads_after`}], `reads` [{`method`, `path`, `n`, `status`}], `bodies` (whether body capture was on). Names and shapes only; `testence oracle suggest` reads it |
 | `console` | reserved (same) |
 | `oracle` | `name`, `ok`, `oracle_kind`? (declared source), `diff`? or typed `expected`/`actual` plus `observation` and bound `operation`. The wire keys `diff[].ui` and `diff[].api` hold expected and actual values even for custom checks. Without `oracle_kind` the source is unknown. |
@@ -121,6 +121,14 @@ a deterministic source-derived fallback that does not promise stability across r
 | `note` | `text` + free fields |
 | `attachment` | a file of the test's own (`ex.attach`, `allure.attach`): `name`, `path` (run-relative, under the test directory's `attachments/`), `media_type`, `size`, `redaction` (`redacted` for text, `none` for binary) |
 | `ledger.damage` | reader-created `integrity_code`, `error`, optional shard `path`; raw ledgers remain unchanged |
+
+An optional `fingerprint_issue` on a successful `step.end` describes a failed
+diagnostic read. Playwright reports `timeout` when its deadline expires,
+`read-error` for another exception and `invalid` for a rejected snapshot.
+The step keeps its outcome and any previous baseline. There is no retry,
+exception text or rejected page data in this field. A missing fingerprint
+alone does not establish that the element was absent. Older runs and
+engines may omit the field.
 
 ## Fixture timing
 
