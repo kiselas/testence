@@ -201,49 +201,58 @@ class WaitOutcomes:
 def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, Any] | None:
     if not complete:
         return None
-    counts: Counter[tuple[str, str]] = Counter()
-    tenths: Counter[tuple[str, str]] = Counter()
-    conditions: Counter[str] = Counter()
-    condition_tenths: Counter[str] = Counter()
-    deadlines: dict[str, timing_deadlines.Summary] | None = {}
-    visibility: Counter[str] | None = Counter()
-    text: Counter[str] | None = Counter()
-    states: dict[str, Counter[str]] | None = {}
-    rows: Counter[str] | None = Counter()
-    row_cost: Counter[str] | None = Counter()
+    # Per-test and aggregate reports pass one already validated accumulator.
+    # A generator can mutate its current item before yielding the next one,
+    # so merge those eagerly without a lookahead.
+    if (type(samples) is list or type(samples) is tuple) and len(samples) == 1:
+        sample = samples[0]
+        return None if sample.invalid else _report(sample)
+    merged = WaitOutcomes()
     for sample in samples:
         if sample.invalid:
             return None
-        counts.update(sample.counts)
-        tenths.update(sample.tenths)
-        conditions.update(sample.conditions)
-        condition_tenths.update(sample.condition_tenths)
+        merged.counts.update(sample.counts)
+        merged.tenths.update(sample.tenths)
+        if sample.conditions:
+            merged.conditions.update(sample.conditions)
+            merged.condition_tenths.update(sample.condition_tenths)
         if sample.visibility is None:
-            visibility = None
-        elif visibility is not None:
-            visibility.update(sample.visibility)
+            merged.visibility = None
+        elif merged.visibility is not None and sample.visibility:
+            merged.visibility.update(sample.visibility)
         if sample.text is None:
-            text = None
-        elif text is not None:
-            text.update(sample.text)
+            merged.text = None
+        elif merged.text is not None and sample.text:
+            merged.text.update(sample.text)
         if sample.states is None:
-            states = None
-        elif states is not None and sample.states:
+            merged.states = None
+        elif merged.states is not None and sample.states:
             for op, state in sample.states.items():
-                states.setdefault(op, Counter()).update(state)
+                if op not in merged.states:
+                    merged.states[op] = Counter()
+                merged.states[op].update(state)
         if sample.rows is None:
-            rows = None
-        elif rows is not None:
-            rows.update(sample.rows)
+            merged.rows = None
+        elif merged.rows is not None and sample.rows:
+            merged.rows.update(sample.rows)
         if sample.row_cost is None:
-            row_cost = None
-        elif row_cost is not None:
-            row_cost.update(sample.row_cost)
+            merged.row_cost = None
+        elif merged.row_cost is not None and sample.row_cost:
+            merged.row_cost.update(sample.row_cost)
         if sample.deadlines is None:
-            deadlines = None
-        elif deadlines is not None:
+            merged.deadlines = None
+        elif merged.deadlines is not None:
             for op, row in sample.deadlines.items():
-                timing_deadlines.merge(deadlines, op, **row)
+                timing_deadlines.merge(merged.deadlines, op, **row)
+    return _report(merged)
+
+
+def _report(sample: WaitOutcomes) -> dict[str, Any] | None:
+    """Project fresh output without updating any input counters."""
+    counts, tenths = sample.counts, sample.tenths
+    conditions, condition_tenths = sample.conditions, sample.condition_tenths
+    visibility, text, states = sample.visibility, sample.text, sample.states
+    rows, row_cost, deadlines = sample.rows, sample.row_cost, sample.deadlines
     if not counts:
         return None
     by_op = {}

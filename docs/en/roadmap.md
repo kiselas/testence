@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-481 · Faster wait summaries
+
+[All 85 saved reports](../audits/2026-12-23/playwright-diagnostics/wait-projection.md) retained their data and rendered text.
+Wait projection across two 1,000-case journals fell from 122.5 to 82.7 ms.
+Keeping group attribution active during the first pass slowed large reports,
+so attribution stays conditional. Next measure duplicate attempt accounting.
+
 ## S8-480 · Rank failed grouped checks by exclusive duration
 
 [Saved-run timing](../audits/2026-12-23/playwright-diagnostics/failed-groups.md) found both CORE-463 failures and
