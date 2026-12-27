@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import statistics
@@ -21,7 +22,7 @@ HTML = """<section data-testid="panel">
 </section>"""
 
 
-def measure(engine, shape):
+def measure(engine, shape, *, wait=False):
     page = engine._require_page()
     frame = shape in ("frame", "css-frame")
     if frame:
@@ -53,7 +54,10 @@ def measure(engine, shape):
                 key,
             )
             start = time.perf_counter_ns()
-            result = engine.visible_outcomes(targets)
+            if wait:
+                result = [engine.wait_for_outcome(targets, 2000)]
+            else:
+                result = engine.visible_outcomes(targets)
             elapsed = (time.perf_counter_ns() - start) / 1e6
             if result != [key]:
                 raise AssertionError((shape, i, key, result))
@@ -67,12 +71,25 @@ def measure(engine, shape):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--wait", action="store_true", help="Include the native wake before confirmation"
+    )
+    args = parser.parse_args()
     engine = PlaywrightCdpEngine(headed=False, debug_port=0)
     try:
         engine.start()
         shapes = ("plain", "mixed", "within", "frame", "css", "css-mixed", "css-frame")
-        results = {shape: measure(engine, shape) for shape in shapes}
-        print(json.dumps({"source": str(Path(testence.__file__).resolve()), "results": results}))
+        results = {shape: measure(engine, shape, wait=args.wait) for shape in shapes}
+        print(
+            json.dumps(
+                {
+                    "source": str(Path(testence.__file__).resolve()),
+                    "operation": "wait_for_outcome" if args.wait else "visible_outcomes",
+                    "results": results,
+                }
+            )
+        )
     finally:
         engine.stop()
 

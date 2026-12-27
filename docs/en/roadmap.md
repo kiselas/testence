@@ -1,5 +1,11 @@
 # Roadmap
 
+## [S8-427. Playwright outcome signal](../audits/2026-12-23/playwright-diagnostics/outcome-signal.md)
+
+S8-74 page medians were 15–19 ms to wake and 2.92 ms to confirm.
+Use the native visibility filter with a separate duplicate arm.
+Measure complete waits and guard conflicts that clear before confirmation.
+
 ## [S8-426. Concurrent outcomes with simple CSS](../audits/2026-12-23/playwright-diagnostics/css-outcomes.md)
 
 One query checks direct simple CSS and semantic alternatives in the same page

@@ -126,6 +126,52 @@ def scoped(ex, request):
     yield page, outcomes
 
 
+def test_live_probe_tracks_visibility_and_unfiltered_twins(ex, scoped):
+    doc, outcomes = scoped
+    probe = ex.engine._outcome_probe(outcomes)
+    assert probe.count() == 0
+    doc.evaluate("show(['saved'])")
+    assert probe.count() == 1
+    doc.evaluate("show([])")
+    assert probe.count() == 0
+    doc.locator("[data-testid=error]").first.evaluate("el => el.after(el.cloneNode(true))")
+    assert probe.count() == 1
+    with pytest.raises(AssertionError, match="outcome 'error' is ambiguous"):
+        ex.engine.wait_for_outcome(outcomes, 1500)
+
+
+def test_probe_applies_position_before_visibility(ex):
+    page = ex.engine._require_page()
+    targets = {"second": Target("css", "span", nth=1), "missing": Target("testid", "missing")}
+    probe = ex.engine._outcome_probe(targets)
+    page.evaluate("show(['saved', 'rejected'])")
+    assert probe.count() == 0
+    page.evaluate("show(['error'])")
+    assert probe.count() == 1
+    assert ex.engine.wait_for_outcome(targets, 1500) == "second"
+
+
+def test_signal_never_overrides_a_conflict_at_confirmation(ex, scoped, monkeypatch):
+    doc, outcomes = scoped
+    doc.evaluate("window.response = ['saved']")
+    wait = ex.engine._wait_for_visibility
+    signals = []
+
+    def switch(*args, **kwargs):
+        result = wait(*args, **kwargs)
+        if kwargs.get("outcome"):
+            signals.append(result)
+            doc.evaluate("show(['saved', 'rejected'])")
+        return result
+
+    monkeypatch.setattr(ex.engine, "_wait_for_visibility", switch)
+    with pytest.raises(StepFailed, match="conflicting outcomes visible"):
+        with ex.expect_outcome(outcomes, expected="saved"):
+            ex.click(Target("role", "button", name="Save"))
+    assert len(signals) == 1
+    assert doc.evaluate("hits") == 1
+
+
 def test_conflict_never_disappears_between_reads(ex, scoped, monkeypatch):
     page, outcomes = scoped
     page.evaluate("window.response = ['saved', 'rejected']")

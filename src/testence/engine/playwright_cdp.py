@@ -2376,7 +2376,9 @@ class PlaywrightCdpEngine(Engine):
         wake: Locator | None = None
         for target in outcomes.values():
             locator = self._locate(target)
-            ready = locator.locator(":scope:visible").or_(locator.nth(1))
+            # Use the same native visibility predicate as the strict snapshot.
+            # Keep the second-match arm on the original, unfiltered locator.
+            ready = visible_only(locator).or_(locator.nth(1))
             wake = ready if wake is None else wake.or_(ready)
         assert wake is not None  # wait_for_outcome requires at least one target
         return wake.first
