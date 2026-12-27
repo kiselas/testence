@@ -110,6 +110,13 @@ product keeps in a global. The function must only read: anything that acts on th
 belongs in an action or in `ex.native`, because a page changed by a reader would still
 be handed on. Coordinates are CSS pixels of the page viewport, the ones the pointer uses.
 
+For `ex.boxes` the minimum counts matched elements. An element without
+a Playwright box counts toward the minimum but has no entry in the result.
+Check the result length separately when the layout requires a specific
+number of boxes. Playwright measures each matched node in page coordinates
+and checks the ordered list again at the end. A changed node or order fails
+the step. The measurements are sequential and can span animation frames.
+
 For `ex.texts` a positive minimum applies to the actual returned list.
 Playwright reads an already populated list in one selector evaluation.
 If it is short, the engine waits for the required row within the remaining

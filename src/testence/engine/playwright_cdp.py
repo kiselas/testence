@@ -24,7 +24,7 @@ import threading
 import time
 import weakref
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import Any, Callable, Literal
 from urllib.parse import urlsplit
@@ -336,6 +336,17 @@ _SETTLED_MATCH_JS = (
 def _box(rect: Any) -> dict[str, float]:
     """Playwright's ``FloatRect`` as the plain mapping the protocol returns."""
     return {key: float(rect[key]) for key in ("x", "y", "width", "height")}
+
+
+# Re-resolve the original selector once after the native geometry reads.
+# Equal lengths alone cannot detect a moved or replaced row.
+_SAME_BOX_TARGETS = """(rows, measured) => {
+    if (rows.length !== measured.length) return false;
+    for (let i = 0; i < rows.length; i++) {
+        if (rows[i] !== measured[i]) return false;
+    }
+    return true;
+}"""
 
 
 #: html5_drag, in the page: the drag events of one gesture share one DataTransfer,
@@ -3233,7 +3244,10 @@ class PlaywrightCdpEngine(Engine):
         # nth(minimum-1) resolves only once that many elements exist, so this is an
         # actionability wait rather than a poll loop.
         locator.nth(minimum - 1).wait_for(state="attached", timeout=(timeout_ms or self.timeout_ms))
-        return locator.count()
+        count = locator.count()
+        if count < minimum:
+            raise AssertionError(f"expected at least {minimum} elements, read {count}")
+        return count
 
     def read_text(self, target: Target) -> str:
         return self._locate(target).inner_text()
@@ -3282,13 +3296,31 @@ class PlaywrightCdpEngine(Engine):
         return _box(box)
 
     def bounding_boxes(self, target: Target) -> list[dict[str, float]]:
-        locator = self._locate(target)
+        return self.bounding_boxes_at_least(target, 0)
+
+    def bounding_boxes_at_least(self, target: Target, minimum: int) -> list[dict[str, float]]:
+        """Measure the same ordered matches with native page-relative coordinates."""
         boxes: list[dict[str, float]] = []
         with self._timed("boxes", target.describe()):
-            for index in range(locator.count()):
-                box = locator.nth(index).bounding_box(timeout=self.timeout_ms)
-                if box is not None:
-                    boxes.append(_box(box))
+            locator = self._locate(target)
+            if minimum:
+                locator.nth(minimum - 1).wait_for(state="attached", timeout=self.timeout_ms)
+            with ExitStack() as cleanup:
+                elements = locator.element_handles()
+                for element in elements:
+                    cleanup.callback(element.dispose)
+                if len(elements) < minimum:
+                    raise AssertionError(
+                        f"expected at least {minimum} elements, read {len(elements)}"
+                    )
+                for element in elements:
+                    # Preserve Playwright's frame offsets and border quad. A
+                    # matched element with no box still counts toward minimum.
+                    box = element.bounding_box()
+                    if box is not None:
+                        boxes.append(_box(box))
+                if elements and locator.evaluate_all(_SAME_BOX_TARGETS, elements) is not True:
+                    raise AssertionError("matched elements changed while measuring boxes")
         return boxes
 
     def evaluate(self, function: str, arg: Any = None) -> Any:

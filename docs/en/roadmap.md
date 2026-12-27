@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-452 · Measuring a list in Playwright
+
+[`ex.boxes`](../audits/2026-12-23/playwright-diagnostics/box-collection.md) now checks that the same nodes
+remain in order after measurement. At 20 matches and a positive
+minimum the binding predicts 43 commands instead of 63. Live timing
+and 40 controls are pending. The six NextDish archives contain no
+boxes calls. Prioritize the first click's locator search there.
+
 ## S8-451 · Worker ledger merge
 
 [Validation and ordering](../audits/2026-12-23/playwright-diagnostics/worker-merge.md) took 2.61–5.73% less

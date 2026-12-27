@@ -35,6 +35,7 @@ OP_HINTS = {
     "open(navigate)": "Check router fallbacks in testence timing. Verify the destination on screen.",
     "expect_visible": "Check the target, active frame and loading state.",
     "expect_settled": "Check layout shifts and transitions before measuring geometry.",
+    "boxes": "Check list readiness and replacement of matching nodes during geometry reads.",
     "expect_count": "Check placeholders and duplicate elements in the active list.",
     "observe_together": "Check duplicate rows and whether all fields agree in one sample.",
     "expect_table": "Check the visible row count, repeated values and selected columns.",

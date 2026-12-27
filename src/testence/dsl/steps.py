@@ -1227,15 +1227,20 @@ class Actions:
 
     def boxes(self, target: Target, intent: str | None = None, *, minimum: int = 1) -> list[Box]:
         """Where every visible element ``target`` matches is drawn, in document order:
-        the headers of a table, the cards of a board."""
+        the headers of a table, the cards of a board. The minimum counts
+        matching elements, including those with no drawable box."""
         _check_minimum("boxes", minimum)
         with self.step(
             intent or f"measure every {target.describe()}", target, _absence=minimum == 0
         ):
             require_capabilities(self.engine, "boxes", Capability.DOM)
-            if minimum:
-                self.engine.wait_for_count(target, minimum)
-            found = [Box.of(box) for box in self._engine_method("bounding_boxes")(target)]
+            if minimum and callable(getattr(type(self.engine), "bounding_boxes_at_least", None)):
+                raw = self._engine_method("bounding_boxes_at_least")(target, minimum)
+            else:
+                if minimum:
+                    self.engine.wait_for_count(target, minimum)
+                raw = self._engine_method("bounding_boxes")(target)
+            found = [Box.of(box) for box in raw]
             self._read(items=len(found))
             return found
 
