@@ -125,6 +125,16 @@ def test_interleaved_diagnostic_does_not_change_explicit_links(successful):
         "fake-click",
         "other-action",
         "oracle-changed",
+        "oracle-failed",
+        "oracle-numeric-ok",
+        "oracle-missing-ok",
+        "oracle-kind",
+        "oracle-bool-calls",
+        "oracle-float-calls",
+        "oracle-numeric-actual",
+        "oracle-numeric-expected",
+        "oracle-missing-null",
+        "oracle-null-expected",
         "another-plan",
         "duplicate-id",
         "missing-link",
@@ -170,6 +180,27 @@ def test_broken_persistence_chain_is_never_proof(successful, damage):
         write["step"] = "s1"
     elif damage == "oracle-changed":
         oracle["actual"] = {"stored": False}
+    elif damage == "oracle-failed":
+        oracle["ok"] = False
+    elif damage == "oracle-numeric-ok":
+        oracle["ok"] = 1
+    elif damage == "oracle-missing-ok":
+        del oracle["ok"]
+    elif damage == "oracle-kind":
+        oracle["oracle_kind"] = "ui"
+    elif damage == "oracle-bool-calls":
+        oracle["persistence"]["calls"] = True
+    elif damage == "oracle-float-calls":
+        oracle["persistence"]["calls"] = 1.0
+    elif damage == "oracle-numeric-actual":
+        oracle["actual"]["stored"] = 1
+    elif damage == "oracle-numeric-expected":
+        oracle["expected"]["fields"]["stored"] = 1
+    elif damage == "oracle-missing-null":
+        observation["actual"] = None
+        del oracle["actual"]
+    elif damage == "oracle-null-expected":
+        observation["expected"] = oracle["expected"] = None
     elif damage == "another-plan":
         write["rule_digest"] = "0" * 64
     elif damage == "duplicate-id":
@@ -264,6 +295,7 @@ def test_wait_only_for_the_original_pending_write(outcome):
 
     engine.wait_for_response.side_effect = finish
     guard = tracker.begin("a.stored", engine, writer, "test", pending_ms=123)
+    assert guard is not None
     assert engine.wait_for_response.call_count == int(outcome not in {"mocked", "late"})
     assert writer.emit.call_count == int(outcome == "finished")
     assert bool(guard.error) == (outcome != "finished")

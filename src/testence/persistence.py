@@ -462,12 +462,7 @@ def _collection_error(
     positions: dict[int, int],
 ) -> str:
     operation = oracle.get("operation")
-    if (
-        not isinstance(operation, dict)
-        or oracle.get("oracle_kind") != "api"
-        or assertion.get("oracle_kind") != "api"
-        or oracle.get("ok") is not (assertion.get("outcome") == "passed")
-    ):
+    if not isinstance(operation, dict):
         return "missing reviewed collection operation"
     link = operation.get("preflight")
     key = link.get("read_id") if isinstance(link, dict) else None
@@ -493,7 +488,6 @@ def _collection_error(
         or not isinstance(prior, dict)
         or type(prior.get("entity_id")) is not type(entity)
         or prior["entity_id"] != entity
-        or not _same_json(expected, assertion.get("expected"))
     ):
         return "wrong typed collection parameter"
     if "row_id" in declaration:
@@ -535,11 +529,7 @@ def _collection_error(
         return "missing unique initial collection row"
     if assertion.get("outcome") != "inconclusive":
         final = _recorded_row(read, entity)
-        if (
-            final is None
-            or not _same_json(final, oracle.get("actual"))
-            or not _same_json(final, assertion.get("actual"))
-        ):
+        if final is None or not _same_json(final, oracle.get("actual")):
             return "missing or changed final collection row"
         if assertion.get("outcome") == "passed" and _same_json(initial, final):
             return "no recorded transition of the selected row"
@@ -671,14 +661,22 @@ def persistence_errors(
         at = positions[id(observation)]
         oracle = oracles.get(write_id, {})
         detail = oracle.get("observation")
+        # _emit_observation records the same typed payload twice. Validate the
+        # pair before using either copy for a collection or a dependent DELETE.
         if (
             not isinstance(detail, dict)
-            or oracle.get("persistence") != link
-            or oracle.get("actual") != observation.get("actual")
-            or oracle.get("expected") != observation.get("expected")
+            or oracle.get("oracle_kind") != "api"
+            or observation.get("oracle_kind") != "api"
+            or oracle.get("ok") is not (observation.get("outcome") == "passed")
             or detail.get("outcome") != observation.get("outcome")
             or type(detail.get("attempts")) is not int
             or detail.get("attempts") != calls
+            or not _same_json(oracle.get("persistence"), link)
+            or not isinstance(oracle.get("expected"), dict)
+            or not _same_json(oracle["expected"], observation.get("expected"))
+            or "actual" not in oracle
+            or "actual" not in observation
+            or not _same_json(oracle["actual"], observation["actual"])
         ):
             return "missing matching oracle"
         if not (
@@ -732,7 +730,6 @@ def persistence_errors(
         issued = observed[source]
         link = issued["persistence"]
         source_read = by_id[link["read_id"]]
-        source_oracle = oracles[link["write_id"]]
         anchor = rules[source]["ui"]
         deletion = oracles[observed[aid]["persistence"]["write_id"]]
         preflight = deletion["operation"]["preflight"]
@@ -743,11 +740,7 @@ def persistence_errors(
             or not _same_json(entity, deletion["expected"]["entity_id"])
             or preflight.get("source_read_id") != link["read_id"]
             or source_read.get("url") != before.get("url")
-            or issued.get("oracle_kind") != "api"
-            or source_oracle.get("oracle_kind") != "api"
-            or source_oracle.get("ok") is not True
             or not _same_json(source_read["response"]["body"], issued.get("actual"))
-            or not _same_json(issued["actual"], source_oracle.get("actual"))
             or positions[id(issued)] >= positions[id(before)]
             or positions[id(steps[anchor])] >= positions[id(before)]
             or observed.get(anchor, {}).get("outcome") != "passed"

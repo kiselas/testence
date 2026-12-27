@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-457 · Confirming persisted state
+
+[Replay](../audits/2026-12-23/collection-guard/persistence-oracle.md)
+now checks the API source, boolean outcome and typed payload of a linked
+observation. All 252 archived runs retained their verdicts. Run the ten
+new damage controls and collection suites, then review the first poll
+when a check takes multiple reads.
+
 ## S8-456 · Export model construction
 
 [Reuse a projection](../audits/2026-12-23/playwright-diagnostics/attempt-projection.md)

@@ -57,6 +57,16 @@ Prepare data before the reviewed sequence and keep the independent
 read of the result. A skipped, aborted or not_run scenario fails plan
 review even if all observations are present.
 
+## Checking a stored change
+
+For `unverified persistence` with `missing matching oracle`, follow the
+write ID within the attempt. The `oracle` and `assertion` must both
+identify an API check. The boolean `ok` must agree with the outcome.
+Compare the links, expected state and actual result including nested
+types. A missing result differs from an explicit JSON null. Fix the
+recorder or binding and rerun. Keep the independent `--ui-plan` review.
+A valid save and read can still follow a click on the wrong screen.
+
 ## Correlating actions across devices
 
 Call `ex.record_browser_context()` before the first observed action in a
