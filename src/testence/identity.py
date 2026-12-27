@@ -47,7 +47,10 @@ def parameter_fingerprints(parameters: dict[str, Any]) -> dict[str, str]:
             encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         except (TypeError, ValueError):
             encoded = f"<{type(value).__module__}.{type(value).__qualname__}>"
-        result[str(name)] = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        # A test may deliberately supply an unpaired UTF-16 surrogate. Preserve
+        # each code unit only in the hash input. The ledger still gets ASCII hex.
+        payload = encoded.encode("utf-8", errors="surrogatepass")
+        result[str(name)] = hashlib.sha256(payload).hexdigest()
     return result
 
 
