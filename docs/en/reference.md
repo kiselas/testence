@@ -325,6 +325,16 @@ step carries a binding. Counts do not establish which method ran at each
 unbound step. Missing or identically masked targets, changed expected
 values and different elements behind the same locator can escape detection.
 These comparisons give no credit toward required assertions.
+
+The `network` digest compares recorded browser writes in order per variant
+(method, templated path, status or failure, mock flag), mock and WebSocket gate
+events, and the counts and recorded outcomes of `wait_for_request`,
+`wait_for_response` and `wait_for_ws`. The report shows only aggregate counts
+and a digest. A missing mock flag on older writes, a capture gap or a saturated
+write digest withholds the percentage. Background GET counts can vary with
+latency and are reported separately. The digest cannot establish request
+identity, payload equality or the order of individual calls inside a wait summary.
+
 The `polling` comparison also checks call counts inside folded API polls and
 the number of read attempts in each state observation. Two attempts and
 twenty attempts can both produce just two API events.

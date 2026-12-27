@@ -2,8 +2,11 @@
 
 import json
 from contextlib import ExitStack, contextmanager
+from hashlib import sha256
+from inspect import getattr_static
 from threading import get_ident
 from time import perf_counter_ns
+from typing import TypedDict
 from unittest.mock import patch
 
 from playwright._impl._sync_base import EventInfo, SyncBase
@@ -60,6 +63,69 @@ MORE = {
     "unroute",
 }
 ALL_KINDS = KINDS | MORE
+WRAPPED = {"launch", "close", "context", "cookies", "route", "page", "api", "db", "event"}
+
+
+class Frame(TypedDict):
+    key: tuple[str, str]
+    children: int
+    ns: int
+    costs: dict[str, list[int]]
+    events: dict[str, list[int]]
+    start: int
+
+
+def _readiness(info):
+    """A pending future can include dispatcher latency as well as application work."""
+    try:
+        done = info.is_done()
+    except Exception:
+        return "unknown"
+    return "ready" if done is True else "pending" if done is False else "unknown"
+
+
+def event_totals(folder, rows):
+    """Validate the sidecar before reporting any timing. Each span counts once."""
+    data = json.loads((folder / "event-clock.json").read_bytes())
+    clock = (folder / "step-clock.json").read_bytes()
+    if json.loads(clock) != rows:
+        raise ValueError("step clock changed while reading")
+    digest = sha256(clock).hexdigest()
+    if not isinstance(data, dict) or set(data) != {"clock", "events"} or data["clock"] != digest:
+        raise ValueError("unmatched event clock")
+    parts = data["events"]
+    if not isinstance(parts, list):
+        raise ValueError("invalid event clock")
+    expected = [(seq, costs["event"]) for seq, _, _, costs in rows if "event" in costs]
+    totals = {state: [0, 0, 0] for state in ("ready", "pending", "unknown")}
+    for (seq, event), part in zip(expected, parts, strict=True):
+        if (
+            not isinstance(part, list)
+            or len(part) != 2
+            or type(part[0]) is not int
+            or part[0] != seq
+            or not isinstance(part[1], dict)
+            or not part[1]
+            or not part[1].keys() <= totals.keys()
+        ):
+            raise ValueError("invalid event clock position")
+        observed = [0, 0, 0]
+        for state, sample in part[1].items():
+            if (
+                not isinstance(sample, list)
+                or len(sample) != 3
+                or not all(type(v) is int for v in sample)
+                or sample[0] <= 0
+                or sample[1] < 0
+                or not 0 <= sample[2] <= sample[0]
+            ):
+                raise ValueError("invalid event clock sample")
+            for index, value in enumerate(sample):
+                totals[state][index] += value
+                observed[index] += value
+        if observed != event:
+            raise ValueError("event breakdown disagrees with step clock")
+    return totals
 
 
 @contextmanager
@@ -68,9 +134,10 @@ def observe(folder, manager, *, detail=False):
     assert not output.exists()
     owner = get_ident()
     allowed = ALL_KINDS if detail else KINDS
-    active = []
+    active: list[Frame] = []
     rows = []
-    outside = {}
+    events = []
+    outside: dict[str, list[int]] = {}
     send = EvidenceWriter.emit
     busy = False
 
@@ -90,7 +157,9 @@ def observe(folder, manager, *, detail=False):
             if kind == "step.start":
                 assert event.payload["depth"] == len(active)
                 active.append(
-                    dict(key=address, children=0, ns=0, costs={}, start=perf_counter_ns())
+                    Frame(
+                        key=address, children=0, ns=0, costs={}, events={}, start=perf_counter_ns()
+                    )
                 )
             else:
                 frame = active.pop()
@@ -101,6 +170,8 @@ def observe(folder, manager, *, detail=False):
                     active[-1]["ns"] += elapsed
                     active[-1]["children"] += 1
                 rows.append([event.seq, elapsed, elapsed - frame["ns"], frame["costs"]])
+                if frame["events"]:
+                    events.append([event.seq, frame["events"]])
         return event
 
     def wrap(original, label):
@@ -114,36 +185,42 @@ def observe(folder, manager, *, detail=False):
                 op = getattr(code, "co_name", None)
                 if detail and op and op.startswith(("to_", "not_to_")):
                     op = "assertion"
-                key = (
-                    op
-                    if op in allowed
-                    and op
-                    not in {"launch", "close", "context", "cookies", "route", "page", "api", "db"}
-                    else "other"
-                )
+                key = op if op in allowed and op not in WRAPPED else "other"
             else:
                 key = label
             target = outside if external else active[-1]["costs"]
             entry = target.setdefault(key, [0, 0, 0])
             entry[0] += 1
             busy = True
+            state = _readiness(args[0]) if label == "event" else None
+            failed = 0
             start = perf_counter_ns()
             try:
                 return original(*args, **kwargs)
             except BaseException:
+                failed = 1
                 entry[2] += 1
                 raise
             finally:
-                entry[1] += perf_counter_ns() - start
+                elapsed = perf_counter_ns() - start
+                entry[1] += elapsed
                 busy = False
+                if state is not None:
+                    sample = active[-1]["events"].setdefault(state, [0, 0, 0])
+                    sample[0] += 1
+                    sample[1] += elapsed
+                    sample[2] += failed
 
         return measured
 
     with ExitStack() as stack:
         stack.enter_context(patch.object(EvidenceWriter, "emit", emit))
         if detail:
+            value = getattr_static(EventInfo, "value")
+            if not isinstance(value, property) or value.fget is None:
+                raise RuntimeError("unsupported Playwright EventInfo.value")
             stack.enter_context(
-                patch.object(EventInfo, "value", property(wrap(EventInfo.value.fget, "event")))
+                patch.object(EventInfo, "value", property(wrap(value.fget, "event")))
             )
         for cls, method, label in (
             (BrowserType, "launch", "launch"),
@@ -165,6 +242,10 @@ def observe(folder, manager, *, detail=False):
             if detail:
                 with (folder / "outside-clock.json").open("x", encoding="utf-8") as file:
                     json.dump(outside, file)
+                with (folder / "event-clock.json").open("x", encoding="utf-8") as file:
+                    json.dump(
+                        {"clock": sha256(output.read_bytes()).hexdigest(), "events": events}, file
+                    )
             assert not active and not busy
 
 

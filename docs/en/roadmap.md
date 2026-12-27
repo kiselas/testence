@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-405. Comparing recorded network activity
+
+[Timing comparisons](../audits/2026-12-23/playwright-diagnostics/network-comparison.md) now include writes, mock and WebSocket gate
+events and network waits per variant. Of 136 archived runs, 132 had older
+writes without a mock flag. The lab separates ready and pending Playwright
+events. The 82 new controls await execution.
+
 ## S8-404. Waiting for the response to an action
 
 [Network waits](../audits/2026-12-23/playwright-diagnostics/network-candidates.md) filter each request by URL and method once per wait.

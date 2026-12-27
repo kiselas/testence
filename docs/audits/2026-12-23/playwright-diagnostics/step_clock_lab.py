@@ -5,8 +5,9 @@ import sys
 from pathlib import Path
 from time import perf_counter_ns
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import expect
-from step_clock import observe
+from step_clock import event_totals, observe
 
 from testence.dsl import Actions, StepFailed
 from testence.engine import Target, playwright_cdp
@@ -47,6 +48,15 @@ def run(folder):
                     with guest.expect_event("console", timeout=1000) as pending:
                         guest.evaluate("console.log('saved')")
                     assert pending.value.text == "saved"
+                    # A second access to this event is ready. A separate empty
+                    # subscription must actually yield and propagate its timeout.
+                    try:
+                        with guest.expect_event("console", timeout=60):
+                            pass
+                    except PlaywrightTimeoutError:
+                        pass
+                    else:
+                        raise AssertionError("an absent console event resolved")
                     expect(guest.get_by_role("button")).to_have_text("Saved")
                 finally:
                     instance.close()
@@ -80,7 +90,11 @@ def run(folder):
     assert rows[-1][1] <= failed
     assert rows[3][3]["db"][2] == 1 and rows[1][3]["db"][2] == 0
     assert "db" not in rows[2][3]
-    assert rows[2][3]["writer"][0] >= 2 and rows[2][3]["event"][0] >= 1
+    assert rows[2][3]["writer"][0] >= 2 and rows[2][3]["event"][0] == 3
+    totals = event_totals(folder, rows)
+    assert totals["ready"][0] >= 1 and totals["ready"][2] == 0
+    assert totals["pending"][0] >= 1 and totals["pending"][2] == 1
+    assert totals["unknown"] == [0, 0, 0]
     assert rows[2][3]["assertion"][0] == 1
     assert json.loads((folder / "outside-clock.json").read_bytes())["db"][0] == 1
     for key in ("launch", "context", "cookies", "page", "route", "close", "click", "count"):

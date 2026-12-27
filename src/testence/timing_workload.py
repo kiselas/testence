@@ -9,6 +9,7 @@ from collections import Counter, defaultdict
 from statistics import median
 from typing import Any
 
+from .timing_network import NetworkWorkload
 from .timing_polling import Polling
 
 Event = dict[str, Any]
@@ -46,6 +47,7 @@ def describe(raw: list[Event], events: list[Event]) -> dict[str, Any]:
     observations = []
     operations = []
     polling = []
+    network = NetworkWorkload()
     per_worker: dict[str, Polling] = defaultdict(Polling)
     checks: Counter[tuple[str, ...]] = Counter()
     ordinals: Counter[tuple[str, ...]] = Counter()
@@ -80,6 +82,15 @@ def describe(raw: list[Event], events: list[Event]) -> dict[str, Any]:
     executors = workers - {"controller"} or {"controller"}
     for e in events:
         kind = e.get("kind")
+        if kind in {
+            "test.start",
+            "test.end",
+            "net",
+            "test.waits",
+            "network.mocked",
+            "websocket.gated",
+        }:
+            network.observe(e)
         if kind == "run.end" and e.get("run_status") != "passed":
             issues.add("unsuccessful_run")
         if kind == "note" and e.get("lifecycle_phase") == "page.create" and e.get("test"):
@@ -117,6 +128,9 @@ def describe(raw: list[Event], events: list[Event]) -> dict[str, Any]:
                 continue
             owner = _fields(e, "project_id", "case_id", "variant_id")
             for name, stats in by_op.items():
+                if not isinstance(name, str):
+                    issues.add("invalid_operations")
+                    continue
                 if not name.startswith("expect_") and name not in (
                     "click",
                     "fill",
@@ -224,7 +238,11 @@ def describe(raw: list[Event], events: list[Event]) -> dict[str, Any]:
         "observations": _digest(observations),
         "operations": _digest(operations),
         "polling": _digest(polling),
-        "issues": sorted(issues),
+        "network": _digest(network.rows),
+        "browser_writes": network.writes,
+        "network_waits": network.waits,
+        "network_interventions": network.interventions,
+        "issues": sorted(issues | network.issues),
     }
 
 
@@ -240,11 +258,15 @@ def comparison(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
             "observations",
             "operations",
             "polling",
+            "network",
             "required",
         )
         if key not in left or key not in right or left[key] != right[key]
     ]
     aligned = not (differences or left["issues"] or right["issues"])
+    if not all(_duration(row.get("wall_ms")) and row["wall_ms"] > 0 for row in (before, after)):
+        aligned = False
+        differences.append("wall_ms")
     return {
         "before": left,
         "after": right,
@@ -265,6 +287,12 @@ def render_comparison(report: dict[str, Any]) -> list[str]:
         )
 
     lines = [f"  workload  {counts(left)} -> {counts(right)}"]
+    if "network" in left and "network" in right:
+        lines.append(
+            f"  network   browser writes {left['browser_writes']} -> {right['browser_writes']}, "
+            f"waits {left['network_waits']} -> {right['network_waits']}, "
+            f"mock/gate events {left['network_interventions']} -> {right['network_interventions']}"
+        )
     if report["wall_change_pct"] is None:
         lines.append("  Wall change withheld. Check the recorded workload.")
         for side, reasons in (

@@ -9,6 +9,7 @@ from statistics import median
 from click_compare import receipts
 from fingerprint_compare import steps as fingerprint_steps
 from fingerprint_compare import validate as validate_fingerprint
+from step_clock import event_totals
 from step_clock_check import validate
 
 from testence.evidence import read_serial_ledger
@@ -243,6 +244,10 @@ def main(suite, folder, mode=None):
     rejected = controls(data, run, expected, events)
     raw = json.loads((folder / "step-clock.json").read_text(encoding="utf-8"))
     validate(events, raw)
+    if mode is not None or (folder / "event-clock.json").exists():
+        print("EventInfo.value by readiness [calls, ns, exceptions]", event_totals(folder, raw))
+    else:
+        print("EventInfo.value readiness unavailable in this archive")
     clocks = {seq: ops for seq, _, _, ops in raw}
     assert len(clocks) == len(raw) == 2450
     assert list(clocks) == [e["seq"] for e in events if e["kind"] == "step.end"]
