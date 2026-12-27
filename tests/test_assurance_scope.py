@@ -298,3 +298,50 @@ def test_zero_child_count_cannot_hide_a_nested_step_inside_a_group(position):
     assert set(assurance.ui_steps(events)) == {"Shop", "Dish"}
     state = assurance.evaluate_attempt(events, events[-1])
     assert state["assurance"] == "verified" and state["observed_required_assertions"] == 2
+
+
+@pytest.mark.parametrize("group", [False, True])
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        ("open", "unclosed UI step"),
+        ("orphan", "unexpected UI step end"),
+        ("wrong", "mismatched UI step end"),
+        ("crossed", "mismatched UI step end"),
+        ("duplicate", "invalid or overlapping UI step ID"),
+        ("invalid", "invalid or overlapping UI step ID"),
+    ],
+)
+def test_bad_wrapper_cannot_approve_a_completed_leaf_or_discard_independent_api(
+    group, fault, reason
+):
+    events = _ui(group)
+    first = dict(events[-1], kind="step.start", step="wrapper")
+    last = dict(events[-1], kind="step.end", step="wrapper", children=1, status="ok")
+    events.insert(1, first)
+    events.insert(-1, last)
+    events[0]["assertions"].extend(_events()[0]["assertions"])
+    events.insert(-1, dict(events[-1], kind="assertion", **_assertion()))
+    assert assurance.evaluate_attempt(events, events[-1])["assurance"] == "verified"
+    if fault == "open":
+        events.remove(last)
+    elif fault == "orphan":
+        events.remove(first)
+    elif fault == "wrong":
+        last["step"] = "private-other"
+    elif fault == "crossed":
+        events.insert(2, dict(first, step="second"))
+        events.insert(-2, dict(last, step="second"))
+    elif fault == "duplicate":
+        first["step"] = last["step"] = "s1"
+    else:
+        first["step"] = last["step"] = {"private": True}
+    for seq, event in enumerate(events, 1):
+        event.update(seq=seq, event_id=f"controller:{seq}")
+    assert not assurance.ui_steps(events)
+    state = assurance.evaluate_attempt(events, events[-1])
+    assert state["assurance"] == "unverified"
+    assert state["observed_required_assertions"] == 1
+    assert state["required_assertions"] == (3 if group else 2)
+    assert f"Dish: {reason}" in state["assurance_reasons"]
+    assert "private" not in repr(state)

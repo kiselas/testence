@@ -311,6 +311,17 @@ tests. It excludes worker startup pages from these page measurements.
 recorded workloads differ or cannot be checked. Phase and test deltas remain
 available. Check `differences` and the two `issues` lists.
 
+For `invalid_operations`, check that each worker closes steps in reverse
+order of opening and finishes them before the attempt ends. Verify that
+step events and test API calls belong to that worker's active attempt.
+Independent workers may use the same step ID. Session API calls without
+a test belong outside the worker's active attempts.
+
+The `nesting` digest compares recorded step and API call depths within
+each variant, reconstructed from step boundaries. Moving a call into
+a wrapper can change the workload even when completion order stays the
+same. Rebuild older reports from their ledgers before comparing times.
+
 The comparison checks collection against starts, worker count and completion,
 variant identities, plan, test and policy digests, assertion declarations,
 recorded checks and the sequence of recorded DSL and API methods per variant.

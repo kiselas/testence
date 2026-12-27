@@ -246,6 +246,11 @@ A legacy standalone single check may omit the count. It must still have
 no nested step starts. For `expect_together` the count is always required
 and every member must come from the same leaf step.
 
+Within an attempt, close the most recently opened step first. An extra
+end, a mismatched end, an unclosed step or two open steps with the same
+ID invalidate UI proof in that attempt, including checks that have already
+returned. Independent API results retain their own validation.
+
 For `observe_together` and `expect_table` in `test.waits.by_op`, optional `conditions` partitions
 only the calls that returned successfully. The engine can read a document
 without finding all expected fields. Each call contributes its count and

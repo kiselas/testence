@@ -1,5 +1,13 @@
 # Roadmap
 
+## [S8-409. Step pairing and workload comparison](../audits/2026-12-23/collection-guard/step-pairs.md)
+
+Distinguish nested operations from adjacent operations with identical
+completion order. All prior workload fields and 3,282 attempt projections
+matched across 136 archives. Rebuild older reports for the new `nesting`
+digest. Run the 52 controls and measure reading, normalization and
+integrity validation separately next.
+
 ## [S8-408. Single UI check boundaries](../audits/2026-12-23/collection-guard/leaf-checks.md)
 
 Reject actions nested inside a bound check while preserving scenario wrappers.

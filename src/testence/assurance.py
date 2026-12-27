@@ -368,6 +368,8 @@ def _ui_steps(
     grouped: dict[str, dict[str, Any]] = {}
     tables: dict[str, dict[str, Any]] = {}
     stack: list[tuple[dict[str, Any], list[dict[str, Any]], int, int]] = []
+    open_ids: set[str] = set()
+    boundary_error = ""
     started = 0
     writes = 0
     planned = False
@@ -404,12 +406,25 @@ def _ui_steps(
             ) != len(grouped) + len(tables):
                 return {}
         elif kind == "step.start":
+            step = event.get("step")
+            if not isinstance(step, str) or not step or step in open_ids:
+                boundary_error = boundary_error or "invalid or overlapping UI step ID"
+            else:
+                open_ids.add(step)
             started += 1
             stack.append((event, [], writes, started))
         elif kind == "assertion" and stack:
             stack[-1][1].append(event)
-        elif kind == "step.end" and stack:
+        elif kind == "step.end":
+            if not stack:
+                boundary_error = boundary_error or "unexpected UI step end"
+                continue
             start, observations, initial, ordinal = stack.pop()
+            opening = start.get("step")
+            if isinstance(opening, str):
+                open_ids.discard(opening)
+            if opening != event.get("step"):
+                boundary_error = boundary_error or "mismatched UI step end"
             # Wrappers and actions still count as nested steps and contribute
             # writes to their parents, but cannot supply an assertion here.
             if not observations:
@@ -548,6 +563,13 @@ def _ui_steps(
                     destination[aid] = start
                 continue
             destination[aid] = start
+    # A closed leaf is not sufficient when the enclosing steps are corrupt.
+    # Keep the independent observations and any more specific rejections.
+    if stack or boundary_error:
+        if rejected is not None:
+            for aid in steps:
+                rejected.setdefault(aid, boundary_error or "unclosed UI step")
+        return {}
     return steps
 
 

@@ -6,6 +6,8 @@ import hashlib
 import json
 import math
 from collections import Counter, defaultdict
+from collections.abc import Iterable
+from operator import itemgetter
 from statistics import median
 from typing import Any
 
@@ -15,13 +17,43 @@ from .timing_polling import Polling
 Event = dict[str, Any]
 
 
-def _digest(rows: list[tuple[str, ...]]) -> str:
+def _digest(rows: Iterable[tuple[Any, ...]]) -> str:
     payload = json.dumps(sorted(rows), separators=(",", ":"))
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def _fields(event: Event, *names: str) -> tuple[str, ...]:
     return tuple(str(event.get(name) or "") for name in names)
+
+
+def _owner(event: Event) -> tuple[str, str, str]:
+    return (
+        str(event.get("project_id") or ""),
+        str(event.get("case_id") or ""),
+        str(event.get("variant_id") or ""),
+    )
+
+
+_STEP_FIELDS = (
+    "project_id",
+    "case_id",
+    "variant_id",
+    "attempt_id",
+    "proof_id",
+    "nodeid",
+    "test",
+    "worker",
+)
+_step_values = itemgetter(*_STEP_FIELDS)
+_ABSENT = object()
+
+
+def _step_scope(event: Event) -> tuple[Any, ...]:
+    try:
+        return _step_values(event)
+    except KeyError:
+        # Standalone writers can omit proof_id. Explicit null is different.
+        return tuple(event.get(k, _ABSENT) for k in _STEP_FIELDS)
 
 
 def _duration(value: Any) -> bool:
@@ -46,12 +78,15 @@ def describe(raw: list[Event], events: list[Event]) -> dict[str, Any]:
     declarations = []
     observations = []
     operations = []
-    polling = []
+    nesting: dict[tuple[str, ...], list[tuple[int, int]]] = defaultdict(list)
+    polling: list[tuple[str, ...]] = []
     network = NetworkWorkload()
     per_worker: dict[str, Polling] = defaultdict(Polling)
     checks: Counter[tuple[str, ...]] = Counter()
     ordinals: Counter[tuple[str, ...]] = Counter()
-    targets: dict[tuple[str, ...], str] = {}
+    # One live attempt per worker. Only operation order within the variant
+    # enters the fingerprint, never the worker or the run-specific proof ID.
+    active: dict[str, tuple[tuple[Any, ...], dict[str, str]]] = {}
     verified = required = confirmed = 0
     workers = set()
     for event in raw:
@@ -96,24 +131,52 @@ def describe(raw: list[Event], events: list[Event]) -> dict[str, Any]:
         if kind == "note" and e.get("lifecycle_phase") == "page.create" and e.get("test"):
             if _duration(e.get("duration_ms")) and not e.get("skipped") and not e.get("reused"):
                 pages.append(e["duration_ms"])
-        elif kind == "step.start" and e.get("test"):
-            # Only the start carries the recorded locator for an unbound check.
-            key = _fields(e, "project_id", "case_id", "variant_id", "step")
-            target = e.get("target")
-            if not key[-1] or key in targets or not isinstance(target, (str, type(None))):
+        elif kind in ("step.start", "step.end", "api.request"):
+            current = active.get(str(e.get("worker")))
+            if kind == "api.request" and not e.get("test") and current is None:
+                # Session setup and teardown are outside the measured attempts.
+                continue
+            if not e.get("test") or current is None or current[0] != _step_scope(e):
                 issues.add("invalid_operations")
-            targets[key] = target if isinstance(target, str) else ""
-        elif kind in ("step.end", "api.request") and e.get("test"):
-            # Sequence within a variant matters. Interleaving across workers does not.
-            owner = _fields(e, "project_id", "case_id", "variant_id")
-            ordinals[owner] += 1
-            op = e if kind == "api.request" else e.get("operation")
-            method = _fields(op, "method", "dispatch") if isinstance(op, dict) else ("", "")
-            if kind == "step.end":
-                recorded = targets.pop(owner + _fields(e, "step"), None)
-                if recorded is None:
+                continue
+            recorded = ""
+            if kind != "api.request":
+                step = e.get("step")
+                if not isinstance(step, str) or not step:
                     issues.add("invalid_operations")
-                method += (recorded or "",)
+                    continue
+                # Dict insertion order gives both LIFO pairing and constant
+                # time detection of an ID already open on this worker.
+                targets = current[1]
+                if kind == "step.start":
+                    target = e.get("target")
+                    if step in targets or not isinstance(target, (str, type(None))):
+                        issues.add("invalid_operations")
+                        continue
+                    targets[step] = target or ""
+                    continue
+                if not targets:
+                    issues.add("invalid_operations")
+                    continue
+                opening, recorded = targets.popitem()
+                if opening != step:
+                    issues.add("invalid_operations")
+                    continue
+            # Sequence within a variant matters. Interleaving across workers does not.
+            owner = _owner(e)
+            ordinals[owner] += 1
+            # Closing order alone cannot distinguish a wrapper from a later
+            # sibling. Record only nonzero depths, using the observed stack.
+            if current[1]:
+                nesting[owner].append((ordinals[owner], len(current[1])))
+            op = e if kind == "api.request" else e.get("operation")
+            method: tuple[str, ...] = (
+                (str(op.get("method") or ""), str(op.get("dispatch") or ""))
+                if isinstance(op, dict)
+                else ("", "")
+            )
+            if kind == "step.end":
+                method += (recorded,)
             operations.append(owner + (str(ordinals[owner]), kind) + method)
             if kind == "api.request":
                 per_worker[str(e.get("worker"))].request(e)
@@ -126,7 +189,7 @@ def describe(raw: list[Event], events: list[Event]) -> dict[str, Any]:
             if not isinstance(by_op, dict):
                 issues.add("invalid_operations")
                 continue
-            owner = _fields(e, "project_id", "case_id", "variant_id")
+            owner = _owner(e)
             for name, stats in by_op.items():
                 if not isinstance(name, str):
                     issues.add("invalid_operations")
@@ -144,7 +207,7 @@ def describe(raw: list[Event], events: list[Event]) -> dict[str, Any]:
                 else:
                     operations.append(owner + (kind, name, str(n)))
         elif kind == "oracle" and e.get("test") and "observation" in e:
-            owner = _fields(e, "project_id", "case_id", "variant_id")
+            owner = _owner(e)
             checks[owner] += 1
             detail = e["observation"]
             per_worker[str(e.get("worker"))].observe(detail)
@@ -164,11 +227,18 @@ def describe(raw: list[Event], events: list[Event]) -> dict[str, Any]:
                 )
             )
         elif kind in ("test.start", "test.end"):
-            per_worker[str(e.get("worker"))].first = None
-            identity = _fields(e, "project_id", "case_id", "variant_id", "nodeid")
+            worker = str(e.get("worker"))
+            per_worker[worker].first = None
+            identity = _owner(e) + (str(e.get("nodeid") or ""),)
             revision = _fields(e, "plan_digest", "test_digest", "policy_digest")
             key = identity + revision + _fields(e, "attempt_id", "worker")
             if kind == "test.start":
+                scope = _step_scope(e)
+                if worker in active or any(
+                    v is not _ABSENT and not isinstance(v, str) for v in scope
+                ):
+                    issues.add("invalid_operations")
+                active[worker] = (scope, {})
                 starts.append(key)
                 for spec in e.get("assertions") or ():
                     if isinstance(spec, dict):
@@ -178,6 +248,9 @@ def describe(raw: list[Event], events: list[Event]) -> dict[str, Any]:
                             + (str(spec.get("required", True)),)
                         )
                 continue
+            current = active.pop(worker, None)
+            if current is None or current[1] or current[0] != _step_scope(e):
+                issues.add("invalid_operations")
             if e.get("synthetic"):
                 issues.add("missing_attempt")
                 continue
@@ -198,7 +271,7 @@ def describe(raw: list[Event], events: list[Event]) -> dict[str, Any]:
             confirmed += e.get("observed_required_assertions", 0)
             if not e.get("required_assertions"):
                 issues.add("unbound_test")
-    if targets:
+    if active:
         issues.add("invalid_operations")
     if any(p.invalid_polls or p.invalid_attempts for p in per_worker.values()):
         issues.add("invalid_polling")
@@ -237,6 +310,7 @@ def describe(raw: list[Event], events: list[Event]) -> dict[str, Any]:
         "declarations": _digest(declarations),
         "observations": _digest(observations),
         "operations": _digest(operations),
+        "nesting": _digest(nesting.items()),
         "polling": _digest(polling),
         "network": _digest(network.rows),
         "browser_writes": network.writes,
@@ -257,6 +331,7 @@ def comparison(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
             "declarations",
             "observations",
             "operations",
+            "nesting",
             "polling",
             "network",
             "required",
