@@ -5,6 +5,9 @@
   const menu = location.origin === 'http://127.0.0.1:15166' && location.pathname === '/dashboard';
   if (!heading && !menu) return;
   const selector = 'a[href="/banquets"]';
+  const goal = 0; // Replaced only for the opt-in paired transition study.
+  const caption = goal === 2 ? 'Создать банкет' : 'Новый шаблон';
+  let ready = null;
   let begin = heading ? null : 0;
   let first = null, node = null, hit = null, count = 0, invalid = false;
   let frame, expire;
@@ -18,7 +21,23 @@
   }
   const removed = new MutationObserver(checkRemoved);
 
+  function button() {
+    const matches = [...document.querySelectorAll('main.banquet-page button')]
+      .filter(el => el.textContent.trim() === caption);
+    if (matches.length > 1) invalid = true;
+    return matches[0];
+  }
+
   function find() {
+    if (menu && goal && hit !== null) {
+      const el = button();
+      if (!el || location.pathname !== '/banquets' || el.matches(':disabled') ||
+          el.closest('[aria-disabled=true],[inert],[aria-hidden=true]')) return null;
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return rect.width && rect.height && style.visibility === 'visible' &&
+        style.pointerEvents !== 'none' ? el : null;
+    }
     const matches = heading
       ? [...document.querySelectorAll('h1,h2,h3,h4,h5,h6,[role=heading]')]
           .filter(el => el.textContent.trim() === 'Аналитика')
@@ -40,7 +59,8 @@
     const current = find();
     if (current) {
       node = current;
-      first = performance.now();
+      if (menu && goal && hit !== null) ready = performance.now();
+      else first = performance.now();
       observer.disconnect();
       cancelAnimationFrame(frame);
       // Detect removal even if the same node is reinserted before the final read.
@@ -83,10 +103,19 @@
       if (find()) invalid = true; // reject an already visible heading
       start();
     } else {
-      hit = performance.now();
+      const at = performance.now();
       checkRemoved(removed.takeRecords());
       if (!node || el !== node || find() !== node) invalid = true;
+      hit = at;
       removed.disconnect();
+      if (goal) {
+        if (button()) invalid = true; // No stale result from a previous transition.
+        node = null;
+        observer.observe(document, {
+          subtree:true, childList:true, characterData:true, attributes:true
+        });
+        frame = requestAnimationFrame(tick);
+      }
     }
   }
 
@@ -98,11 +127,14 @@
       const read = performance.now();
       checkRemoved(removed.takeRecords());
       if (heading && (!node || find() !== node)) invalid = true;
+      if (menu && goal && (ready === null || !node || find() !== node)) invalid = true;
       stop();
       document.removeEventListener('click', click, true);
       delete window.__testenceDashboard371;
       if (invalid || count !== 1 || first === null || begin === null) return null;
-      return [heading ? 1 : 2, begin, first, heading ? read : hit, read, count];
+      const result = [heading ? 1 : 2, begin, first, heading ? read : hit, read, count];
+      if (menu && goal) result.push(goal, ready);
+      return result;
     }
   });
 })();

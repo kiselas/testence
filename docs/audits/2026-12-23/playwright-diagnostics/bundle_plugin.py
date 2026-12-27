@@ -134,6 +134,9 @@ def pytest_collection_finish(session):
     probes = [
         key for key in ("S8371_DASHBOARD", "S8375_POLL", "S8422_CATALOG") if key in os.environ
     ]
+    if "S8464_TRANSITION" in os.environ:
+        require(probes == ["S8371_DASHBOARD"] and "S8386_VISIBILITY" not in os.environ)
+        require(os.environ["S8464_TRANSITION"] == "1")
     if "S8435_SEEK" in os.environ:
         require(probes == ["S8371_DASHBOARD"] and "S8386_VISIBILITY" not in os.environ)
         require(os.environ["S8435_SEEK"] in ("native", "denser"))
@@ -193,7 +196,12 @@ def pytest_collection_finish(session):
                         if "S8371_DASHBOARD" in os.environ:
                             from dashboard_clock import install as watch_dashboard
 
-                            watch_dashboard(session, folder, os.environ.get("S8386_VISIBILITY"))
+                            watch_dashboard(
+                                session,
+                                folder,
+                                os.environ.get("S8386_VISIBILITY"),
+                                transition="S8464_TRANSITION" in os.environ,
+                            )
                         if "S8375_POLL" in os.environ:
                             from poll_probe import install as watch_polls
 

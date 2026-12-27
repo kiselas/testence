@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-464 · Time the menu transition through button readiness
+
+[The paired experiment](../audits/2026-12-23/playwright-diagnostics/button-clock.md)
+now defers its page read until after the enabled check. Later transitions
+accounted for 47 of 51.6 seconds in six archives. Compare their total and
+p95 in both orders and protect the first transition separately.
+
 ## S8-463 · Time the action and the following check
 
 [`testence timing`](../audits/2026-12-23/playwright-diagnostics/step-offsets.md)
