@@ -44,6 +44,7 @@ def test_only_the_successful_poll_supplies_the_sample(monkeypatch, initial):
     page.wait_for_timeout.assert_called_once()
     assert events[-1]["fingerprint"] == FP
     assert "fingerprint_read_us" not in events[-1]
+    assert events[-1]["fingerprint_source"] == "visible_value"
     assert ui_steps(events)["days"] is events[0]
     assert events[1]["outcome"] == "passed"
     assert PRIVATE not in json.dumps([events, engine.wait_ledger()])
@@ -69,6 +70,7 @@ def test_bad_fingerprint_cannot_cause_a_second_lookup(monkeypatch, payload, reas
     ex.expect_value(FIELD, PRIVATE, **BIND)
     assert events[1]["outcome"] == "passed"
     assert events[-1]["fingerprint_status"] == reason
+    assert events[-1]["fingerprint_source"] == "visible_value"
     assert not events[-1]["fingerprint"]
     assert PRIVATE not in json.dumps(events)
     locator.evaluate_all.assert_called_once()
@@ -136,6 +138,7 @@ def test_policies_and_adapter_overrides_keep_their_own_read(monkeypatch, mode):
         assert locator.evaluate_all.call_args_list[1].args == (engine._PRIVATE_FIRST_FINGERPRINT,)
     assert events[-1]["fingerprint"] == FP
     assert "fingerprint_read_us" in events[-1]
+    assert "fingerprint_source" not in events[-1]
 
 
 @pytest.fixture(scope="module")

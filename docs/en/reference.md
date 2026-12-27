@@ -564,7 +564,11 @@ The JSON retains every measured group, including those outside the text
 cutoff. `empty_ms` and `error_ms` are subsets of `ms`. An empty result can
 be expected after a button disappears. Inspect errors separately before
 optimizing. `stored` counts skipped reads under the once policy and `inline`
-counts snapshots returned by table assertions. Neither adds a read.
+counts table snapshots and explicitly marked visible field diagnostics.
+Neither adds a separate read. When present, `inline_fields` breaks out
+field attempts (`n`), empty replies and errors within `inline`. Their
+duration is already part of the assertion. A value check without a timer
+or source marker remains unmeasured unless its stored baseline was reused.
 When no reads were measured, `ms` is null. Check `unmeasured`, `invalid`
 and `complete` before comparing runs. The comparison keeps both summaries.
 This section is specific to saved-run timing, outside the live profile

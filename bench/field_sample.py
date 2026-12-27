@@ -16,6 +16,7 @@ from testence.assurance import ui_steps
 from testence.dsl import Actions
 from testence.engine import Target, playwright_cdp, playwright_wait
 from testence.evidence import EvidenceWriter
+from testence.timing_fingerprints import FingerprintReads
 
 PRIVATE = "synthetic-private-choice"
 ARMS = ("separate", "combined")
@@ -54,6 +55,12 @@ def measure(engine, target, arm):
     )
     require(("fingerprint_read_us" in end) == (arm == "separate"), "unexpected separate read")
     require(end["fingerprint"] and end["fingerprint"]["text"] == "", "missing private fingerprint")
+    reads = FingerprintReads()
+    reads.add(start, end, end["duration_ms"], 0)
+    summary = reads.result(complete=True)
+    require(summary and summary["complete"], "incomplete fingerprint timing")
+    require(summary and summary["n"] == int(arm == "separate"), "wrong measured read count")
+    require(summary and summary["inline"] == int(arm == "combined"), "wrong inline count")
     require(PRIVATE not in json.dumps(events), "value escaped")
     (wait,) = engine.wait_ledger()
     require(wait["op"] == "expect_value" and wait["ok"], "missing wait")

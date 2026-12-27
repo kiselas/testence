@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-446 · Inline field diagnostics
+
+[Saved-run timing](../audits/2026-12-23/playwright-diagnostics/field-timing.md)
+counts explicitly marked field samples, including empty and failed
+diagnostics. All eight earlier text and JSON reports were unchanged.
+17,512 untimed records remain unmeasured.
+
 ## S8-445 · Same-sample visible field diagnostics
 
 [612 bound checks](../audits/2026-12-23/playwright-diagnostics/field-sample.md)

@@ -202,6 +202,11 @@ diagnostic does not trigger a second lookup. The comparison and delivery
 of the result share the existing deadline. Tracing, a custom fingerprint
 hook and `once` retain the separate read policy.
 
+The combined field path records `fingerprint_source: "visible_value"`
+on the successful `step.end`, including when the diagnostic has an empty
+or error status. It has neither `fingerprint_read_us` nor `fingerprint_kept`.
+An absent timer alone cannot identify a combined field read.
+
 An unbound `expect_value` now omits the expected value from the generated
 intent and wait detail. Its own failure event omits the driver preview.
 The changed intent can cause a new baseline read in `once` mode. Existing

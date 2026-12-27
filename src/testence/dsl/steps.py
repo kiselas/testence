@@ -408,6 +408,13 @@ class Actions:
             self._annotations[-1]["fingerprint_kept"] = reason
         elif reason:
             self._annotations[-1]["fingerprint_status"] = reason
+        if (
+            _operation is not None
+            and _operation.method == "expect_value"
+            and _operation.snapshot is not None
+            and reason != "stored"
+        ):
+            self._annotations[-1]["fingerprint_source"] = "visible_value"
         self.writer.emit(
             "step.end",
             test=self.test_id,

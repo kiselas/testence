@@ -66,6 +66,7 @@ class FingerprintReads:
         self.total = _Group()
         self.groups: dict[str, _Group] = {}
         self.stored = self.inline = self.unmeasured = self.invalid = 0
+        self.fields = self.field_empty = self.field_errors = 0
 
     def add(
         self, start: dict[str, Any], end: dict[str, Any], self_ms: float, children: int
@@ -74,9 +75,16 @@ class FingerprintReads:
         target = start.get("target")
         fp = end.get("fingerprint")
         status = end.get("fingerprint_status")
+        if "fingerprint_source" in start:
+            self.invalid += 1
+            return
         if end.get("status") != "ok" or target is None:
             self.invalid += (
-                timed or fp is not None or status is not None or "fingerprint_kept" in end
+                timed
+                or fp is not None
+                or status is not None
+                or "fingerprint_kept" in end
+                or "fingerprint_source" in end
             )
             return
         before, after = start.get("operation"), end.get("operation")
@@ -105,6 +113,36 @@ class FingerprintReads:
             self.invalid += 1
             return
         present = isinstance(fp, dict) and bool(fp)
+        if "fingerprint_source" in end:
+            from .assurance import _scope_error, attempt_scope
+            from .engine._fingerprint import valid_field_fingerprint
+
+            if (
+                end["fingerprint_source"] != "visible_value"
+                or method != "expect_value"
+                or not isinstance(after, dict)
+                or after.get("producer") != "testence.dsl.steps.Actions.expect_value"
+                or not isinstance(after.get("engine_type"), str)
+                or not after["engine_type"]
+                or before != {**after, "dispatch": "not_called"}
+                or _scope_error(start) is not None
+                or attempt_scope(start) != attempt_scope(end)
+                or timed
+                or "fingerprint_kept" in end
+                or children != 0
+                or end.get("children", 0) != 0
+                or not (
+                    (valid_field_fingerprint(fp) and status is None)
+                    or (fp is None and status in ("empty", "error", "invalid"))
+                )
+            ):
+                self.invalid += 1
+                return
+            self.inline += 1
+            self.fields += 1
+            self.field_empty += status == "empty"
+            self.field_errors += status in ("invalid", "error")
+            return
         if "fingerprint_kept" in end:
             if end["fingerprint_kept"] == "stored" and not timed and fp is None and status is None:
                 self.stored += 1
@@ -152,6 +190,17 @@ class FingerprintReads:
             "complete": complete and not (self.invalid or self.unmeasured),
             "stored": self.stored,
             "inline": self.inline,
+            **(
+                {
+                    "inline_fields": {
+                        "n": self.fields,
+                        "empty": self.field_empty,
+                        "errors": self.field_errors,
+                    }
+                }
+                if self.fields
+                else {}
+            ),
             "unmeasured": self.unmeasured,
             "invalid": self.invalid,
             **self.total.result(),
@@ -171,6 +220,10 @@ def render_fingerprints(row: dict[str, Any] | None, top: int, label: str = "") -
         f"  {prefix}fingerprint reads x{row['n']}  {cost} inside steps  "
         f"empty {row['empty']}, errors {row['errors']}, stored {row['stored']}, inline {row['inline']}"
     ]
+    if fields := row.get("inline_fields"):
+        lines.append(
+            f"    inline field diagnostics x{fields['n']}  empty {fields['empty']}, errors {fields['errors']}"
+        )
     if not row["complete"]:
         lines.append(
             f"  Partial fingerprint timing. Unmeasured {row['unmeasured']}, invalid {row['invalid']}"

@@ -57,7 +57,14 @@ from testence.engine.playwright_wait import (
 )
 from testence.engine.rendered_text import SELECTOR, rendered_text, text_collection
 
-from ._fingerprint import CandidateScanFailure, FingerprintFailure, field_sample, private_target
+from ._fingerprint import (
+    CandidateScanFailure,
+    FingerprintFailure,
+    field_sample,
+    private_target,
+    valid_field_fingerprint,
+    valid_fingerprint,
+)
 from .capabilities import Capability
 from .conditions import validate_network_wait
 from .native_routes import NativeRoutes
@@ -2398,16 +2405,10 @@ class PlaywrightCdpEngine(Engine):
             return FingerprintFailure()
         if value is None:
             return {}
-        if (
-            not isinstance(value, dict)
-            or not self._valid_fingerprint(value)
-            or value["text"] != ""
-            or value["tag"] not in ("input", "select", "textarea")
-            or (
-                target.kind == "testid"
-                and is_default_test_id(locator, target.value)
-                and value["testid"] != target.value
-            )
+        if not valid_field_fingerprint(value) or (
+            target.kind == "testid"
+            and is_default_test_id(locator, target.value)
+            and value["testid"] != target.value
         ):
             return FingerprintFailure(invalid=True)
         return value
@@ -3713,22 +3714,7 @@ class PlaywrightCdpEngine(Engine):
             hints
         )
 
-    @staticmethod
-    def _valid_fingerprint(value: Any) -> bool:
-        # A page can interfere with Playwright's main-world evaluation.
-        # Malformed output must not overwrite a known-good diagnostic.
-        return (
-            isinstance(value, dict)
-            and value.keys() == {"tag", "text", "classes", "id", "testid", "role", "ariaLabel"}
-            and isinstance(value["tag"], str)
-            and isinstance(value["text"], str)
-            and isinstance(value["classes"], list)
-            and all(isinstance(item, str) for item in value["classes"])
-            and all(
-                value[k] is None or isinstance(value[k], str)
-                for k in ("id", "testid", "role", "ariaLabel")
-            )
-        )
+    _valid_fingerprint = staticmethod(valid_fingerprint)
 
     def element_fingerprint(self, target: Target) -> dict[str, Any]:
         """Multi-attribute fingerprint captured on green runs; heal-diff fuel.
