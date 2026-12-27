@@ -64,10 +64,11 @@ def inspect(path, raw):
         json.dump(result, file)
 
 
-def run(root, pattern, reverse):
+def run(root, pattern, reverse, *, document=None):
     directory = root / pattern
-    target = directory / "base" / f"aa100-{reverse}Wire"
-    sizes = schedule(pattern, reverse)
+    mode = "html" if document is not None else "base"
+    target = directory / mode / f"aa100-{reverse}Wire"
+    sizes = (100,) * 48 if document is not None else schedule(pattern, reverse)
     original = cycle.run
     review = browser.review.review
     base_inspect = witness.inspect
@@ -90,7 +91,7 @@ def run(root, pattern, reverse):
         patch.object(browser.review, "review", partial(review, sizes=sizes)),
         patch.object(witness, "inspect", audit),
     ):
-        measure(directory, "base", 100, reverse)
+        measure(directory, mode, 100, reverse, document)
     assert len(timers) == 48
     with (target / "timer.json").open("x", encoding="utf-8") as file:
         json.dump(timers, file)
