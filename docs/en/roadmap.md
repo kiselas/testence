@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-468 · Distinguish row reads from polling pauses
+
+[CORE-463 measurements and live controls](../audits/2026-12-23/playwright-diagnostics/row-cost.md).
+Timing reports now separate time in joint reads and pauses, and count
+terminal timeouts and late replies. Previous summaries matched across
+2,400 wait records. Keep the existing cadence pending live duplicate
+and remount checks.
+
 ## S8-467 · Avoid copying private event records during export
 
 [Both projections matched on 85 archives](../audits/2026-12-23/playwright-diagnostics/export-rows.md).

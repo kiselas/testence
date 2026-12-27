@@ -44,4 +44,6 @@ def summary(entry: dict[str, Any]) -> dict[str, Any]:
         row["field_probes" if "field_probes" in entry else "state_probes"] = state
     if "row_samples" in entry and (readings := timing_rows.sample(entry)):
         row["row_samples"] = readings
+        if "row_cost" in entry and (cost := timing_rows.cost(entry, readings)):
+            row["row_cost"] = cost
     return row

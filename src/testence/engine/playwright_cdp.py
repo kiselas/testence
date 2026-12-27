@@ -1282,6 +1282,7 @@ class PlaywrightCdpEngine(Engine):
                 record.pop("state_probes", None)
                 record.pop("field_probes", None)
                 record.pop("row_samples", None)
+                record.pop("row_cost", None)
             self._record_wait(record)
 
     def _record_wait(self, entry: dict[str, Any]) -> None:

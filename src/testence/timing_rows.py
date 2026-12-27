@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
+from .timing_polling import measured_ms
+
 _KEYS = ("measured", "samples", "changes", "split")
 
 
@@ -72,4 +74,96 @@ def report(rows: Counter[str], returned: int) -> dict[str, int]:
         **rows,
         "unmeasured": returned - rows["measured"],
         "unchanged": rows["samples"] - rows["measured"] - rows["changes"],
+    }
+
+
+_COST = ("pauses", "timeouts", "late", "read_us", "pause_us")
+
+
+def _valid_cost(
+    measured: int,
+    samples: int,
+    pauses: int,
+    timeouts: int,
+    late: int,
+    read_us: int,
+    pause_us: int,
+    *,
+    unmatched: int,
+    elapsed_us: int,
+) -> bool:
+    # Each complete observation except the last needs one intervening pause.
+    # A final timeout or late reply requires one more pause and cannot match.
+    if not all(
+        type(n) is int and 0 <= n < 10**15 for n in (measured, samples, pauses, timeouts, late)
+    ):
+        return False
+    return (
+        0 < measured <= samples
+        and samples - measured + timeouts + late <= pauses
+        and pauses <= samples - measured + min(measured, unmatched)
+        and type(read_us) is int
+        and read_us >= 0
+        and type(pause_us) is int
+        and pause_us >= 0
+        and (pauses > 0 or pause_us == 0)
+        # One host duration rounded to 0.1 ms, two intervals to 1 us.
+        and read_us + pause_us <= elapsed_us + 51 * measured
+    )
+
+
+def cost(entry: dict[str, Any], readings: tuple[int, int, int]) -> tuple[int, ...] | None:
+    """Accept costs only alongside a validated row sample."""
+    raw = entry.get("row_cost")
+    ms = measured_ms(entry.get("ms"))
+    if type(raw) is not tuple or len(raw) != len(_COST) or ms is None:
+        return None
+    if not _valid_cost(
+        1,
+        readings[0],
+        *raw,
+        unmatched=int(entry["condition"] != "matched"),
+        elapsed_us=round(ms * 1000),
+    ):
+        return None
+    return raw
+
+
+def add_cost(group: dict[str, Any], samples: int, raw: tuple[int, ...]) -> None:
+    if "row_cost" not in group:
+        group["row_cost"] = dict.fromkeys(("measured", "samples", *_COST), 0)
+    row = group["row_cost"]
+    row["measured"] += 1
+    row["samples"] += samples
+    for name, value in zip(_COST, raw, strict=True):
+        row[name] += value
+
+
+def read_cost(group: dict[str, Any], successful: tuple[int, int] | None) -> bool:
+    """The enclosing row and condition partitions have already been validated."""
+    row = group["row_cost"]
+    if not successful or not isinstance(row, dict) or row.keys() != {"measured", "samples", *_COST}:
+        return False
+    counts = group["row_samples"]
+    unmatched = sum(
+        group["conditions"].get(key, {}).get("n", 0) for key in ("mismatch", "ambiguous")
+    )
+    return (
+        _valid_cost(**row, unmatched=unmatched, elapsed_us=successful[1] * 100)
+        and row["measured"] <= counts["measured"]
+        and row["samples"] - row["measured"] <= counts["samples"] - counts["measured"]
+        and (row["measured"] < counts["measured"] or row["samples"] == counts["samples"])
+    )
+
+
+def cost_report(row: Counter[str], returned: int) -> dict[str, int | float]:
+    return {
+        "measured": row["measured"],
+        "unmeasured": returned - row["measured"],
+        "reads": row["samples"] + row["timeouts"] + row["late"],
+        "timeouts": row["timeouts"],
+        "late": row["late"],
+        "pauses": row["pauses"],
+        "read_ms": row["read_us"] / 1000,
+        "pause_ms": row["pause_us"] / 1000,
     }

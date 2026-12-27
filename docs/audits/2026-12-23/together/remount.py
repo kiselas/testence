@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from measure import HTML, bind, contract, stats, trial, verify
 
+from testence import timing_rows
 from testence.engine import row
 from testence.engine.playwright_cdp import PlaywrightCdpEngine
 from testence.evidence import EvidenceWriter
@@ -34,11 +35,12 @@ def legacy_gap(misses):
     return min(40, 12 * 2 ** (misses - 1))
 
 
-def sample_for_mode(original, pause, scan, positions, deadline):
+def sample_for_mode(original, pause, scan, positions, deadline, **kwargs):
+    pause.record = kwargs["record"]
     if pause.mode == "burst":
-        return original(pause, scan, positions, deadline)
+        return original(pause, scan, positions, deadline, **kwargs)
     with patch.object(row, "_poll_gap", legacy_gap):
-        return original(pause, scan, positions, deadline)
+        return original(pause, scan, positions, deadline, **kwargs)
 
 
 class Pause:
@@ -46,6 +48,18 @@ class Pause:
         self.page = page
         self.mode = mode
         self.calls = 0
+        self.record = None
+
+    def cost(self, condition):
+        assert self.record and self.record["condition"] == condition
+        readings = timing_rows.sample(self.record)
+        assert readings
+        cost = timing_rows.cost(self.record, readings)
+        assert cost and cost[0] == self.calls
+        _, timeouts, late, read_us, pause_us = cost
+        return dict(
+            samples=readings[0], timeouts=timeouts, late=late, read_us=read_us, pause_us=pause_us
+        )
 
     def wait_for_timeout(self, ms):
         self.calls += 1
@@ -93,9 +107,11 @@ def main():
                         ex = bind(writer, case, engine, plan, meta)
                         pause = Pause(page, mode)
 
-                        def sample(current, scan, positions, deadline, pause=pause):
+                        def sample(current, scan, positions, deadline, pause=pause, **kwargs):
                             assert current is pause.page
-                            return sample_for_mode(original, pause, scan, positions, deadline)
+                            return sample_for_mode(
+                                original, pause, scan, positions, deadline, **kwargs
+                            )
 
                         with patch.object(row, "sample", sample):
                             if delay:
@@ -103,6 +119,7 @@ def main():
                             elapsed = trial(ex, True)
                         actual = page.evaluate("()=>window.ready") if delay else 0
                         assert actual is not None
+                        cost = pause.cost("matched")
                         writer.emit("test.end", test=case, status="passed")
                         writer.unbind_test(case)
                         if i >= 0:
@@ -113,6 +130,7 @@ def main():
                                     elapsed=elapsed,
                                     lag=elapsed - actual,
                                     pauses=pause.calls,
+                                    **cost,
                                 )
                             )
             finally:

@@ -102,13 +102,20 @@ def sample(
     last = None
     previous = None
     samples = changes = seen = 0
-    misses = 0
-    while (left := deadline - time.monotonic()) > 0:
+    misses = timeouts = late = 0
+    reading = paused = 0.0
+    started = time.monotonic()
+    while (left := deadline - started) > 0:
         try:
             flags = scan.get_attribute("data-scan", timeout=math.ceil(left * 1000))
         except PlaywrightTimeoutError:
+            reading += time.monotonic() - started
+            timeouts = 1
             break
-        if time.monotonic() > deadline:
+        received = time.monotonic()
+        reading += received - started
+        if received > deadline:
+            late = 1
             break
         # Every poll reads the complete live selector. Only skip parsing an
         # identical, already validated string in this invocation. A match
@@ -130,16 +137,21 @@ def sample(
                 for i, reason in enumerate(last):
                     if reason is None:
                         seen |= 1 << i
-        remaining = (deadline - time.monotonic()) * 1000
-        if remaining > 0:
-            # Leave a final opportunity to observe a replacement near the deadline.
-            misses += 1
-            page.wait_for_timeout(
-                min(_poll_gap(misses), remaining / 2 if remaining > 8 else remaining)
-            )
+        pause_start = time.monotonic()
+        remaining = (deadline - pause_start) * 1000
+        if remaining <= 0:
+            break
+        # Leave a final opportunity to observe a replacement near the deadline.
+        misses += 1
+        page.wait_for_timeout(min(_poll_gap(misses), remaining / 2 if remaining > 8 else remaining))
+        started = time.monotonic()
+        paused += started - pause_start
     if last is None:
         raise TimeoutError("no complete row sample within the shared deadline")
     if record is not None:
         split = any(last) and "ambiguous" not in last and seen == (1 << len(last)) - 1
         record["row_samples"] = (samples, changes, int(split))
+        # Only the engine ledger supplies an enclosing duration for these costs.
+        if record.get("op") == "observe_together":
+            record["row_cost"] = (misses, timeouts, late, round(reading * 1e6), round(paused * 1e6))
     return last

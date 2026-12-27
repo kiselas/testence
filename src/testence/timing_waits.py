@@ -63,6 +63,8 @@ def summarize_operations(ledger: list[dict[str, Any]]) -> dict[str, dict[str, An
         if op in _GROUPED and ok is True:
             if "row_samples" in entry and (readings := timing_rows.sample(entry)):
                 timing_rows.add(group, readings)
+                if "row_cost" in entry and (cost := timing_rows.cost(entry, readings)):
+                    timing_rows.add_cost(group, readings[0], cost)
             condition = entry.get("condition")
             if condition not in _CONDITIONS:
                 condition = "unknown"
@@ -99,6 +101,7 @@ class WaitOutcomes:
         self.text: Counter[str] | None = Counter()
         self.states: dict[str, Counter[str]] | None = {}
         self.rows: Counter[str] | None = Counter()
+        self.row_cost: Counter[str] | None = Counter()
         self.invalid = False
 
     def _read_conditions(self, group: dict[str, Any], ok: Any) -> bool:
@@ -180,6 +183,15 @@ class WaitOutcomes:
                     self.rows.update(group["row_samples"])
                 else:
                     self.rows = None
+            if "row_cost" in group and self.row_cost is not None:
+                if (
+                    self.rows is not None
+                    and "row_samples" in group
+                    and timing_rows.read_cost(group, successful)
+                ):
+                    self.row_cost.update(group["row_cost"])
+                else:
+                    self.row_cost = None
             total_n += n
             total_time += duration
         if _sample({"n": event.get("ops"), "ms": event.get("waited_ms")}) != (total_n, total_time):
@@ -198,6 +210,7 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
     text: Counter[str] | None = Counter()
     states: dict[str, Counter[str]] | None = {}
     rows: Counter[str] | None = Counter()
+    row_cost: Counter[str] | None = Counter()
     for sample in samples:
         if sample.invalid:
             return None
@@ -222,6 +235,10 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
             rows = None
         elif rows is not None:
             rows.update(sample.rows)
+        if sample.row_cost is None:
+            row_cost = None
+        elif row_cost is not None:
+            row_cost.update(sample.row_cost)
         if sample.deadlines is None:
             deadlines = None
         elif deadlines is not None:
@@ -254,6 +271,8 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
         }
     if rows:
         result["row_samples"] = timing_rows.report(rows, counts["observe_together", "ok"])
+        if row_cost:
+            result["row_cost"] = timing_rows.cost_report(row_cost, counts["observe_together", "ok"])
     if deadlines:
         result["deadlines"] = {
             op: {
@@ -319,6 +338,13 @@ def render_waits(row: dict[str, Any] | None, *, label: str = "engine operations"
         ]
         lines.append("    grouped checks within successful reads: " + ", ".join(parts))
     if rows := row.get("row_samples"):
+        if cost := row.get("row_cost"):
+            lines.append(
+                f"    observe_together cost across {cost['measured']} calls "
+                f"({cost['unmeasured']} unmeasured): {cost['reads']} reads "
+                f"in {cost['read_ms']:.3f} ms ({cost['timeouts']} timeouts, {cost['late']} late), "
+                f"{cost['pauses']} pauses in {cost['pause_ms']:.3f} ms"
+            )
         lines.append(
             f"    observe_together sampled {rows['samples']} times across {rows['measured']} "
             f"calls ({rows['unmeasured']} unmeasured), {rows['changes']} changes, "
