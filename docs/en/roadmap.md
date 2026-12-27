@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-471 · Match UI failures across runs
+
+[Negative proof](../audits/2026-12-23/collection-guard/negative-ui.md) now compares the operation, engine type, target
+and check settings, including all fields of a simultaneous observation.
+All 5,930 archived UI observations mapped to steps. The 39 new cases
+await pytest. Next check controls that change the required action while
+retaining the result check.
+
 ## S8-470 · Reject substituted negative evidence
 
 [Cross-run proof comparison](../audits/2026-12-23/collection-guard/negative-oracles.md).

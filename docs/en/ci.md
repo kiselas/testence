@@ -244,7 +244,19 @@ must refer to the same test, project, plan, case and variant. A failure
 can count only if the assertion ID and oracle kind agree for that claim
 in both runs. Replacing a UI assertion with an API check alone produces
 `stale`, even when the recorded digests match. If several checks fail,
-only matching failures can contribute proof. Add
+only matching failures can contribute proof.
+
+For UI failures, both runs must use the same engine type, operation and
+recorded target including its scope. A redacted or truncated address
+cannot establish a match. Text checks retain exactness and uniqueness,
+while standalone text can vary with the seed. Value checks retain their
+plan source flag. Tables retain their declared count and digest, simultaneous
+checks retain every field in order, and screenshots retain the baseline
+digest, viewport dimensions and comparison limits. If no eligible failure
+remains, the evidence is `stale`. The comparison does not certify the
+preceding user actions. Keep the reviewed UI plan.
+
+Add
 `--require-variant-proof` to `ci evaluate` to require proof for each observed
 project, plan, case, variant and required claim. The matching test must fail
 a required assertion of that claim with the same assertion ID and unchanged
