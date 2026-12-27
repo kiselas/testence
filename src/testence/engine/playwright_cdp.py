@@ -55,7 +55,7 @@ from testence.engine.playwright_wait import (
 )
 from testence.engine.rendered_text import SELECTOR, rendered_text, text_collection
 
-from ._fingerprint import CandidateScanFailure, FingerprintFailure
+from ._fingerprint import CandidateScanFailure, FingerprintFailure, private_target
 from .capabilities import Capability
 from .conditions import validate_network_wait
 from .native_routes import NativeRoutes
@@ -1447,9 +1447,10 @@ class PlaywrightCdpEngine(Engine):
     def select(self, target: Target, value: str) -> None:
         # Playwright Python can match an earlier label instead of the value.
         # The selection may already have fired input/change. Never retry it.
-        selected = self._locate(target).select_option(value)
-        if selected != [value]:
-            raise AssertionError("select by value returned a different option")
+        with self._timed("select", target.describe()):
+            selected = self._locate(target).select_option(value)
+            if selected != [value]:
+                raise AssertionError("select by value returned a different option")
 
     def select_label(self, target: Target, label: str) -> None:
         """Choose the option a person reads, not its ``value`` attribute."""
@@ -2234,7 +2235,7 @@ class PlaywrightCdpEngine(Engine):
 
         self._assert_state(
             "expect_value",
-            f"{target.describe()} == {value!r}",
+            target.describe(),
             timeout,
             check,
         )
@@ -3386,7 +3387,7 @@ class PlaywrightCdpEngine(Engine):
     #: fingerprint and the failure-time candidate scan. They must agree: computing
     #: an attribute differently in the two places makes the same element score
     #: against itself as a stranger, which reads as "element gone".
-    _FINGERPRINT_FN = """el => {
+    _FINGERPRINT_FN = """(el, omitText = false) => {
         let implicitRole = {BUTTON: 'button', A: 'link', H1: 'heading',
             H2: 'heading', H3: 'heading', H4: 'heading', H5: 'heading', H6: 'heading',
             SELECT: 'combobox', TEXTAREA: 'textbox',
@@ -3407,7 +3408,7 @@ class PlaywrightCdpEngine(Engine):
             role: el.getAttribute('role') || implicitRole,
             ariaLabel: el.getAttribute('aria-label') || null,
             testid: el.getAttribute('data-testid') || null,
-            text: (el.textContent || '').trim().slice(0, 80),
+            text: omitText ? '' : (el.textContent || '').trim().slice(0, 80),
             id: el.id || null,
             classes: [...el.classList].slice(0, 5),
         };
@@ -3417,16 +3418,19 @@ class PlaywrightCdpEngine(Engine):
     # A locator's match array can outlive the element while Playwright dispatches
     # the evaluation. Never save a detached node or one adopted by another frame.
     # Do not retry on a replacement: it did not participate in this observation.
-    _CURRENT_FINGERPRINT = """el => {
-        const snapshot = (__FINGERPRINT__)(el);
+    _CURRENT_FINGERPRINT = """(el, omitText = false) => {
+        const snapshot = (__FINGERPRINT__)(el, omitText);
         return el.isConnected && el.ownerDocument === document ? snapshot : null;
     }""".replace("__FINGERPRINT__", _FINGERPRINT_FN)
     _FIRST_FINGERPRINT = (
         f"elements => elements.length ? ({_CURRENT_FINGERPRINT})(elements[0]) : null"
     )
+    _PRIVATE_FIRST_FINGERPRINT = (
+        f"elements => elements.length ? ({_CURRENT_FINGERPRINT})(elements[0], true) : null"
+    )
     # Diagnostic snapshot only. Look for an exact match in the light DOM
     # before visiting open shadow trees in host order. Never wait for a node.
-    _DIRECT_FINGERPRINT = """([id, css]) => {
+    _DIRECT_FINGERPRINT = """([id, css, omitText = false]) => {
         const simple = !css && /^[A-Za-z0-9_-]+$/.test(id);
         const split = css ? css.indexOf(' ') : -1;
         const ancestor = split < 0 ? null : css.slice(0, split);
@@ -3454,7 +3458,7 @@ class PlaywrightCdpEngine(Engine):
             return null;
         };
         const element = first(document);
-        return element && (__FINGERPRINT__)(element);
+        return element && (__FINGERPRINT__)(element, omitText);
     }""".replace("__FINGERPRINT__", _CURRENT_FINGERPRINT)
 
     def describe_matches(self, target: Target) -> str:
@@ -3552,9 +3556,12 @@ class PlaywrightCdpEngine(Engine):
             locator = self._locate(target)
             main = self._scope is self._page and not self._tracing
             direct = main and target.within is None and target.nth is None
+            omit_text = private_target.get() is target
+            first = self._PRIVATE_FIRST_FINGERPRINT if omit_text else self._FIRST_FINGERPRINT
             if direct and target.kind == "testid" and is_default_test_id(locator, target.value):
                 fingerprint = self._require_page().evaluate(
-                    self._DIRECT_FINGERPRINT, [target.value, None]
+                    self._DIRECT_FINGERPRINT,
+                    [target.value, None, True] if omit_text else [target.value, None],
                 )
                 if fingerprint is not None and (
                     not isinstance(fingerprint, dict) or fingerprint.get("testid") != target.value
@@ -3562,28 +3569,31 @@ class PlaywrightCdpEngine(Engine):
                     return FingerprintFailure(invalid=True)
             elif direct and target.kind == "css" and is_simple_css(locator, target.value):
                 fingerprint = self._require_page().evaluate(
-                    self._DIRECT_FINGERPRINT, [None, target.value]
+                    self._DIRECT_FINGERPRINT,
+                    [None, target.value, True] if omit_text else [None, target.value],
                 )
             elif direct and target.kind == "css" and is_scan_css(locator, target.value):
                 fingerprint = outcome_snapshot.fingerprint(
-                    self._require_page(), locator, target.value
+                    self._require_page(), locator, target.value, omit_text=omit_text
                 )
             elif (
                 main
                 and (target.within is not None or target.kind != "testid")
                 and outcome_snapshot.supports(target)
             ):
-                fingerprint = outcome_snapshot.fingerprint(self._require_page(), locator)
+                fingerprint = outcome_snapshot.fingerprint(
+                    self._require_page(), locator, omit_text=omit_text
+                )
             elif main and target.within is not None:
                 page = self._require_page()
                 scoped = outcome_snapshot.scoped_row(page, locator, target, self._locate)
                 fingerprint = (
-                    outcome_snapshot.fingerprint(page, scoped)
+                    outcome_snapshot.fingerprint(page, scoped, omit_text=omit_text)
                     if scoped is not None
-                    else locator.evaluate_all(self._FIRST_FINGERPRINT)
+                    else locator.evaluate_all(first)
                 )
             else:
-                fingerprint = locator.evaluate_all(self._FIRST_FINGERPRINT)
+                fingerprint = locator.evaluate_all(first)
             if fingerprint is None:
                 # Missing or detached is an ordinary result, including after a click.
                 return {}

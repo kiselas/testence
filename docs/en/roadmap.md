@@ -1,5 +1,12 @@
 # Roadmap
 
+## [S8-414. Private fingerprints and selection timing](../audits/2026-12-23/playwright-diagnostics/private-fingerprints.md)
+
+Playwright now omits text at capture for 3,720 private reads identified
+in six NextDish archives. Track selection by value separately. Run the
+22 controls and compare short and long option lists, then measure fresh
+post-click reads. The speed impact is open.
+
 ## [S8-413. Multiple reports from one ledger read](../audits/2026-12-23/collection-guard/export-many.md)
 
 Repeat `--to` and add `--html` for one redacted snapshot and isolated

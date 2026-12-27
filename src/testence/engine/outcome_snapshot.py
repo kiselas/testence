@@ -29,8 +29,8 @@ SELECTOR = """(() => {
             queueMicrotask(() => { sample = undefined; });
             return [sample];
         }
-        if (token === 'fingerprint') {
-            sample.value = JSON.stringify((__CURRENT_FINGERPRINT__)(root));
+        if (token === 'fingerprint' || token === 'private') {
+            sample.value = JSON.stringify((__CURRENT_FINGERPRINT__)(root, token === 'private'));
             return [];
         }
         if (token === 'ancestors') {
@@ -185,15 +185,16 @@ def scoped_row(
     return _rows(scope, row, marker, container).locator(child)
 
 
-def fingerprint(scope: Page, locator: Locator, css: str | None = None) -> object:
+def fingerprint(
+    scope: Page, locator: Locator, css: str | None = None, *, omit_text: bool = False
+) -> object:
     """Capture a fresh diagnostic while the native locator is still resolved."""
     parts = _LIST.fullmatch(css) if css and ":has(" in css else None
     if parts:
         row, marker, field = parts.groups()
         rows = _rows(scope, row, marker)
         locator = rows.locator(field).and_(scope.locator(field)) if field else rows
-    scan = scope.locator("testence_scan=sample").or_(
-        locator.first.locator("testence_scan=fingerprint")
-    )
+    token = "testence_scan=private" if omit_text else "testence_scan=fingerprint"
+    scan = scope.locator("testence_scan=sample").or_(locator.first.locator(token))
     raw = scan.input_value(timeout=500)
     return json.loads(raw) if raw else None

@@ -20,6 +20,7 @@ OPERATIONS = frozenset(OP_HINTS) | {
     "type",
     "check",
     "uncheck",
+    "select",
     "select_label",
     "hover",
     "drag",

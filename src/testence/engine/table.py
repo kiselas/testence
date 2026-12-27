@@ -73,7 +73,7 @@ SELECTOR = r"""(() => {
             } else if (left === 0) repeats++;
         }
         if (matched === rows.length && count === matched) {
-            const fingerprint = (__FINGERPRINT__)(table);
+            const fingerprint = (__FINGERPRINT__)(table, true);
             fingerprint.text = '';
             return JSON.stringify(fingerprint);
         }

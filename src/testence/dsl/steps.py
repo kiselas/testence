@@ -29,7 +29,7 @@ from testence.engine import (
     require_capabilities,
     secondary_waits,
 )
-from testence.engine._fingerprint import FingerprintFailure
+from testence.engine._fingerprint import FingerprintFailure, private_target
 from testence.engine.conditions import validate_network_wait
 from testence.engine.protocol import NetworkCaptureError, network_incomplete
 from testence.evidence import EvidenceWriter
@@ -278,6 +278,7 @@ class Actions:
         destination: Target | None = None,
         _operation: _EngineOperation | None = None,
         _absence: bool = False,
+        _private_value: bool = False,
     ) -> Iterator[None]:
         """One recorded step. ``check=True`` marks an assertion, which an open
         ``ex.soft`` block records and lets the test continue past. ``destination``
@@ -312,9 +313,8 @@ class Actions:
                 **_step_source(self.test_id),
                 **({"operation": _operation.to_json()} if _operation else {}),
             )
-            private_field = _operation is not None and _operation.method in (
-                "expect_value",
-                "expect_table",
+            private_field = _private_value or (
+                _operation is not None and _operation.method in ("expect_value", "expect_table")
             )
             selection = _operation is not None and _operation.method == "select"
             started = time.perf_counter()
@@ -333,7 +333,11 @@ class Actions:
                 there = self._describe_matches(destination)
                 if there:
                     matches = f"source: {matches or 'unknown'}; destination: {there}"
-            if selection and _operation is not None:
+            if _private_value:
+                # The native assertion may print both field values. Preserve
+                # its exception for the caller, outside the step record.
+                error = f"{exc.__class__.__name__}: exact field value not confirmed"
+            elif selection and _operation is not None:
                 # The call log and the matched select's inner text can list options.
                 # Keep the original exception for the caller, out of the step record.
                 error = f"{exc.__class__.__name__}: select by {_operation.by} failed"
@@ -437,7 +441,16 @@ class Actions:
             and self.store.holds(self.test_id, intent, target.describe())
         ):
             return None, "stored"
-        fingerprint = snapshot if snapshot is not None else self.engine.element_fingerprint(target)
+        if snapshot is not None:
+            fingerprint = snapshot
+        elif private_field:
+            token = private_target.set(target)
+            try:
+                fingerprint = self.engine.element_fingerprint(target)
+            finally:
+                private_target.reset(token)
+        else:
+            fingerprint = self.engine.element_fingerprint(target)
         if isinstance(fingerprint, FingerprintFailure):
             return None, "invalid" if fingerprint.invalid else "error"
         # Older adapters can return None for an empty read. Never publish an
@@ -1294,7 +1307,10 @@ class Actions:
             )
             return
         with self.step(
-            intent or f"expect {target.describe()} to hold {value!r}", target, check=True
+            intent or f"expect exact value at {target.describe()}",
+            target,
+            check=True,
+            _private_value=True,
         ):
             require_capabilities(self.engine, "expect_value", Capability.DOM)
             self._engine_method("expect_value")(target, value)

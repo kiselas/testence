@@ -171,10 +171,22 @@ It cannot establish who produced the evidence.
 
 ## Element fingerprints
 
-After `fill`, a fresh fingerprint has empty `text`. Initial textarea
-content and the new text in an editable element can both be private.
-Use a bound value check for the form result. A stored baseline or an
-old ledger can still contain text captured by an earlier release.
+For `fill`, either form of `select`, `expect_value` and `expect_table`,
+the built-in Playwright fingerprint skips reading the element's
+`textContent` and returns empty `text`. This omits initial textarea text,
+edited content and option labels from that field. The DSL also clears
+it for adapters. Value comparisons and rendered cell checks still read
+the data they require. Use a bound value check for the form result.
+
+An unbound `expect_value` now omits the expected value from the generated
+intent and wait detail. Its own failure event omits the driver preview.
+The changed intent can cause a new baseline read in `once` mode. Existing
+baselines, old ledgers, custom intents, locators, element attributes and
+original exceptions can still contain private data.
+
+In `test.waits.by_op`, `select` counts selection by value and `select_label`
+counts selection by label. A wrong value reply counts as one failed call.
+The action is never repeated to correct the reply.
 
 The isolated Playwright fingerprint and match summary readers now
 transfer the result without copying its payload into a DOM attribute
