@@ -5,11 +5,13 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from testence import timing
 from testence.evidence import EvidenceWriter
+from testence.evidence.reconcile import reconcile_events
 from testence.mcp import McpServer
 from testence.profiling import Profiler, render, summarize
 from testence.wait_sites import test_sites as sites_for
@@ -39,6 +41,26 @@ def end(step, ms, depth=0, children=0, **extra):
         "status": "ok",
         **extra,
     }
+
+
+def test_timing_matches_standalone_profile_with_nested_and_open_steps(tmp_path, monkeypatch):
+    raw = [
+        {"kind": "run.start"},
+        start("parent"),
+        start("child", 1),
+        end("child", 35, 1),
+        end("parent", 40, children=1),
+        start("open"),
+        {"kind": "run.end", "duration_ms": 70, "run_status": "passed"},
+    ]
+    monkeypatch.setattr("testence.metrics.read_raw_run", lambda path: raw)
+    expected = summarize(reconcile_events(raw), limit=1)
+    assert expected["steps"] == 2 and expected["unpaired_or_invalid"] == 1
+    assert [row["step"] for row in expected["slow_steps"]] == ["child"]
+    for include in (False, True):
+        assert (
+            timing.load(tmp_path, profile_limit=1, include_workload=include)["profile"] == expected
+        )
 
 
 def test_rank_by_exclusive_time_and_keep_attempts_and_workers_separate():
@@ -88,7 +110,7 @@ def test_bad_or_unfinished_steps_have_no_invented_cost(events):
 
 def test_sites_do_not_double_count_parameters_and_never_appear_as_observed_ms():
     site = {"kind": "sleep", "line": 33, "literal_ms": 90000}
-    events = [
+    events: list[dict[str, Any]] = [
         {"kind": "test.start", "test": f"test.py::test_x[{i}]", "wait_sites": [site]}
         for i in [1, 2]
     ]
@@ -208,8 +230,12 @@ def test_online_and_saved_profiles_match_and_observer_failure_cannot_change_resu
         writer.emit("test.end", test="test_x.py::test_a", status="passed")
         writer.emit("run.end", duration_ms=80.0)
     assert collector.result() == timing.load(writer.run_dir)["profile"]
+
+    def broken_observer(_: dict[str, Any]) -> None:
+        raise ZeroDivisionError("synthetic observer failure")
+
     with EvidenceWriter(tmp_path, run_id="r-broken", worker="") as writer:
-        writer.observe_timings(lambda _: 1 / 0)
+        writer.observe_timings(broken_observer)
         writer.emit("run.start")
         writer.emit("run.end", duration_ms=100)
     assert timing.load(writer.run_dir)["wall_ms"] == 100

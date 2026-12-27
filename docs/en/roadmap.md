@@ -1,5 +1,12 @@
 # Roadmap
 
+## [S8-418. Reuse shard ends when building timing reports](../audits/2026-12-23/playwright-diagnostics/shard-ends.md)
+
+Gather profiles in the main timing loop and keep unmerged worker ends.
+Extracting fixture samples and end counts saved 19–24 ms in two archived
+1,000-test runs. Each retained its four violations. Next measure peak memory
+when releasing processed records and exercise missing and duplicate worker ends.
+
 ## [S8-417. First catalog selection](../audits/2026-12-23/playwright-diagnostics/row-order.md)
 
 The first step was slower than the mean of the next two in all 138

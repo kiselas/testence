@@ -290,8 +290,19 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     Raw JSONL stays append-only.  This is the common read projection consumed by
     reports, metrics, exporters and the correctness corpus.
     """
+    return reconcile_with_ends(events)[0]
+
+
+def reconcile_with_ends(
+    events: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return the logical run and the unmerged run ends in input order.
+
+    Preserve duplicate and missing shard boundaries for timing checks. A
+    synthesized logical end is never evidence that a worker finished.
+    """
     if not events:
-        return []
+        return [], []
 
     normalized: list[dict[str, Any]] = []
     run_ends: list[dict[str, Any]] = []
@@ -708,4 +719,4 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             for event in damage
         ]
     normalized.append(final)
-    return normalized
+    return normalized, run_ends

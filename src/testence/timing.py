@@ -51,20 +51,19 @@ def load(
     run_dir: Path | str, *, profile_limit: int = 15, include_workload: bool = False
 ) -> dict[str, Any]:
     """Load one run. Request workload checks on both sides of a comparison."""
-    from testence.evidence.reconcile import reconcile_events
+    from testence.evidence.reconcile import reconcile_with_ends
     from testence.metrics import read_raw_run
-    from testence.profiling import summarize
+    from testence.profiling import Profiler
 
     raw = read_raw_run(Path(run_dir))
-    # Reconciliation collapses shard ends into one logical run.end.
-    ends = Counter(str(e.get("worker") or "controller") for e in raw if e.get("kind") == "run.end")
-    fixtures = [e.get("fixture_timing") for e in raw if e.get("kind") == "run.end"]
-    events = reconcile_events(raw)
+    events, shard_ends = reconcile_with_ends(raw)
+    ends = Counter(str(e.get("worker") or "controller") for e in shard_ends)
+    fixtures = [e.get("fixture_timing") for e in shard_ends]
     if include_workload:
         from testence.timing_workload import describe
 
         workload = describe(raw, events)
-    del raw
+    del raw, shard_ends
     tests: dict[str, TestTiming] = {}
     browser: dict[str, BrowserReads] = {}
     attempts = AttemptTimes()
@@ -82,7 +81,11 @@ def load(
             tests[key] = TestTiming(key)
         return tests[key]
 
+    repeated = RepeatedSteps()
+    fingerprints = FingerprintReads()
+    profiler = Profiler(profile_limit, repeated=repeated, fingerprints=fingerprints)
     for event in events:
+        profiler.feed(event)
         kind = event.get("kind")
         if kind in ("ledger.damage", "worker.crash") or event.get("synthetic"):
             incomplete = True
@@ -141,9 +144,7 @@ def load(
     )
     polling = polling_row([t.polling for t in rows], complete=complete)
     totals = {phase: round(sum(t.phases.get(phase, 0.0) for t in rows), 1) for phase in PHASES}
-    repeated = RepeatedSteps()
-    fingerprints = FingerprintReads()
-    profile = summarize(events, limit=profile_limit, repeated=repeated, fingerprints=fingerprints)
+    profile = profiler.result()
     return {
         "schema": SCHEMA,
         "run_id": run_id,
