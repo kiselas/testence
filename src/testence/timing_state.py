@@ -29,17 +29,24 @@ def _valid(
     pauses: int,
     pause_us: int,
     native: int,
+    *,
+    field: bool = False,
 ) -> bool:
-    # Each successful loop has at most 21 probes. Only the native tail can
-    # confirm after all 21 failed. Native-only success has zero repeats.
+    # The visible-field loop keeps taking snapshots through the long tail.
+    # Other checks switch to a native expectation after at most 21 probes.
     misses = mismatches + timeouts
+    if field:
+        if timeouts or native or misses >= 10**15 or bool(misses) != bool(repeated):
+            return False
+    elif misses > 20 * repeated + min(native, repeated):
+        return False
     return (
         0 < measured < 10**15
         and 0 <= native <= measured
         and 0 <= repeated <= measured
         and mismatches >= 0
         and timeouts >= 0
-        and repeated <= misses <= 20 * repeated + min(native, repeated)
+        and repeated <= misses
         and 0 <= pauses <= misses
         and 0 <= pause_us < 10**21
         and (pauses > 0 or pause_us == 0)
@@ -47,14 +54,17 @@ def _valid(
 
 
 def sample(entry: dict[str, Any]) -> tuple[int, ...] | None:
-    raw = entry.get("state_probes")
+    field = "field_probes" in entry
+    if field and ("state_probes" in entry or entry.get("op") != "expect_value"):
+        return None
+    raw = entry.get("field_probes" if field else "state_probes")
     if (
         entry.get("ok") is not True
         or entry.get("op") not in _OPS
         or not isinstance(raw, tuple)
         or len(raw) != len(_COUNTS)
         or not all(type(v) is int for v in raw)
-        or not _valid(1, int(bool(raw[0] or raw[1])), *raw)
+        or not _valid(1, int(bool(raw[0] or raw[1])), *raw, field=field)
     ):
         return None
     ms = measured_ms(entry.get("ms"))
@@ -63,29 +73,50 @@ def sample(entry: dict[str, Any]) -> tuple[int, ...] | None:
     return tuple(raw)
 
 
-def add(group: dict[str, Any], value: tuple[int, ...]) -> None:
-    row = group.get("state_probes")
+def add(group: dict[str, Any], value: tuple[int, ...], *, field: bool = False) -> None:
+    key = "field_probes" if field else "state_probes"
+    row = group.get(key)
     if row is None:
-        row = group["state_probes"] = dict.fromkeys(("measured", "repeated", *_COUNTS), 0)
+        row = group[key] = dict.fromkeys(("measured", "repeated", *_COUNTS), 0)
     row["measured"] += 1
     row["repeated"] += int(bool(value[0] or value[1]))
     for key, count in zip(_COUNTS, value, strict=True):
         row[key] += count
 
 
-def read(op: str, raw: Any, ok: tuple[int, int] | None) -> bool:
-    if (
-        op not in _OPS
-        or not ok
-        or not isinstance(raw, dict)
-        or raw.keys() != _FIELDS
-        or not all(type(v) is int for v in raw.values())
-        or not _valid(**raw)
-    ):
+def read(
+    dest: dict[str, Counter[str]], op: str, group: dict[str, Any], ok: tuple[int, int] | None
+) -> bool:
+    if op not in _OPS or not ok:
         return False
+    # Both paths use the public expect_value label. Validate their partitions
+    # separately and reconcile against a single success and duration budget.
+    combined: Counter[str] = Counter()
+    for key in ("state_probes", "field_probes"):
+        if key not in group:
+            continue
+        raw = group[key]
+        field = key == "field_probes"
+        if (
+            (field and op != "expect_value")
+            or not isinstance(raw, dict)
+            or raw.keys() != _FIELDS
+            or not all(type(v) is int for v in raw.values())
+            or not _valid(**raw, field=field)
+        ):
+            return False
+        combined.update(raw)
+        if field:
+            combined["visible_fields"] = raw["measured"]
     count, tenths = ok
     # Operations are rounded to tenths of a millisecond and pauses to microseconds.
-    return raw["measured"] <= count and raw["pause_us"] <= tenths * 100 + 51 * raw["repeated"]
+    if (
+        combined["measured"] > count
+        or combined["pause_us"] > tenths * 100 + 51 * combined["repeated"]
+    ):
+        return False
+    dest.setdefault(op, Counter()).update(combined)
+    return True
 
 
 def report(row: Counter[str], successes: int) -> dict[str, Any]:
@@ -98,4 +129,5 @@ def report(row: Counter[str], successes: int) -> dict[str, Any]:
         pauses=row["pauses"],
         pause_ms=row["pause_us"] / 1000,
         native=row["native"],
+        **({"visible_fields": row["visible_fields"]} if "visible_fields" in row else {}),
     )

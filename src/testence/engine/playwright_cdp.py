@@ -486,6 +486,14 @@ def _check_emulation(value: Any) -> dict[str, Any]:
     return dict(value)
 
 
+def _field_pause_ms(index: int, read_ms: float) -> float:
+    """Space poll starts without carrying over delays from an earlier read."""
+    gap = _ENABLED_POLL_MS[min(index, len(_ENABLED_POLL_MS) - 1)]
+    remaining = gap - read_ms
+    # Ignore sub-microsecond rounding residue at an exact boundary.
+    return remaining if remaining >= 0.001 else 0.0
+
+
 def _late_confirmation(
     record: dict[str, Any], budget_ms: int, deadline: float, received: float
 ) -> bool:
@@ -1272,6 +1280,7 @@ class PlaywrightCdpEngine(Engine):
                 record.pop("visibility_probes", None)
                 record.pop("text_probes", None)
                 record.pop("state_probes", None)
+                record.pop("field_probes", None)
                 record.pop("row_samples", None)
             self._record_wait(record)
 
@@ -2265,7 +2274,13 @@ class PlaywrightCdpEngine(Engine):
     # environment failure (the rule expect_text and expect_visible follow).
 
     def _assert_state(
-        self, op: str, detail: str, timeout_ms: int, check: Callable[[float], _StateProbes | None]
+        self,
+        op: str,
+        detail: str,
+        timeout_ms: int,
+        check: Callable[[float], _StateProbes | None],
+        *,
+        visible_field: bool = False,
     ) -> None:
         with self._timed(op, detail) as record:
             deadline = time.monotonic() + timeout_ms / 1000
@@ -2283,7 +2298,7 @@ class PlaywrightCdpEngine(Engine):
             ):
                 raise AssertionError(f"{op} {detail}: no confirmation within {timeout_ms} ms")
             if probes is not None:
-                record["state_probes"] = probes
+                record["field_probes" if visible_field else "state_probes"] = probes
 
     def expect_hidden(self, target: Target, timeout_ms: int | None = None) -> None:
         timeout = timeout_ms or self.timeout_ms
@@ -2378,14 +2393,16 @@ class PlaywrightCdpEngine(Engine):
             sample = None
             script = self._VISIBLE_VALUE
 
-        def check(deadline: float) -> None:
+        def check(deadline: float) -> _StateProbes:
             locator = self._locate(target)
-            index = 0
+            index = pauses = 0
+            paused = 0.0
             status = "no observation"
             while True:
                 # evaluate_all has no timeout. Never start a new round trip
                 # after lookup or the previous browser pause consumed the budget.
-                if timeout > 0 and time.monotonic() >= deadline:
+                before = time.monotonic()
+                if timeout > 0 and before >= deadline:
                     raise AssertionError(f"visible field value not confirmed ({status})")
                 result = locator.evaluate_all(script, value)
                 if (
@@ -2395,9 +2412,9 @@ class PlaywrightCdpEngine(Engine):
                     and result[0] == "matched"
                 ):
                     sample.snapshot = self._field_fingerprint(result[1], locator, target)
-                    return
+                    break
                 if result == "matched" and sample is None:
-                    return
+                    break
                 if result not in (
                     "ambiguous",
                     "unsupported",
@@ -2415,14 +2432,20 @@ class PlaywrightCdpEngine(Engine):
                     raise AssertionError("expected an input, textarea or single-select control")
                 if status == "unknown frame":
                     raise RuntimeError(f"cannot verify field value ({status})")
-                remaining = (deadline - time.monotonic()) * 1000
+                now = time.monotonic()
+                remaining = (deadline - now) * 1000
                 if remaining <= 0:
                     raise AssertionError(f"visible field value not confirmed ({status})")
-                gap = _ENABLED_POLL_MS[min(index, len(_ENABLED_POLL_MS) - 1)]
-                self._require_page().wait_for_timeout(min(remaining, gap))
+                # The read itself already yielded to Playwright's dispatcher.
+                pause = _field_pause_ms(index, (now - before) * 1000)
+                if pause > 0:
+                    self._require_page().wait_for_timeout(min(remaining, pause))
+                    pauses += 1
+                    paused += time.monotonic() - now
                 index += 1
+            return _StateProbes(index, 0, pauses, round(paused * 1e6), 0)
 
-        self._assert_state("expect_value", target.describe(), timeout, check)
+        self._assert_state("expect_value", target.describe(), timeout, check, visible_field=True)
 
     def _field_fingerprint(self, value: Any, locator: Locator, target: Target) -> dict[str, Any]:
         if value is False:

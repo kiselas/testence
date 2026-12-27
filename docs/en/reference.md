@@ -476,6 +476,13 @@ An earlier read could still have found the wrong state.
 The section is absent without measurements or after an inconsistent
 summary. The text view shows only operations with repeated reads.
 
+In `state_probes.expect_value`, `visible_fields` counts the subset of
+measured checks that sampled visibility and exact value together.
+It appears only when such a sample exists. Each intermediate observation
+of a missing, hidden or different field counts as a mismatch. A long
+read can consume the whole interval between poll starts, leaving no
+explicit pause. Multiple mismatches can occur without a timer.
+
 `wait_outcomes.row_samples` describes returned `observe_together` calls.
 Compare `measured` and `unmeasured` first. Of the timely `samples` after
 the first in each call, `changes` counts changes to selector flags and

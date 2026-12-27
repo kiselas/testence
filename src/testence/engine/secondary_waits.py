@@ -38,8 +38,10 @@ def summary(entry: dict[str, Any]) -> dict[str, Any]:
         row["visibility_probes"] = probes
     if "text_probes" in entry and (probes := timing_visibility.sample(entry, text=True)):
         row["text_probes"] = probes
-    if "state_probes" in entry and (state := timing_state.sample(entry)):
-        row["state_probes"] = state
+    if ("state_probes" in entry or "field_probes" in entry) and (
+        state := timing_state.sample(entry)
+    ):
+        row["field_probes" if "field_probes" in entry else "state_probes"] = state
     if "row_samples" in entry and (readings := timing_rows.sample(entry)):
         row["row_samples"] = readings
     return row

@@ -32,7 +32,7 @@ def require(ok, message):
         raise AssertionError(message)
 
 
-def measure(engine, target, arm):
+def measure(engine, target, arm, *, probes=None):
     events = []
     writer = SimpleNamespace(emit=lambda kind, **data: events.append({"kind": kind, **data}))
     # No store in either arm. "once" therefore performs a fresh separate
@@ -64,6 +64,8 @@ def measure(engine, target, arm):
     require(PRIVATE not in json.dumps(events), "value escaped")
     (wait,) = engine.wait_ledger()
     require(wait["op"] == "expect_value" and wait["ok"], "missing wait")
+    if probes is not None:
+        probes.append(wait["field_probes"])
     engine.reset_taps()
     return elapsed, end["fingerprint"]
 

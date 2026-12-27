@@ -53,8 +53,10 @@ def summarize_operations(ledger: list[dict[str, Any]]) -> dict[str, dict[str, An
             timing_visibility.add(group, probes)
         if "text_probes" in entry and (probes := timing_visibility.sample(entry, text=True)):
             timing_visibility.add(group, probes, text=True)
-        if "state_probes" in entry and (state := timing_state.sample(entry)):
-            timing_state.add(group, state)
+        if ("state_probes" in entry or "field_probes" in entry) and (
+            state := timing_state.sample(entry)
+        ):
+            timing_state.add(group, state, field="field_probes" in entry)
         if "confirmation" in entry and (sample := timing_deadlines.confirmation(entry)):
             limit, left = sample
             timing_deadlines.merge(group, "deadlines", limit, left, 1, int(left <= limit * 100))
@@ -170,11 +172,8 @@ class WaitOutcomes:
                     self.text.update(probes)
                 else:
                     self.text = None
-            if "state_probes" in group and self.states is not None:
-                state = group["state_probes"]
-                if timing_state.read(op, state, successful):
-                    self.states.setdefault(op, Counter()).update(state)
-                else:
+            if self.states is not None and ("state_probes" in group or "field_probes" in group):
+                if not timing_state.read(self.states, op, group, successful):
                     self.states = None
             if "row_samples" in group and self.rows is not None:
                 if timing_rows.read(op, group):

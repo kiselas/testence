@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-455 · Playwright field polling
+
+[Visible value checks](../audits/2026-12-23/playwright-diagnostics/field-pacing.md)
+now deduct the current snapshot cost from the next polling gap.
+78 of 612 archived checks needed further reads. The 157 pauses
+took 3.75 seconds. Verify confirmation latency, p95, snapshot counts
+and verdicts in Chromium.
+
 ## S8-454 · State confirmation after a click
 
 [`testence timing`](../audits/2026-12-23/playwright-diagnostics/state-probes.md)
