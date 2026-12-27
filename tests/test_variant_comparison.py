@@ -1,6 +1,7 @@
 """Execution deltas must survive masked names, shared case IDs and xdist."""
 
 import json
+from typing import Any
 
 import pytest
 
@@ -14,16 +15,29 @@ B = ("private-b", "two", "passed")
 MASK = "private[<redacted>]"
 
 
-def run(root, name, rows=(A, B), *, project="shop", mode=None, reverse=False, fault=""):
+def run(
+    root,
+    name,
+    rows=(A, B),
+    *,
+    project="shop",
+    mode=None,
+    reverse=False,
+    fault="",
+    collection_fields=None,
+    end_fields=None,
+):
     failed = any(status in ("failed", "broken") for _, _, status in rows)
     opts = {"xdist_dist": mode} if mode else {}
-    end = dict(
+    end: dict[str, Any] = dict(
         exit_code=int(failed),
         run_status="failed" if failed else "passed",
         collection_errors=0,
         deselected=0,
         reruns=0,
     )
+    if end_fields:
+        end.update(end_fields)
 
     def execute(w, worker, index):
         inventory = [
@@ -46,6 +60,8 @@ def run(root, name, rows=(A, B), *, project="shop", mode=None, reverse=False, fa
             selection["nodeids"][0] = "private-wrong"
         if fault == "deselection":
             selection["deselected"] = 1
+        if collection_fields:
+            selection.update(collection_fields)
         if fault.startswith(("collection.", "testplan.")):
             w.emit(fault)
         if fault != "no collection":
@@ -70,7 +86,7 @@ def run(root, name, rows=(A, B), *, project="shop", mode=None, reverse=False, fa
             w.bind_test(node, identity=identity)
             if fault != "no start":
                 w.emit("test.start", node)
-            fields = {}
+            fields: dict[str, Any] = {}
             if fault in {"rerun", "synthetic"}:
                 fields[fault] = True
             if fault == "substitution" and i == 0:
@@ -226,6 +242,25 @@ def test_bad_input_with_valid_manifest(tmp_path, fault):
     bad = run(tmp_path, "bad", rows, fault=fault)
     with pytest.raises(ComparisonError, match="baseline"):
         compare_variants(bad, run(tmp_path, "ok", rows))
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"collection_fields": {"errors": False}},
+        {"collection_fields": {"deselected": 0.0}},
+        {"end_fields": {"collection_errors": False}},
+        {"end_fields": {"deselected": 0.0}},
+        {"end_fields": {"reruns": False}},
+    ],
+)
+def test_zero_like_counts_do_not_prove_complete_variants(tmp_path, overrides):
+    good = run(tmp_path, "ok", mode="load")
+    bad = run(tmp_path, "bad", mode="load", **overrides)
+    with pytest.raises(ComparisonError, match="current"):
+        compare_variants(good, bad)
+    with pytest.raises(ComparisonError, match="baseline"):
+        compare_variants(bad, good)
 
 
 def test_duplicate_hidden_identifier_and_wrong_project(tmp_path):

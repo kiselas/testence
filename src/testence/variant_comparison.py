@@ -11,6 +11,7 @@ from typing import Any, NamedTuple
 
 from . import comparison
 from .comparison import ComparisonError as ComparisonError
+from .evidence.events import is_count
 from .evidence.reader import order_run_events, read_pytest_shards
 from .evidence.reconcile import reconcile_events
 from .evidence.sanitize import _clip
@@ -55,10 +56,9 @@ def _selection(event: Doc, project: str, mode: str | None, workers: int) -> list
     if (
         not isinstance(cases, list)
         or not cases
-        or type(event["selected"]) is not int
-        or event["selected"] != len(cases)
-        or event["errors"] != 0
-        or event["deselected"] != 0
+        or not is_count(event["selected"], len(cases))
+        or not is_count(event["errors"], 0)
+        or not is_count(event["deselected"], 0)
         or event.get("xdist_dist") != mode
         or type(event.get("xdist_workers", 0)) is not int
         or event.get("xdist_workers", 0) != workers
@@ -130,9 +130,9 @@ def _validated(events: list[Doc]) -> tuple[_Inventory, list[Doc]]:
             or first.get("control") is not None
             or first.get("xdist_dist") != mode
             or last["kind"] != "run.end"
-            or last["collection_errors"] != 0
-            or last["deselected"] != 0
-            or last["reruns"] != 0
+            or not is_count(last["collection_errors"], 0)
+            or not is_count(last["deselected"], 0)
+            or not is_count(last["reruns"], 0)
             or type(last["exit_code"]) is not int
             or last["exit_code"] not in (0, 1)
             or last["run_status"] != ("failed" if last["exit_code"] else "passed")

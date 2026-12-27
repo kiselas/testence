@@ -1,5 +1,12 @@
 # Roadmap
 
+## [S8-420. Collection counts and node IDs](../audits/2026-12-23/collection-guard/collection-counts.md)
+
+Timing withheld percentages for 756 archived mismatched pairs and preserved
+the expected −20% in 63 controls. Added 33 malformed data and omission cases.
+Next measure repeated reconciliation when comparing variants and assertions
+together. Preserve physical worker order checks and chronological step checks.
+
 ## [S8-419. Memory during ledger reads](../audits/2026-12-23/playwright-diagnostics/owned-rows.md)
 
 On two archived 1,000-test runs, loading metrics used 16 MB less peak

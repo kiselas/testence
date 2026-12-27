@@ -9,6 +9,7 @@ from itertools import chain
 from typing import Any
 
 from testence.assurance import evaluate_attempt
+from testence.evidence.events import is_count
 from testence.identity import (
     PYTEST_PROOF_ERROR,
     UNKNOWN_PROJECT_ID,
@@ -341,6 +342,11 @@ def _reconcile(
         event = dict(source) if copy_events else source
         kind = event.get("kind")
         if kind == "run.end":
+            if any(
+                k in event and not is_count(event[k])
+                for k in ("collection_errors", "deselected", "reruns")
+            ):
+                history.error("invalid_run_counts", "invalid collection or rerun count")
             run_ends.append(event)
             continue
         if kind == "run.start" and event.get("xdist_dist"):
@@ -350,13 +356,34 @@ def _reconcile(
                 shared_mode = True
         if kind == "collection.end":
             inventory: Counter[_Selection] = Counter()
-            for nodeid in event.get("nodeids") or ():
-                name = str(nodeid)
-                selected.setdefault(name, _display_name(name))
-            for case in event.get("cases") or ():
-                if not isinstance(case, dict) or not case.get("nodeid"):
+            if any(
+                k in event and not is_count(event[k]) for k in ("selected", "errors", "deselected")
+            ):
+                history.error("invalid_collection_counts", "invalid collection count")
+            names = event.get("nodeids", [])
+            if not isinstance(names, (list, tuple)):
+                history.error("invalid_collection_nodeids", "invalid collection node list")
+                names = []
+            bad_name = False
+            for name in names:
+                if not isinstance(name, str) or not name.strip():
+                    bad_name = True
                     continue
-                locator = str(case["nodeid"])
+                selected.setdefault(name, _display_name(name))
+            if bad_name:
+                history.error("invalid_collection_nodeids", "invalid collection node ID")
+            cases = event.get("cases", [])
+            if not isinstance(cases, (list, tuple)):
+                history.error("invalid_collection_cases", "invalid collection case list")
+                cases = []
+            bad_case_name = False
+            for case in cases:
+                if not isinstance(case, dict) or "nodeid" not in case:
+                    continue
+                locator = case["nodeid"]
+                if not isinstance(locator, str) or not locator.strip():
+                    bad_case_name = True
+                    continue
                 selected[locator] = str(case.get("display_name") or _display_name(locator))
                 item = _selection(case)
                 if item:
@@ -364,6 +391,8 @@ def _reconcile(
                     details[item] = case
                 else:
                     selected_details[locator] = case
+            if bad_case_name:
+                history.error("invalid_collection_cases", "invalid collection case node ID")
             if event.get("xdist_dist") == "each":
                 each = True
                 owner = event.get("worker")
@@ -383,9 +412,9 @@ def _reconcile(
                     history.error("each_count", "invalid xdist each worker count")
                 else:
                     each_counts.append(total)
-                if sum(inventory.values()) != event.get("selected") or len(
-                    event.get("nodeids") or ()
-                ) != event.get("selected"):
+                if sum(inventory.values()) != event.get("selected") or len(names) != event.get(
+                    "selected"
+                ):
                     history.error("each_selection", "incomplete xdist each worker selection")
             elif "" not in required:
                 required[""] = inventory

@@ -11,6 +11,7 @@ from operator import itemgetter
 from statistics import median
 from typing import Any, NamedTuple
 
+from .evidence.events import is_count
 from .timing_network import NetworkWorkload
 from .timing_polling import Polling
 
@@ -66,8 +67,6 @@ def _p95(samples: list[float]) -> float | None:
 
 class _Collection(NamedTuple):
     worker: str
-    errors: bool
-    selected: Any
     nodeids: tuple[str, ...] | None
 
 
@@ -90,9 +89,11 @@ class ShardSummary:
         elif kind == "run.end":
             self.ended[worker] += 1
             if (
-                event.get("exit_code") != 0
+                not is_count(event.get("exit_code"), 0)
                 or event.get("run_status") != "passed"
-                or event.get("collection_errors")
+                or not is_count(event.get("collection_errors", 0), 0)
+                or not is_count(event.get("reruns", 0), 0)
+                or not is_count(event.get("deselected", 0))
                 or event.get("synthetic")
             ):
                 self.issues.add("unsuccessful_run")
@@ -102,14 +103,34 @@ class ShardSummary:
                 self.issues.add("missing_wall_time")
         elif kind == "collection.end":
             names = event.get("nodeids")
-            self.collected.append(
-                _Collection(
-                    worker,
-                    bool(event.get("errors")),
-                    event.get("selected"),
-                    tuple(map(str, names)) if isinstance(names, list) else None,
-                )
-            )
+            if not isinstance(names, list) or not all(
+                isinstance(n, str) and n.strip() for n in names
+            ):
+                self.issues.add("invalid_collection_nodeids")
+                self.collected.append(_Collection(worker, None))
+                return
+            if (
+                not is_count(event.get("selected"), len(names))
+                or not is_count(event.get("errors"), 0)
+                or not is_count(event.get("deselected", 0))
+            ):
+                self.issues.update(("invalid_collection_counts", "collection_mismatch"))
+            # Direct writers can omit cases. When supplied, the pytest inventory
+            # must describe the same ordered list, including repeated names.
+            if "cases" in event:
+                cases = event["cases"]
+                if (
+                    not isinstance(cases, list)
+                    or len(cases) != len(names)
+                    or any(
+                        not isinstance(case, dict) or case.get("nodeid") != name
+                        for case, name in zip(cases, names, strict=True)
+                    )
+                ):
+                    self.issues.update(("invalid_collection_cases", "collection_mismatch"))
+            self.collected.append(_Collection(worker, tuple(names)))
+        elif kind in ("collection.error", "collection.skip"):
+            self.issues.add("incomplete_collection")
         elif kind in ("ledger.damage", "worker.crash", "testplan.unresolved"):
             self.issues.add("incomplete_run")
 
@@ -260,7 +281,10 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
         elif kind in ("test.start", "test.end"):
             worker = str(e.get("worker"))
             per_worker[worker].first = None
-            identity = _owner(e) + (str(e.get("nodeid") or ""),)
+            nodeid = e.get("nodeid")
+            if not isinstance(nodeid, str) or not nodeid.strip():
+                issues.add("missing_identity")
+            identity = _owner(e) + (str(nodeid or ""),)
             revision = _fields(e, "plan_digest", "test_digest", "policy_digest")
             key = identity + revision + _fields(e, "attempt_id", "worker")
             if kind == "test.start":
@@ -317,12 +341,7 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
     if Counter(c.worker for c in collected) != Counter(executors):
         issues.add("incomplete_collection")
     for collection in collected:
-        if (
-            collection.errors
-            or collection.selected != len(ids)
-            or collection.nodeids is None
-            or Counter(collection.nodeids) != nodeids
-        ):
+        if collection.nodeids is None or Counter(collection.nodeids) != nodeids:
             issues.add("collection_mismatch")
     return {
         "workers": len(executors),

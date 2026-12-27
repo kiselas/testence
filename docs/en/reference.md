@@ -311,6 +311,15 @@ tests. It excludes worker startup pages from these page measurements.
 recorded workloads differ or cannot be checked. Phase and test deltas remain
 available. Check `differences` and the two `issues` lists.
 
+For `invalid_collection_counts`, check that each `collection.end` records
+integer `selected` and `errors`, with one selected item per entry in
+`nodeids` and zero errors. Booleans and floating-point numbers are invalid.
+For `invalid_collection_nodeids`, supply a list of nonblank strings.
+If `cases` is present, its node IDs must match that list in order, including
+duplicates. A mismatch raises `invalid_collection_cases`. Collection errors
+and skips withhold the percentage even if the counters claim success.
+Rebuild comparisons from the original ledgers to apply these checks.
+
 For `invalid_operations`, check that each worker closes steps in reverse
 order of opening and finishes them before the attempt ends. Verify that
 step events and test API calls belong to that worker's active attempt.

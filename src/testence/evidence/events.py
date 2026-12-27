@@ -69,6 +69,11 @@ KINDS = frozenset(
 )
 
 
+def is_count(value: object, expected: int | None = None) -> bool:
+    """A JSON count is a nonnegative integer, even when comparing against zero or one."""
+    return type(value) is int and value >= 0 and (expected is None or value == expected)
+
+
 def estimate_tokens(text: str) -> int:
     """Token estimate for budget enforcement (kernel-dispatched, see testence.kernels).
 
