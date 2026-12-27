@@ -923,3 +923,90 @@ def test_once_uses_a_moved_workers_latest_target(browser, tmp_path):
     latest.flush()
     merged = FingerprintStore(path, worker="")
     assert merged.get("test_fp.py::case", "save")["text"] == "Save"
+
+
+@pytest.mark.parametrize("shadow", [False, True])
+@pytest.mark.parametrize(
+    ("kind", "value"),
+    [("css", ".pick"), ("testid", "item"), ("testid", "item.with.dot")],
+)
+def test_direct_snapshot_does_not_follow_page_lookup_overrides(
+    browser, monkeypatch, shadow, kind, value
+):
+    """Both nodes match. A redirected lookup can produce a valid but unrelated baseline."""
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content("<!doctype html><main></main>")
+    page.evaluate(
+        """([shadow, key]) => {
+            const parent = document.querySelector("main");
+            const root = shadow ? parent.attachShadow({mode: "open"}) : document;
+            const container = shadow ? root : parent;
+            for (const id of ["first", "second"]) {
+                const button = document.createElement("button");
+                button.id = id;
+                button.className = "pick";
+                button.dataset.testid = key;
+                button.textContent = id;
+                container.append(button);
+            }
+            const other = root.querySelector("#second");
+            root.querySelector = () => other;
+            root.querySelectorAll = () => [other];
+        }""",
+        [shadow, value],
+    )
+    target = Target(kind, value)
+    try:
+        for name in ("first", "second"):
+            assert browser.element_fingerprint(target) == {
+                "tag": "button",
+                "role": "button",
+                "ariaLabel": None,
+                "testid": value,
+                "text": name,
+                "id": name,
+                "classes": ["pick"],
+            }
+            page.locator("#" + name).evaluate("node => node.remove()")
+        assert browser.element_fingerprint(target) == {}
+    finally:
+        page.goto("about:blank")
+
+
+def test_shadow_host_order_in_stored_ui_evidence(browser, tmp_path, monkeypatch):
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content("""<!doctype html><main></main><aside></aside>
+        <script>
+        const Document = {}, DocumentFragment = {};
+        const hosts = [...document.querySelectorAll("main,aside")];
+        hosts[0].attachShadow({mode:"open"}).innerHTML =
+            '<span class="state" id="current">Saved</span>';
+        hosts[1].attachShadow({mode:"open"}).innerHTML =
+            '<span class="state" id="other">Pending</span>';
+        document.querySelectorAll = () => [hosts[1], hosts[0]];
+        </script>""")
+    store = FingerprintStore(tmp_path / "fp.json", worker="")
+    try:
+        with EvidenceWriter(tmp_path, worker="") as writer:
+            actions = Actions(browser, writer, "case", store=store)
+            actions.expect_text(
+                Target("css", ".state"), "Saved", "receipt", claim_id="unit", assertion_id="saved"
+            )
+        events = [json.loads(line) for line in writer.path.read_text(encoding="utf-8").splitlines()]
+        (check,) = [e for e in events if e["kind"] == "assertion"]
+        assert check["oracle_kind"] == "ui" and check["outcome"] == "passed"
+        assert check["claim_id"] == "unit" and check["assertion_id"] == "saved"
+        (end,) = [e for e in events if e["kind"] == "step.end"]
+        assert end["step"] == check["step"]
+        assert end["fingerprint"] and end["fingerprint"] == store.get("case", "receipt")
+        assert end["fingerprint"]["id"] == "current" and end["fingerprint"]["text"] == "Saved"
+    finally:
+        page.goto("about:blank")

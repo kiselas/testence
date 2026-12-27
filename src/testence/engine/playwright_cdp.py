@@ -3149,26 +3149,30 @@ class PlaywrightCdpEngine(Engine):
     )
     # Diagnostic snapshot only. Look for an exact match in the light DOM
     # before visiting open shadow trees in host order. Never wait for a node.
+    # Use the DOM prototypes for both lookup and traversal. An instance
+    # override can redirect even a matching selector to a later duplicate.
     _DIRECT_FINGERPRINT = """([id, css]) => {
         const simple = !css && /^[A-Za-z0-9_-]+$/.test(id);
         const split = css ? css.indexOf(' ') : -1;
         const ancestor = split < 0 ? null : css.slice(0, split);
         const first = (root, inside = false) => {
+            const api = root === document ? window.Document.prototype
+                                          : window.DocumentFragment.prototype;
             if (css) {
                 // Native CSS stops at the shadow boundary. When a host or its
                 // ancestor matched, every node below it is already in scope.
                 const selector = inside ? css.slice(split + 1) : css;
-                const node = root.querySelector(selector);
+                const node = api.querySelector.call(root, selector);
                 if (node) return node.matches(selector) ? node : null;
             } else if (simple) {
-                const node = root.querySelector('[data-testid="' + id + '"]');
+                const node = api.querySelector.call(root, '[data-testid="' + id + '"]');
                 if (node) return node;
             } else {
-                for (const node of root.querySelectorAll('[data-testid]')) {
+                for (const node of api.querySelectorAll.call(root, '[data-testid]')) {
                     if (node.getAttribute('data-testid') === id) return node;
                 }
             }
-            for (const host of root.querySelectorAll('*')) {
+            for (const host of api.querySelectorAll.call(root, '*')) {
                 if (!host.shadowRoot) continue;
                 const inScope = inside || !!(ancestor && host.closest(ancestor));
                 const match = first(host.shadowRoot, inScope);
