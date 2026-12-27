@@ -291,6 +291,17 @@ A legacy standalone single check may omit the count. It must still have
 no nested step starts. For `expect_together` the count is always required
 and every member must come from the same leaf step.
 
+The last complete, timely sample supplies all field outcomes. If each
+field matched separately but no complete sample matched the group,
+the failed step names this in its error. This diagnostic never supplies
+proof. A timed-out read or a late reply adds no matches.
+
+Ambiguity applies to every property of the same target. In a counted
+list, a field inside the row can pass only if the count confirms one
+visible row. An independent heading can still pass. An inconsistent
+engine reply makes the whole group inconclusive. Replay rejects
+contradictory field evidence for the entire group.
+
 Within an attempt, close the most recently opened step first. An extra
 end, a mismatched end, an unclosed step or two open steps with the same
 ID invalidate UI proof in that attempt, including checks that have already

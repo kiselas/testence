@@ -199,8 +199,9 @@ def _row_proof(
     declarations: dict[str, dict[str, Any]],
     *,
     single_attempt: bool,
+    rejected: dict[str, str] | None,
 ) -> bool:
-    from .together import document_root, expected_ui, observed_ui
+    from .together import document_root, expected_ui, observed_ui, result_conflict
 
     op = end["operation"]
     group = op.get("together")
@@ -276,6 +277,18 @@ def _row_proof(
         ):
             return False
     passed = all(c["outcome"] == "passed" for c in checks)
+    if not passed and not raised:
+        conflict = result_conflict(
+            [
+                (c["expected"]["check"], c["expected"]["target"], c["actual"].get("error"))
+                for c in checks
+            ]
+        )
+        if conflict:
+            if rejected is not None:
+                for c in checks:
+                    rejected[c["assertion_id"]] = conflict
+            return False
     return bool(end.get("status") == ("ok" if passed else "fail"))
 
 
@@ -460,7 +473,14 @@ def _ui_steps(
                         for observation in observations:
                             rejected[observation["assertion_id"]] = group_error
                     continue
-                if _row_proof(start, event, observations, grouped, single_attempt=single_attempt):
+                if _row_proof(
+                    start,
+                    event,
+                    observations,
+                    grouped,
+                    single_attempt=single_attempt,
+                    rejected=rejected,
+                ):
                     for observation in observations:
                         destination[observation["assertion_id"]] = start
                 continue

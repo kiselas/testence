@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-479 · Identify split observations and reject contradictory group evidence
+
+[Archive review](../audits/2026-12-23/playwright-diagnostics/group-integrity.md) preserved 5,930 UI bindings across 85 runs.
+A split observation now identifies the failing step. Row membership
+and shared ambiguity must agree in the engine reply and saved evidence.
+22 new and 12 strengthened cases await execution. Next audit time
+attribution for grouped failures.
+
 ## S8-478 · Build grouped checks without copying growing selector prefixes
 
 [Selector comparison](../audits/2026-12-23/playwright-diagnostics/scan-arms.md) matched 4,850 collection checks and

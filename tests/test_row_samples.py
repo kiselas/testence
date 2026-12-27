@@ -2,14 +2,17 @@
 
 import json
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import Mock
 
 import pytest
+from playwright.sync_api import Locator, Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from testence import timing
 from testence.engine import row, secondary_waits
 from testence.engine.playwright_cdp import PlaywrightCdpEngine
+from testence.engine.protocol import SplitRow
 from testence.timing_aggregate import load_aggregate
 from testence.timing_waits import render_waits, wait_row
 from tests.test_visibility_probes import observed, payload
@@ -18,7 +21,7 @@ from tests.test_wait_outcomes import write_run
 
 class Scan:
     def __init__(self, monkeypatch, flags, late=False):
-        self.now = 0
+        self.now = 0.0
         self.reads = []
         self.gaps = []
         self.flags = iter(flags)
@@ -45,8 +48,8 @@ class Scan:
 
     def run(self, counted=False):
         return row.sample(
-            self,
-            self,
+            cast(Page, self),
+            cast(Locator, self),
             [1, 2, 3] if counted else [1, 2],
             1,
             counted=counted,
@@ -84,7 +87,9 @@ def test_reads_are_fresh_even_for_empty_or_repeated_results(monkeypatch):
 )
 def test_only_last_sample_supplies_results(monkeypatch, flags, expected, metric):
     scan = Scan(monkeypatch, flags)
-    assert scan.run() == expected
+    result = scan.run()
+    assert result == expected
+    assert isinstance(result, SplitRow) == bool(metric[2])
     assert scan.record["row_samples"] == metric
 
 
@@ -100,7 +105,9 @@ def test_only_last_sample_supplies_results(monkeypatch, flags, expected, metric)
 )
 def test_only_unique_count_confirmed_samples_can_contribute(monkeypatch, first, split):
     scan = Scan(monkeypatch, [first, first, "row,v1,v2"])
-    assert scan.run(counted=True) == ["mismatch", None, None]
+    result = scan.run(counted=True)
+    assert result == ["mismatch", None, None]
+    assert isinstance(result, SplitRow) == bool(split)
     assert scan.record["row_samples"] == (3, 1, split)
 
 
@@ -171,7 +178,8 @@ def test_reports_do_not_count_failed_calls_tables_or_old_rows_as_samples(tmp_pat
     assert result["failed"]["n"] == 1 and result["ok"]["ms"] == 50
     assert "all fields matched separately" in timing.render(doc)
     assert "private" not in json.dumps(result)
-    assert "row_samples" not in wait_row([observed(payload(legacy))], complete=True)
+    earlier = wait_row([observed(payload(legacy))], complete=True)
+    assert earlier is not None and "row_samples" not in earlier
 
 
 @pytest.mark.parametrize(
@@ -251,6 +259,7 @@ def test_invalid_group_only_suppresses_row_diagnostics(bad):
     damaged = observed(event)
     for pair in ([good, damaged], [damaged, good]):
         result = wait_row(pair, complete=True)
+        assert result is not None
         assert result["ok"] == {"ms": 20, "n": 2}
         assert "row_samples" not in result and "private" not in json.dumps(result)
         assert "identical repeats" not in " ".join(render_waits(result))

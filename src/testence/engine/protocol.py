@@ -68,6 +68,12 @@ class Target:
         return description
 
 
+class SplitRow(list[str | None]):
+    """Last failing sample when every field matched, but never all at once."""
+
+    __slots__ = ()
+
+
 @dataclass(frozen=True)
 class RowCheck:
     assertion_id: str

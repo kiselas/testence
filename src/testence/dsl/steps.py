@@ -951,8 +951,9 @@ class Actions:
         screen. A duplicate row or accessible heading fails immediately.
         """
         from testence.engine.conditions import validate_wait
+        from testence.engine.protocol import SplitRow
         from testence.oracle import _emit_assertion, _source_location
-        from testence.together import bind, expected_ui, observed_ui
+        from testence.together import bind, expected_ui, observed_ui, result_conflict
 
         validate_wait(timeout_ms=timeout_ms)
         row, checks = bind(self._plan, group, targets)
@@ -970,9 +971,25 @@ class Actions:
                 if (
                     not isinstance(values, list)
                     or len(values) != len(checks)
-                    or any(v not in (None, "mismatch", "ambiguous") for v in values)
+                    or any(
+                        v is not None and (type(v) is not str or v not in ("mismatch", "ambiguous"))
+                        for v in values
+                    )
+                    or (
+                        isinstance(values, SplitRow)
+                        and ("mismatch" not in values or "ambiguous" in values)
+                    )
                 ):
                     raise RuntimeError("invalid row results")
+                if any(values):
+                    conflict = result_conflict(
+                        [
+                            (item.method, item.target.describe(), value)
+                            for item, value in zip(checks, values, strict=True)
+                        ]
+                    )
+                    if conflict:
+                        raise RuntimeError(conflict)
                 return values
 
             try:
@@ -1005,7 +1022,12 @@ class Actions:
                 if reason
             ]
             if failures:
-                raise AssertionError(f"{group} did not hold together: {', '.join(failures)}")
+                detail = f"{group} did not hold together: {', '.join(failures)}"
+                if isinstance(results, SplitRow):
+                    detail += (
+                        ". Each field matched separately, but no sample matched the entire group."
+                    )
+                raise AssertionError(detail)
 
     def expect_text(
         self,

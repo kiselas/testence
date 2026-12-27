@@ -10,7 +10,7 @@ from playwright.sync_api import FrameLocator, Locator, Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from .playwright_wait import ScanArm, scan_arms, text_candidate
-from .protocol import RowCheck, Target
+from .protocol import RowCheck, SplitRow, Target
 from .rendered_text import rendered_text
 
 
@@ -153,4 +153,6 @@ def sample(
         # Only the engine ledger supplies an enclosing duration for these costs.
         if record.get("op") == "observe_together":
             record["row_cost"] = (misses, timeouts, late, round(reading * 1e6), round(paused * 1e6))
+        if split:
+            return SplitRow(last)
     return last

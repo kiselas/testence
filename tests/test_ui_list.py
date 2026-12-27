@@ -4,16 +4,18 @@ import json
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
-from testence.assurance import ui_steps
+from testence.assurance import index_ui_attempt, ui_steps
 from testence.contracts import PlanSpec, load_plan
 from testence.contracts._validation import ContractError
 from testence.debug import debug
 from testence.dsl.steps import Actions, StepFailed
 from testence.engine import Target
 from testence.engine.playwright_cdp import PlaywrightCdpEngine
+from testence.evidence import EvidenceWriter
 from testence.export import LoadedRun
 from testence.metrics import load_run
 from testence.pytest_plugin import _TestContract
@@ -111,7 +113,7 @@ def observed(browser):
     events = [dict(kind="test.start", **ctx.ledger_context())]
     writer = SimpleNamespace(emit=lambda kind, **data: events.append({"kind": kind, **data}))
     browser.native_page().set_content(MARKUP)
-    return Actions(browser, writer, "case", plan=plan), events
+    return Actions(browser, cast(EvidenceWriter, writer), "case", plan=plan), events
 
 
 @pytest.mark.parametrize(
@@ -244,6 +246,51 @@ def test_review(replay):
     waits = next(e["by_op"]["observe_together"] for e in events if e["kind"] == "test.waits")
     assert waits["n"] == 1
     assert waits["conditions"] == {"matched": waits["outcomes"]["ok"]}
+
+
+@pytest.mark.parametrize("reason", ["ambiguous", "mismatch"])
+@pytest.mark.parametrize("orphan", ["name", "state", "amount"])
+def test_unconfirmed_row_cannot_supply_a_matching_child(replay, reason, orphan):
+    _, original = replay
+    events = deepcopy(original)
+    start = next(e for e in events if e["kind"] == "test.start")
+    group = next(
+        e
+        for e in events
+        if e["kind"] == "step.end" and e.get("operation", {}).get("method") == "expect_together"
+    )
+    group["status"] = "fail"
+    checks = {e["assertion_id"]: e for e in events if e["kind"] == "assertion"}
+    for aid in ("count", "name", "state", "amount"):
+        checks[aid].update(outcome="failed", actual={"error": reason})
+    # The independent heading can still pass. Child failures are bound.
+    assert list(ui_steps(events)) == list(FIELDS)
+    checks[orphan].update(
+        outcome="passed",
+        actual={"target": FIELDS[orphan].describe(), "matched": True, "unique": True},
+    )
+    assert ui_steps(events) == {}
+    rejected: dict[str, str] = {}
+    _, steps = index_ui_attempt(events, start, interrupted={}, rejected=rejected)
+    assert not steps
+    assert rejected == dict.fromkeys(FIELDS, "matched field without a confirmed unique visible row")
+
+
+@pytest.mark.parametrize("reason", ["ambiguous", "mismatch"])
+def test_inconsistent_adapter_cannot_issue_partial_matches(observed, monkeypatch, reason):
+    ex, events = observed
+    monkeypatch.setattr(
+        ex.engine, "observe_together", lambda *_: [None, reason, None, reason, reason]
+    )
+    with pytest.raises(StepFailed):
+        ex.expect_together("listing", FIELDS)
+    checks = [e for e in events if e["kind"] == "assertion"]
+    assert len(checks) == len(FIELDS)
+    assert all(
+        c["outcome"] == "inconclusive" and c["actual"] == {"error": "unavailable"} for c in checks
+    )
+    assert events[-1]["operation"]["dispatch"] == "raised"
+    assert "confirmed unique visible row" in events[-1]["error"]
 
 
 @pytest.mark.parametrize(
