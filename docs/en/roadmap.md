@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-459 · Evidence for stability windows
+
+[The final matching sequence](../audits/2026-12-23/collection-guard/persistence-window.md)
+has its own count and span. Legacy evidence must meet the available
+lower bounds. Measure the last polling pause after two matches and
+guard against rollbacks and overshooting the deadline.
+
 ## S8-458 · First read after a mutation
 
 [Require both retained GETs](../audits/2026-12-23/collection-guard/persistence-polls.md)

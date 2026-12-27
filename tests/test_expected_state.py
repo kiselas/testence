@@ -3,12 +3,15 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import Any
+from unittest.mock import create_autospec
 
 import pytest
 
 import testence.oracle as oracle_module
 from testence.api import ApiClient, Response
 from testence.engine import NetRecord
+from testence.evidence import EvidenceWriter
 from testence.oracle import (
     ExpectedState,
     OracleFailed,
@@ -98,7 +101,8 @@ def test_wrong_binding_is_a_decisive_failed_oracle(actual, reason):
     "binding,path", [("entity_id", "id"), ("correlation_id", "correlation_id")]
 )
 def test_boolean_cannot_impersonate_a_numeric_binding(binding, path):
-    expected = ExpectedState("bound entity", lambda body: True, **{binding: 1})
+    bindings: dict[str, Any] = {binding: 1}
+    expected = ExpectedState("bound entity", lambda body: True, **bindings)
     observed = observe_expected_state(lambda: _response({path: True}), expected, deadline_ms=0)
     assert observed.outcome == "failed"
     assert "binding" in observed.reason
@@ -168,6 +172,50 @@ def test_success_timing_includes_final_predicate_without_moving_sample(clock, st
     assert observed.outcome == "passed"
     assert observed.attempts == (3 if stability_ms else 1)
     assert observed.elapsed_ms == pytest.approx((sampled[-1] + 0.003) * 1000)
+    if stability_ms:
+        assert observed.stable_ms == pytest.approx((sampled[-1] - sampled[0]) * 1000)
+        assert observed.stable_reads == 3
+    else:
+        assert observed.stable_reads == observed.stable_ms == 0
+
+
+@pytest.mark.parametrize("stop", ["rollback", "transport", "broken-predicate"])
+def test_stability_metrics_restart_after_a_gap(clock, stop):
+    clock()
+    reads = 0
+
+    def read():
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            if stop == "transport":
+                raise TimeoutError
+            if stop == "broken-predicate":
+                return _response({"other": True})
+            return _response({"saved": False})
+        return _response({"saved": True})
+
+    writer = create_autospec(EvidenceWriter, instance=True)
+    result = verify_expected_state(
+        writer,
+        "case",
+        "saved",
+        read,
+        ExpectedState("saved", lambda body: body["saved"], stability_ms=10),
+        deadline_ms=30,
+        poll_ms=5,
+    )
+    assert result.attempts == 5
+    assert result.stable_reads == 3
+    assert result.stable_ms == pytest.approx(10)
+    detail = next(
+        call.kwargs["observation"]
+        for call in writer.emit.call_args_list
+        if call.args == ("oracle",)
+    )
+    assert detail["elapsed_ms"] == 20
+    assert detail["stable_reads"] == 3
+    assert detail["stable_ms"] == pytest.approx(10)
 
 
 @pytest.mark.parametrize(("overshoot_ms", "attempts"), [(0, 5), (20, 2)])
@@ -328,16 +376,8 @@ def test_request_expectation_rejects_ambiguous_identity(kwargs):
         RequestExpectation(**kwargs)
 
 
-class WriterProbe:
-    def __init__(self):
-        self.events = []
-
-    def emit(self, kind, **document):
-        self.events.append((kind, document))
-
-
 def test_verify_expected_state_emits_typed_inconclusive_assertion():
-    writer = WriterProbe()
+    writer = create_autospec(EvidenceWriter, instance=True)
 
     with pytest.raises(OracleInconclusive, match="inconclusive"):
         verify_expected_state(
@@ -351,13 +391,15 @@ def test_verify_expected_state_emits_typed_inconclusive_assertion():
             claim_id="widget.persisted",
         )
 
-    assertion = next(document for kind, document in writer.events if kind == "assertion")
+    assertion = next(
+        call.kwargs for call in writer.emit.call_args_list if call.args == ("assertion",)
+    )
     assert assertion["outcome"] == "inconclusive"
     assert assertion["assertion_id"] == "assert.widget.persisted"
 
 
 def test_broken_expected_predicate_is_inconclusive_not_a_product_violation():
-    expected = ExpectedState("broken predicate", lambda _body: 1 / 0)
+    expected = ExpectedState("broken predicate", lambda _body: bool(1 / 0))
 
     observed = observe_expected_state(
         lambda: _response({"state": "saved"}), expected, deadline_ms=0
@@ -387,7 +429,7 @@ class EngineProbe:
 class ActionsProbe:
     def __init__(self, records):
         self.engine = EngineProbe(records)
-        self.writer = WriterProbe()
+        self.writer = create_autospec(EvidenceWriter, instance=True)
         self.test_id = "case"
         self.clicks = 0
 
@@ -431,6 +473,9 @@ def test_save_and_verify_state_executes_mutation_once_then_polls_read():
     ("stability_ms", "deadline_ms", "poll_ms", "message"),
     [
         (500, 500, 100, "must be shorter than deadline_ms"),
+        (True, 500, 100, "stability_ms must be a finite number"),
+        (float("nan"), 500, 100, "stability_ms must be a finite number"),
+        (float("inf"), 500, 100, "stability_ms must be a finite number"),
         (0, -1, 100, "deadline_ms must be non-negative"),
         (0, 100, 0, "poll_ms must be positive"),
     ],
@@ -532,7 +577,7 @@ def test_missing_mutation_is_a_failed_oracle_and_does_not_poll_state():
 
 
 def test_api_fresh_read_sets_cache_bypass_headers(monkeypatch):
-    captured = {}
+    captured: dict[str, Any] = {}
 
     def fake_http(method, url, **kwargs):
         captured.update(method=method, url=url, **kwargs)

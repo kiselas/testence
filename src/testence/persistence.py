@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeGuard
 from urllib.parse import urlsplit
 
 from .assurance import attempt_scope
@@ -555,6 +556,44 @@ def _recorded_reply(read: dict[str, Any]) -> bool:
     )
 
 
+def _finite_ms(value: Any) -> TypeGuard[int | float]:
+    return type(value) is int or (type(value) is float and math.isfinite(value))
+
+
+def _window_supported(
+    expected: dict[str, Any],
+    detail: dict[str, Any],
+    link: dict[str, Any],
+    first: dict[str, Any],
+) -> bool:
+    """Only matching samples count. Earlier ledgers kept just totals."""
+    measured = "stable_reads" in detail or "stable_ms" in detail or "stability_ms" in link
+    if "stability_ms" not in expected:
+        return not measured
+    window = expected["stability_ms"]
+    if not _finite_ms(window) or window <= 0:
+        return False
+    if detail["outcome"] != "passed":
+        return not measured
+    elapsed = detail.get("elapsed_ms")
+    # A transport error cannot be part of the final matching sequence.
+    available = link["calls"] - int("error" in first)
+    if available < 3 or not _finite_ms(elapsed) or elapsed < round(window, 1):
+        return False
+    if not measured:
+        return True
+    reads = detail.get("stable_reads")
+    span = detail.get("stable_ms")
+    return (
+        _same_json(window, link.get("stability_ms"))
+        and type(reads) is int
+        and 3 <= reads <= available
+        and _finite_ms(span)
+        and span >= window
+        and round(span, 1) <= elapsed
+    )
+
+
 def persistence_errors(
     events: list[dict[str, Any]],
     rules: dict[str, dict[str, Any]],
@@ -711,6 +750,8 @@ def persistence_errors(
             or not _same_json(oracle["actual"], observation["actual"])
         ):
             return "missing matching oracle"
+        if not _window_supported(oracle["expected"], detail, link, first):
+            return "inconsistent stability window"
         if not (
             positions[id(start)]
             < positions[id(click)]

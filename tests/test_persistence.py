@@ -166,6 +166,125 @@ def test_a_matching_digest_does_not_make_a_malformed_single_read_valid(successfu
     assert any("unverified persistence a.stored" in r for r in result["assurance_reasons"])
 
 
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "two",
+        "too-many",
+        "bool",
+        "short",
+        "over-total",
+        "nonfinite",
+        "no-span",
+        "no-detail",
+        "no-link",
+        "different-window",
+        "no-expected-window",
+        "lost-first",
+    ],
+)
+def test_stable_save_needs_the_final_matching_sequence(successful, damage):
+    _, events = successful
+    rows = _events(events, "stable")
+    oracle = next(e for e in rows if e["kind"] == "oracle")
+    assertion = next(e for e in rows if e.get("assertion_id") == "a.stored")
+    detail = oracle["observation"]
+    assert detail["stable_reads"] == detail["attempts"] >= 3
+    assert detail["stable_ms"] >= 180
+    assert oracle["persistence"]["stability_ms"] == assertion["persistence"]["stability_ms"] == 180
+    assert evaluate_attempt(rows, rows[-1])["assurance"] == "verified"
+    if damage == "two":
+        detail["stable_reads"] = 2
+    elif damage == "too-many":
+        detail["stable_reads"] = detail["attempts"] + 1
+    elif damage == "bool":
+        detail["stable_reads"] = True
+    elif damage == "short":
+        detail["stable_ms"] = 179.99
+    elif damage == "over-total":
+        detail["stable_ms"] = detail["elapsed_ms"] + 1
+    elif damage == "nonfinite":
+        detail["stable_ms"] = float("nan")
+    elif damage == "no-span":
+        del detail["stable_ms"]
+    elif damage == "no-detail":
+        del detail["stable_reads"], detail["stable_ms"]
+    elif damage == "lost-first":
+        first = next(e for e in rows if e["kind"] == "api.request")
+        del first["response"], first["status"]
+        first["error"] = "timeout"
+    else:
+        for event in (oracle, assertion):
+            if damage == "no-link":
+                del event["persistence"]["stability_ms"]
+            elif damage == "different-window":
+                event["persistence"]["stability_ms"] = 1
+            elif damage == "no-expected-window":
+                del event["expected"]["stability_ms"]
+    result = evaluate_attempt(rows, rows[-1])
+    assert result["assurance"] == "unverified"
+    assert result["observed_required_assertions"] == 1
+    assert (
+        "unverified persistence a.stored: inconsistent stability window"
+        in result["assurance_reasons"]
+    )
+
+
+@pytest.mark.parametrize(
+    "damage", ["none", "short", "two", "first-error", "missing", "bool", "negative"]
+)
+def test_legacy_window_still_needs_sufficient_time_and_reads(successful, damage):
+    _, events = successful
+    rows = _events(events, "stable")
+    oracle = next(e for e in rows if e["kind"] == "oracle")
+    assertion = next(e for e in rows if e.get("assertion_id") == "a.stored")
+    detail = oracle["observation"]
+    del detail["stable_reads"], detail["stable_ms"]
+    first, last = [e for e in rows if e["kind"] == "api.request"]
+    if damage in {"two", "first-error"}:
+        last["attempts"] = detail["attempts"] = 2 if damage == "two" else 3
+    if damage == "first-error":
+        del first["response"], first["status"]
+        first["error"] = "timeout"
+    elif damage == "short":
+        detail["elapsed_ms"] = 179.9
+    elif damage == "missing":
+        del detail["elapsed_ms"]
+    for event in (oracle, assertion):
+        link = event["persistence"]
+        del link["stability_ms"]
+        link["calls"] = last["attempts"]
+        link["read_digest"] = _read_digest(last)
+        if damage in {"bool", "negative"}:
+            event["expected"]["stability_ms"] = True if damage == "bool" else -1
+    result = evaluate_attempt(rows, rows[-1])
+    if damage == "none":
+        assert result["assurance"] == "verified"
+    else:
+        assert result["assurance"] == "unverified"
+        assert (
+            "unverified persistence a.stored: inconsistent stability window"
+            in result["assurance_reasons"]
+        )
+
+
+def test_legacy_single_read_cannot_prove_a_window_even_with_a_long_elapsed_time(successful):
+    _, events = successful
+    rows = _events(events)
+    for event in rows:
+        if event["kind"] == "oracle":
+            event["observation"]["elapsed_ms"] = 500
+            event["expected"]["stability_ms"] = 180
+        elif event.get("assertion_id") == "a.stored":
+            event["expected"]["stability_ms"] = 180
+    result = evaluate_attempt(rows, rows[-1])
+    assert result["assurance"] == "unverified"
+    assert (
+        "unverified persistence a.stored: inconsistent stability window"
+        in result["assurance_reasons"]
+    )
+
+
 def test_declared_events_match_public_schema(successful):
     _, events = successful
     schema = ROOT / "src/testence/contracts/schemas/evidence.schema.json"

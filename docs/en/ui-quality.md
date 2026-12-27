@@ -67,6 +67,13 @@ types. A missing result differs from an explicit JSON null. Fix the
 recorder or binding and rerun. Keep the independent `--ui-plan` review.
 A valid save and read can still follow a click on the wrong screen.
 
+For `inconsistent stability window`, look at `oracle.observation`.
+On a successful window, `stable_reads` counts consecutive matches in
+the final sequence. `stable_ms` spans the first and last such samples.
+There must be at least three matches spanning at least `stability_ms`.
+A read error or mismatch breaks the sequence. Older ledgers have only
+total attempts and elapsed time. Rerun to check the sequence itself.
+
 ## Correlating actions across devices
 
 Call `ex.record_browser_context()` before the first observed action in a

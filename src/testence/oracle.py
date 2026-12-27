@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import math
 import time
 import urllib.parse
 from collections.abc import Mapping
@@ -261,6 +262,10 @@ class ExpectedState:
             raise ValueError("expected state needs a description")
         if not callable(self.predicate):
             raise TypeError("expected-state predicate must be callable")
+        if type(self.stability_ms) is not int and (
+            type(self.stability_ms) is not float or not math.isfinite(self.stability_ms)
+        ):
+            raise ValueError("stability_ms must be a finite number")
         if self.stability_ms < 0:
             raise ValueError("stability_ms cannot be negative")
         if not self.accepted_statuses or any(
@@ -342,6 +347,8 @@ class OracleObservation:
     actual: Any
     attempts: int
     elapsed_ms: float
+    stable_reads: int = 0
+    stable_ms: float = 0.0
 
 
 def _is_absent(value: Any) -> bool:
@@ -503,17 +510,16 @@ def _observe_expected_state(
                     # hold: that would be a pass nobody sampled for.
                     in_deadline = expected.stability_ms == 0 or now <= deadline
                     sampled = expected.stability_ms == 0 or stable_reads >= 3
-                    if (
-                        in_deadline
-                        and sampled
-                        and (now - stable_since) * 1_000 >= expected.stability_ms
-                    ):
+                    span_ms = (now - stable_since) * 1_000
+                    if in_deadline and sampled and span_ms >= expected.stability_ms:
                         return OracleObservation(
                             "passed",
                             "matched expected state",
                             actual,
                             attempts,
                             (time.monotonic() - started) * 1_000,
+                            stable_reads if expected.stability_ms else 0,
+                            span_ms,
                         )
                 else:
                     stable_since = None
@@ -613,6 +619,13 @@ def _emit_observation(
         "attempts": observation.attempts,
         "elapsed_ms": round(observation.elapsed_ms, 1),
     }
+    link = guard.evidence() if guard else None
+    if observation.stable_reads:
+        detail["stable_reads"] = observation.stable_reads
+        detail["stable_ms"] = observation.stable_ms
+        if link is not None and "error" not in link:
+            # Bind the window to both copies even if observation details are lost.
+            link["stability_ms"] = expected.stability_ms
     writer.emit(
         "oracle",
         test=test_id,
@@ -623,7 +636,7 @@ def _emit_observation(
         actual=observation.actual,
         observation=detail,
         operation=operation,
-        **({"persistence": guard.evidence()} if guard else {}),
+        **({"persistence": link.copy()} if link is not None else {}),
     )
     if _assertion_identity(assertion_id, claim_id):
         diffs = (
@@ -648,7 +661,7 @@ def _emit_observation(
             diffs=diffs,
             source=source,
             outcome=observation.outcome,
-            persistence=guard.evidence() if guard else None,
+            persistence=link,
         )
         if guard is not None and observation.outcome == "passed":
             guard.accept(observation.actual)
