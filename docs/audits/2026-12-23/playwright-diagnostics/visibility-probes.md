@@ -140,22 +140,27 @@ git diff --check
 
 ## Ближайшая проверка
 
+Обновление [S8-402](dashboard-return.md) ограничивает расписание
+только заголовком. Использовать текущую команду ниже с новыми проверками.
+
 Запускать последовательно на разрешённой машине в новом PowerShell
 после задания переменных выше. Последний архив `s8295-chad-pairedcss`.
-Сначала проверить дедлайны и [десять контролей](dashboard_lab.py)
+Сначала проверить дедлайны и [14 контролей](dashboard_lab.py)
 из [S8-371](dashboard-clock.md). Код возврата 1 на стенде допустим
 только при прежних 20 verified и четырёх violated. Первые сбои
 CORE-455 s131, CORE-463 s45, CORE-458 s82 и CORE-464 s142.
 Сверить каждый из 1 063 привязанных результатов, 408 oracle и
 1 783 операций, сохранить исходные требования видимости и однократные
 клики. Каждый отчёт с измерителем должен отвергнуть 21 повреждение
-основной записи и 11 повреждений visibility-clock.json.
+основной записи и 14 повреждений visibility-clock.json.
 
 ```powershell
 $lab="$z/visibility386-$([guid]::NewGuid().ToString('N'))"
 if($env:S8371_DASHBOARD -or $env:S8375_POLL -or $env:S8386_VISIBILITY){throw 'use a fresh shell'}
 $lock=[IO.File]::Open("$z/serial-lab.lock","OpenOrCreate","ReadWrite","None")
 try {
+    & $tv -B -m pytest -q "$p/test_dashboard_windows.py" --basetemp="$lab-windows" --tb=short *> "$lab-windows.log"
+    if($LASTEXITCODE){throw 'dashboard windows'}
     & $tv -B -m pytest -q tests/test_visibility_probes.py tests/test_release_corpus.py tests/test_wait_deadlines.py tests/test_expect_text.py tests/test_playwright_wait.py tests/test_text_wait_budget.py tests/test_ui_headings.py --basetemp="$lab-pytest" --tb=short *> "$lab-pytest.log"
     if($LASTEXITCODE){throw 'visibility regression'}
     & $tv -B -u bench/assertion_latency.py *> "$lab-latency.log"

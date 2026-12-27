@@ -25,7 +25,7 @@ def observe(folder, mode=None):
     stack, rows, errors = [], [], []
     page = None
     script = WATCH.read_text(encoding="utf-8")
-    pending, probes = [], []
+    probe = None
 
     def navigate(self, url, *args, **kwargs):
         nonlocal page
@@ -46,31 +46,33 @@ def observe(folder, mode=None):
         if get_ident() != owner or kind not in ("step.start", "step.end"):
             return event
         data = event.payload
-        key = (data.get("case_id"), data.get("step"), data.get("proof_id"))
-        case, step, _ = key
+        key = (data.get("case_id"), data.get("step"), data.get("proof_id"), data.get("attempt_id"))
+        case, step, _, _ = key
         if kind == "step.start":
             stack.append(key)
+            if probe is not None:
+                probe.start(event.seq, data, page)
             if step == "s1":
                 page = None
             return event
         if not stack or stack.pop() != key:
             errors.append(event.seq)
+            if probe is not None:
+                probe.abort()
             return event
         menu = "s10" if case in ("banquets.ru.core-455", "banquets.ru.core-460") else "s8"
         if step not in ("s6", menu) or data.get("status") != "ok":
+            if probe is not None:
+                probe.abort()
             return event
-        if mode and step == "s6":
-            if len(pending) == 1:
-                probes.append([event.seq, *pending.pop()])
-            else:
-                errors.append(event.seq)
-                pending.clear()
         # The step, its fingerprint and its status are already committed.
         # Discard malformed page data without exporting it or retrying.
         try:
             start = perf_counter_ns()
             values = page.evaluate("() => window.__testenceDashboard371?.()")
             elapsed = perf_counter_ns() - start
+            if probe is not None and step == "s6":
+                probe.finish(event.seq, start)
             if (
                 type(values) is list
                 and len(values) == 6
@@ -81,6 +83,9 @@ def observe(folder, mode=None):
                 errors.append(event.seq)
         except Exception:
             errors.append(event.seq)
+        finally:
+            if probe is not None:
+                probe.abort()
         page = None
         return event
 
@@ -88,44 +93,22 @@ def observe(folder, mode=None):
         patches.enter_context(patch.object(Page, "goto", navigate))
         patches.enter_context(patch.object(EvidenceWriter, "emit", send))
         if mode is not None:
-            from testence.engine import playwright_cdp, playwright_wait
-            from testence.timing_visibility import sample
+            from dashboard_windows import HeadingWindows
 
-            engine = playwright_cdp.PlaywrightCdpEngine
-            original = engine._record_wait
-            schedule = playwright_cdp._VISIBILITY_WINDOWS
-            assert mode in ("split", "joined") and playwright_wait._driver_version == "1.62.0"
-            assert schedule == (100,) * 3 + (250,) * 6 + (2450,) * 3
-            if mode == "joined":
-                schedule = (100, 200, *schedule[3:])
-
-            def record(self, entry):
-                original(self, entry)
-                if (
-                    get_ident() == owner
-                    and stack
-                    and stack[-1][1] == "s6"
-                    and entry["op"] == "expect_visible"
-                ):
-                    if value := sample(entry):
-                        pending.append(value)
-                    else:
-                        errors.append(-1)
-
-            patches.enter_context(patch.object(playwright_cdp, "_VISIBILITY_WINDOWS", schedule))
-            patches.enter_context(patch.object(engine, "_record_wait", record))
+            probe = HeadingWindows(mode)
+            probe.install(patches)
         try:
             yield
         finally:
-            if mode is not None:
+            if probe is not None:
                 with (folder / "visibility-clock.json").open("x", encoding="utf-8") as file:
                     json.dump(
                         dict(
                             run=folder.name,
                             mode=mode,
-                            windows=schedule,
-                            rows=probes,
-                            pending=len(pending),
+                            windows=probe.schedule,
+                            rows=probe.rows,
+                            pending=probe.errors + int(probe.current is not None),
                         ),
                         file,
                         allow_nan=False,

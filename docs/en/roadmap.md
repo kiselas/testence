@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-402 · Native wait return time
+
+[The dashboard experiment](../audits/2026-12-23/playwright-diagnostics/dashboard-return.md) now changes the polling schedule
+only for the intended post-login heading. Fingerprints and end records
+took 1.330 s after 144 archived waits. The report bounds detection latency
+using the browser round trip. A paired live comparison is pending.
+
 ## S8-401 · Time within steps without method labels
 
 [Six archived runs](../audits/2026-12-23/playwright-diagnostics/step-sources.md) show median totals per 24 scenarios

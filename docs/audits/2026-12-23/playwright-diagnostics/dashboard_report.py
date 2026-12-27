@@ -7,6 +7,9 @@ from pathlib import Path
 from statistics import median
 
 from click_compare import receipts
+from fingerprint_compare import steps as fingerprint_steps
+from fingerprint_compare import validate as validate_fingerprint
+from step_clock_check import validate
 
 from testence.evidence import read_serial_ledger
 
@@ -26,9 +29,9 @@ def targets(events, run):
         kind = 1 if step == "s6" else 2
         seq = event["seq"]
         assert type(seq) is int and seq > 0
-        assert event["run_id"] == run and event["worker"] == "controller"
+        assert event["run"] == event["run_id"] == run and event["worker"] == "controller"
         assert event["variant_id"] == "default" and not event.get("weakenings")
-        assert event["depth"] == int(kind == 2 and case == 460)
+        assert type(event["depth"]) is int and event["depth"] == int(kind == 2 and case == 460)
         identity = event["attempt_id"], event["proof_id"], event["test"]
         assert all(type(v) is str and v for v in identity)
         assert attempts.setdefault(case, identity) == identity
@@ -122,7 +125,50 @@ def controls(data, run, expected, events):
     return rejected
 
 
-def visibility(data, run, mode, expected, clocks, events):
+def lag_bounds(after_dom_ms, round_trip_ms, tail_ns):
+    """Signed DOM observation to successful native return, assuming equal clock rates.
+
+    The page sampled its own time somewhere between the host send and receipt.
+    Subtract durations only. A negative upper bound flags an observer that saw
+    the heading after the strict wait returned.
+    """
+    assert type(tail_ns) is int and tail_ns > 0
+    assert 0 <= after_dom_ms < 1e8 and 0 < round_trip_ms < 1e8
+    upper = after_dom_ms - tail_ns / 1e6
+    return upper - round_trip_ms, upper
+
+
+def lag_summary(data, rows):
+    bounds = [lag_bounds(*rows[row[0]][1:], row[6]) for row in data["rows"]]
+    assert len(bounds) == 24
+
+    def quantiles(values):
+        return [round(median(values), 3), round(sorted(values)[ceil(0.95 * len(values)) - 1], 3)]
+
+    lower, upper = zip(*bounds, strict=True)
+    return dict(
+        p50_p95_lower_ms=quantiles(lower),
+        p50_p95_upper_ms=quantiles(upper),
+        observer_later=sum(hi < 0 for hi in upper),
+        uncertain_order=sum(lo <= 0 <= hi for lo, hi in bounds),
+        reached_second_window=sum(row[1] > 0 for row in data["rows"]),
+    )
+
+
+def post_wait(events, fingerprints):
+    """Two independent intervals fully inside host return-to-evaluate time."""
+    assert fingerprints["unmatched"] == 0
+    tails = {}
+    for (event, targeted), row in zip(fingerprint_steps(events), fingerprints["rows"], strict=True):
+        validate_fingerprint(row, event, targeted)
+        if event["step"] == "s6":
+            assert row["selector"] == "role" and row["present"] and row["read"] > 0
+            tails[event["seq"]] = row["ns"] + row["emit"]
+    assert len(tails) == 24
+    return tails
+
+
+def visibility(data, run, mode, expected, clocks, events, tails):
     from testence.timing_waits import WaitOutcomes, wait_row
 
     assert mode in ("split", "joined")
@@ -133,12 +179,29 @@ def visibility(data, run, mode, expected, clocks, events):
     assert type(data["pending"]) is int and data["pending"] == 0
     headings = [seq for seq, (_, kind) in expected.items() if kind == 1]
     assert len(headings) == 24
+    starts = {
+        e["case_id"]: e["seq"] for e in events if e["kind"] == "step.start" and e["step"] == "s6"
+    }
+    assert len(starts) == 24
     requests = expired = spent = 0
     for key, row in zip(headings, data["rows"], strict=True):
-        seq, n, requested, elapsed = row
-        assert all(type(v) is int for v in row) and seq == key
+        seq, n, requested, elapsed, begin, windows, tail = row
+        assert all(type(v) is int for v in (seq, n, requested, elapsed, begin, tail)) and seq == key
+        case = expected[seq][0]
+        assert begin == starts[f"banquets.ru.core-{case}"] and begin < seq
+        assert tail >= tails[seq] > 0
         calls, ns, failed = clocks[seq]["wait_for"]
         assert n == failed == calls - 1 and 0 <= n <= len(schedule) and ns > 0
+        assert type(windows) is list and len(windows) == calls
+        assert all(type(w) is int and w > 0 for w in windows)
+        assert windows[:-1] == schedule[:n]
+        # A clipped final call is possible when the deadline runs out.
+        # In this specific experiment we need the full early windows.
+        if n < len(schedule):
+            limit = schedule[n]
+            assert windows[-1] == limit or (
+                limit >= 250 and windows[-1] <= (2499 if limit == 2450 else limit)
+            )
         assert requested == sum(schedule[:n]) and elapsed >= 0 and bool(n) == bool(elapsed)
         requests += requested
         expired += n
@@ -149,11 +212,17 @@ def visibility(data, run, mode, expected, clocks, events):
         e["run_id"] == run and e["worker"] == "controller" and e["variant_id"] == "default"
         for e in readings
     )
-    owners = {e["seq"]: e["proof_id"] for e in events if e["kind"] == "step.end"}
+    owners = {e["seq"]: e for e in events if e["kind"] == "step.end"}
     groups = {e["proof_id"]: e for e in readings}
-    for seq, n, requested, elapsed in data["rows"]:
+    for seq, n, requested, elapsed, *_ in data["rows"]:
+        owner = owners[seq]
+        group = groups[owner["proof_id"]]
+        assert all(
+            group[key] == owner[key]
+            for key in ("run", "project_id", "case_id", "variant_id", "attempt_id")
+        )
         outcome = WaitOutcomes()
-        outcome.observe(groups[owners[seq]])
+        outcome.observe(group)
         row = wait_row([outcome], complete=True)
         assert row and "visibility_probes" in row
         summary = row["visibility_probes"]
@@ -173,6 +242,7 @@ def main(suite, folder, mode=None):
     rows = samples(data, run, expected)
     rejected = controls(data, run, expected, events)
     raw = json.loads((folder / "step-clock.json").read_text(encoding="utf-8"))
+    validate(events, raw)
     clocks = {seq: ops for seq, _, _, ops in raw}
     assert len(clocks) == len(raw) == 2450
     assert list(clocks) == [e["seq"] for e in events if e["kind"] == "step.end"]
@@ -186,7 +256,8 @@ def main(suite, folder, mode=None):
     print(run, "matched", len(rows), "controls", rejected)
     if mode is not None:
         data = json.loads((folder / "visibility-clock.json").read_text(encoding="utf-8"))
-        totals = visibility(data, run, mode, expected, clocks, events)
+        tails = post_wait(events, json.loads((folder / "fingerprints-cost.json").read_bytes()))
+        totals = visibility(data, run, mode, expected, clocks, events, tails)
         rows_visibility = data["rows"]
         damaged = [
             {"mode": "other"},
@@ -197,17 +268,18 @@ def main(suite, folder, mode=None):
             {"rows": rows_visibility[::-1]},
             {"rows": [rows_visibility[1], *rows_visibility[1:]]},
         ]
-        for field in range(4):
+        for field in range(7):
             first = rows_visibility[0].copy()
-            first[field] = -1
+            first[field] = [99, *first[field][1:]] if field == 5 else -1
             damaged.append({"rows": [first, *rows_visibility[1:]]})
         for change in damaged:
             try:
-                visibility({**data, **change}, run, mode, expected, clocks, events)
+                visibility({**data, **change}, run, mode, expected, clocks, events, tails)
             except (AssertionError, ValueError):
                 continue
             raise AssertionError("corrupt visibility receipt accepted")
         print(mode, totals, "rejected", len(damaged))
+        print("all headings, signed wait return", lag_summary(data, rows))
     for kind in (1, 2):
         group = [rows[k] for k, (_, what) in expected.items() if what == kind]
         print("heading" if kind == 1 else "link", "first case", next(iter(expected.values()))[0])

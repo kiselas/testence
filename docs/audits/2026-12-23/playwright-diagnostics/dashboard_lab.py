@@ -5,8 +5,10 @@ import sys
 from pathlib import Path
 
 from dashboard_clock import DASHBOARD, LOGIN, observe
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error, sync_playwright
 
+from testence.engine import Target
+from testence.engine.playwright_cdp import PlaywrightCdpEngine
 from testence.evidence import EvidenceWriter
 
 HEADING = "<h1>Аналитика</h1>"
@@ -21,8 +23,17 @@ def html(mode, url):
             content = "<h1 hidden>Аналитика</h1>"
         elif mode == "wrong":
             content = "<h1>Другое</h1>"
+        elif mode == "two-headings":
+            content = HEADING * 2
         else:
             content = HEADING
+        if mode in ("joined", "split"):
+            return (
+                prefix
+                + f"""<button onclick="setTimeout(() => {{
+                document.querySelector('main').innerHTML = '{content}'
+            }}, 220)">Войти</button><main></main>"""
+            )
         return (
             prefix
             + body
@@ -48,17 +59,40 @@ def exercise(browser, folder, mode):
         context.route("**/*", local)
         page = context.new_page()
         page.set_default_timeout(3000)
-        with EvidenceWriter(folder, run_id="control", worker="") as writer, observe(folder):
+        arm = mode if mode in ("joined", "split") else "joined" if mode == "two-headings" else None
+        target = Target("role", "heading", name="Аналитика")
+        with EvidenceWriter(folder, run_id="control", worker="") as writer, observe(folder, arm):
 
-            def mark(kind, step):
-                writer.emit(kind, step=step, case_id="banquets.ru.core-442", status="ok")
+            def mark(kind, step, status="ok"):
+                return writer.emit(
+                    kind,
+                    step=step,
+                    case_id="banquets.ru.core-442",
+                    status=status,
+                    proof_id="one",
+                    attempt_id="first",
+                    variant_id="default",
+                    depth=0,
+                    weakenings=[],
+                    target=target.describe() if step == "s6" else None,
+                )
 
             mark("step.start", "s1")
             page.goto(LOGIN, wait_until="domcontentloaded")
             mark("step.end", "s1")
             page.get_by_role("button", name="Войти", exact=True).click()
-            mark("step.start", "s6")
-            if mode not in ("hidden", "wrong", "stale"):
+            begin = mark("step.start", "s6")
+            if arm:
+                engine = PlaywrightCdpEngine()
+                engine._scope = page
+                try:
+                    engine.expect_visible(target, timeout_ms=3000)
+                except Error as exc:
+                    if mode != "two-headings" or "strict mode violation" not in str(exc):
+                        raise
+                else:
+                    assert mode != "two-headings"
+            elif mode not in ("hidden", "wrong", "stale"):
                 page.get_by_role("heading", name="Аналитика", exact=True).wait_for(state="visible")
             if mode == "replace":
                 page.evaluate(
@@ -68,7 +102,9 @@ def exercise(browser, folder, mode):
                 page.evaluate(
                     "() => {const h=document.querySelector('h1'); h.remove(); document.body.append(h)}"
                 )
-            mark("step.end", "s6")
+            if mode == "navigation":
+                page.goto("about:blank")
+            end = mark("step.end", "s6", "fail" if mode == "two-headings" else "ok")
             mark("step.start", "s7")
             page.goto(DASHBOARD, wait_until="domcontentloaded")
             mark("step.end", "s7")
@@ -89,11 +125,24 @@ def exercise(browser, folder, mode):
         context.close()
     result = json.loads((folder / "dashboard-clock.json").read_text(encoding="utf-8"))
     assert not result["pending"]
+    if arm:
+        receipt = json.loads((folder / "visibility-clock.json").read_bytes())
+        assert receipt["mode"] == arm
+        if mode == "two-headings":
+            assert receipt["pending"] == 1 and not receipt["rows"]
+            assert [row[3] for row in result["rows"]] == [2] and not result["errors"]
+            return
+        assert not receipt["pending"]
+        ((seq, n, requested, _, start, calls, tail),) = receipt["rows"]
+        assert seq == end.seq and start == begin.seq and tail > 0
+        assert n == len(calls) - 1 and requested == sum(calls[:-1])
+        prefix = [100] * 3 if arm == "split" else [100, 200]
+        assert calls[: len(prefix)] == prefix[: len(calls)]
     valid = (
         [1, 2]
-        if mode == "ok"
+        if mode in ("ok", "joined", "split")
         else [2]
-        if mode in ("hidden", "wrong", "stale", "replace", "reinsert")
+        if mode in ("hidden", "wrong", "stale", "replace", "reinsert", "navigation")
         else [1]
     )
     assert [row[3] for row in result["rows"]] == valid
@@ -111,6 +160,10 @@ def main(root):
         try:
             for mode in (
                 "ok",
+                "split",
+                "joined",
+                "two-headings",
+                "navigation",
                 "hidden",
                 "wrong",
                 "stale",
