@@ -1,5 +1,11 @@
 # Roadmap
 
+## [S8-422. First dish click](../audits/2026-12-23/playwright-diagnostics/catalog-clock.md)
+
+Across 138 archived triples the median excess before the first attempt was
+30.522 ms. A lab probe separates resource completion, DOM insertion and title
+input. Check its overhead in a serial ABBA run before attributing the gap.
+
 ## [S8-421. Reconcile independent worker histories once](../audits/2026-12-23/collection-guard/combined-merge.md)
 
 Median combined comparison time fell from 3.47 to 3.14 s on two archived

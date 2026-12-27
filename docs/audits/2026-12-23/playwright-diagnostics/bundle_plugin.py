@@ -65,7 +65,8 @@ def preview(root, port, dist):
     from stand.report_session import wait_ready
 
     node = shutil.which("node")
-    require(node)
+    if not node:
+        raise ValueError("Missing Node.js for the lab preview")
     # One server per client, with its own Vite cache. The CLI reserves one
     # preview command per project even when the ports are different.
     script = (
@@ -130,7 +131,9 @@ def pytest_collection_finish(session):
     require(folder.resolve().parent == output.resolve() and folder.is_dir())
     mode = os.environ["S8293_MODE"]
     manifest = "bundle.json"
-    probes = [key for key in ("S8371_DASHBOARD", "S8375_POLL") if key in os.environ]
+    probes = [
+        key for key in ("S8371_DASHBOARD", "S8375_POLL", "S8422_CATALOG") if key in os.environ
+    ]
     if "S8386_VISIBILITY" in os.environ:
         require(probes == ["S8371_DASHBOARD"])
         require(os.environ["S8386_VISIBILITY"] in ("split", "joined"))
@@ -139,7 +142,7 @@ def pytest_collection_finish(session):
         if probes[0] == "S8375_POLL":
             require(os.environ["S8375_POLL"] in ("split", "paced"))
         else:
-            require(os.environ["S8371_DASHBOARD"] == "1")
+            require(os.environ[probes[0]] == "1")
         require(mode == "pairedcss" and os.environ.get("S8305_ARM") == "shell-port")
         require(
             all(
@@ -180,6 +183,10 @@ def pytest_collection_finish(session):
                         watch_steps(
                             session, folder, stand, detail=os.environ.get("S8339_DETAIL") == "1"
                         )
+                        if "S8422_CATALOG" in os.environ:
+                            from catalog_clock import install as watch_catalog
+
+                            watch_catalog(session, folder)
                         if "S8371_DASHBOARD" in os.environ:
                             from dashboard_clock import install as watch_dashboard
 
