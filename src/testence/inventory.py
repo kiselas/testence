@@ -161,6 +161,55 @@ def _add(values: list[Any], value: Any, limit: int = 20) -> None:
 
 _Case = tuple[str, str, str, str, str]
 _Attempt = tuple[str, str, str, str, str, str, str]
+_FACT_KINDS = ("step.start", "step.end", "net", "api.request", "test.end")
+
+
+def _case_events(
+    events: list[dict[str, Any]], case_id: str, variant_id: str | None
+) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """Resolve the scope from starts before projecting any screen facts."""
+    starts = [
+        e
+        for e in events
+        if e.get("kind") == "test.start"
+        and e.get("case_id") == case_id
+        and (variant_id is None or e.get("variant_id") == variant_id)
+    ]
+    if not case_id.strip() or not starts:
+        raise InventoryError("no test.start matches the requested case and variant")
+    fields = ("project_id", "case_id", "variant_id", "test", "worker", "attempt_id", "proof_id")
+
+    def identity(event: dict[str, Any]) -> tuple[str, ...]:
+        values: list[str] = []
+        for field_name in fields:
+            value = event.get(field_name)
+            if not isinstance(value, str) or not value.strip():
+                raise InventoryError("case inventory requires complete attempt identities")
+            values.append(value)
+        return tuple(values)
+
+    owners = {identity(e) for e in starts}
+    if len({owner[0] for owner in owners}) != 1:
+        raise InventoryError("case ID occurs in multiple projects")
+    variants = {owner[2] for owner in owners}
+    if len(variants) != 1:
+        choices = ", ".join(sorted(variants)[:10])
+        raise InventoryError(f"multiple variants, specify --variant-id ({choices})")
+    scope = {k: starts[0][k] for k in fields[:3]}
+    proofs = {owner[-1] for owner in owners}
+    selected = []
+    for event in events:
+        if event.get("kind") not in _FACT_KINDS and event.get("kind") != "test.start":
+            continue
+        if event.get("case_id") != case_id or event.get("variant_id") != scope["variant_id"]:
+            proof = event.get("proof_id")
+            if isinstance(proof, str) and proof in proofs:
+                raise InventoryError("unmatched case or variant for selected proof")
+            continue
+        if identity(event) not in owners:
+            raise InventoryError("unmatched attempt identity in case inventory")
+        selected.append(event)
+    return scope, selected
 
 
 @dataclass(slots=True)
@@ -189,7 +238,7 @@ def collect(events: list[dict[str, Any]], run_dir: Path) -> dict[str, dict[str, 
 
     for event in events:
         kind = event.get("kind")
-        if kind not in ("step.start", "step.end", "net", "api.request", "test.end"):
+        if kind not in _FACT_KINDS:
             continue
         test = str(event.get("test") or event.get("nodeid") or "")
         attempt = (
@@ -413,6 +462,12 @@ def render(data: dict[str, Any], manual: list[str]) -> str:
         + ", ".join(f"`{run}`" for run in data["runs"])
         + ". Sections marked `<!-- manual -->` are kept on regeneration."
     )
+    if scope := data.get("scope"):
+        lines += [
+            f"Project `{_cell(scope['project_id'])}` · Case `{_cell(scope['case_id'])}` · "
+            f"Variant `{_cell(scope['variant_id'])}`",
+            "",
+        ]
     if page == UNKNOWN_PAGE:
         lines += [
             "",
@@ -489,19 +544,34 @@ def render(data: dict[str, Any], manual: list[str]) -> str:
     return out + f"\n<!-- testence:inventory {payload} -->\n"
 
 
-def inventory(run_dir: Path | str, out: Path | str = Path("docs/inventory")) -> dict[str, Any]:
+def inventory(
+    run_dir: Path | str,
+    out: Path | str = Path("docs/inventory"),
+    *,
+    case_id: str | None = None,
+    variant_id: str | None = None,
+) -> dict[str, Any]:
     """Write or merge one Markdown file per page; return a ``testence/inventory/1`` document."""
     from .metrics import load_run
 
     root = Path(run_dir)
+    if case_id is None and variant_id is not None:
+        raise InventoryError("--variant-id requires --case-id")
     try:
         events = load_run(root)
     except (OSError, ValueError) as exc:
         raise InventoryError(str(exc)) from exc
-    pages = collect(events, root)
     target_dir = Path(out)
+    scope = None
+    if case_id is not None:
+        scope, events = _case_events(events, case_id, variant_id)
+        encoded = json.dumps(scope, sort_keys=True).encode("utf-8")
+        target_dir = target_dir / "cases" / hashlib.sha256(encoded).hexdigest()[:20]
+    pages = collect(events, root)
     files: list[dict[str, Any]] = []
     for page, data in sorted(pages.items()):
+        if scope:
+            data["scope"] = scope
         path = target_dir / f"{page_slug(page)}.md"
         previous, manual = _read_existing(path)
         if previous is not None and previous.get("page") != page:
@@ -510,6 +580,12 @@ def inventory(run_dir: Path | str, out: Path | str = Path("docs/inventory")) -> 
             digest = hashlib.sha256(page.encode("utf-8")).hexdigest()[:16]
             path = target_dir / f"{page_slug(page)}-{digest}.md"
             previous, manual = _read_existing(path)
+        if previous is not None and (
+            previous.get("page") != page or previous.get("scope") != scope
+        ):
+            raise InventoryError("existing inventory belongs to a different page or case")
+        if scope and previous is None and path.exists():
+            raise InventoryError("cannot confirm ownership of existing case inventory")
         if previous and previous.get("page") == page:
             # A run already merged is not counted twice: rerunning is idempotent.
             seen = set(data["runs"]) <= set(previous.get("runs", []))
@@ -531,6 +607,7 @@ def inventory(run_dir: Path | str, out: Path | str = Path("docs/inventory")) -> 
                 "targets": len(merged["targets"]),
                 "api_calls": len(merged["api"]),
                 "texts": len(merged["texts"]),
+                "expect_text_samples": len(merged.get("expect_text_samples", [])),
                 "traps": len(merged["traps"]),
                 "manual_sections": len(manual),
             }
@@ -539,5 +616,6 @@ def inventory(run_dir: Path | str, out: Path | str = Path("docs/inventory")) -> 
         "schema": INVENTORY_SCHEMA,
         "run_dir": str(root),
         "out": str(target_dir),
+        **({"scope": scope} if scope else {}),
         "pages": files,
     }

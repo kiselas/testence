@@ -159,6 +159,7 @@ one that is not UTF-8) or yields no safe cleanup.
 ```bash
 testence inventory runs/r-local
 testence inventory runs/r-local --out docs/inventory --json
+testence inventory runs/r-local --case-id checkout --variant-id default --json
 ```
 
 The command reads one run's ledger (`run.jsonl`, and `pack.json` of failed tests) and
@@ -200,7 +201,19 @@ section whose heading carries `<!-- manual -->` is yours and is kept verbatim:
 The Save button stays disabled until the name changes.
 ```
 
+For a focused reference, pass the recorded `--case-id`. If that case has
+multiple variants, specify the exact `--variant-id`. The command reads the
+whole ledger, then takes screen facts from matching recorded attempts,
+including retries. Each must identify project, test, case, variant, worker,
+attempt and proof. This also narrows `unknown-page.md` without guessing
+the route. The output under `--out/cases/<digest>/` is separate from the
+full inventory. Only the same project, case and variant can merge there.
+Use a fresh output directory for a single-run snapshot.
+
 The merge state lives in a `<!-- testence:inventory … -->` comment at the end of each
 file; leave it in place. With `--json` the command prints a `testence/inventory/1`
 document: `run_dir`, `out` and `pages` (page, path, status, counts of targets, API calls,
-texts, traps and manual sections). Exit code 2 means the run directory cannot be read.
+texts, traps and manual sections). Each page reports `expect_text_samples`
+separately. For a case selection, `scope` contains the three resolved IDs
+and `out` points to the scoped directory. Exit code 2 includes read errors,
+unknown or ambiguous selections and conflicting file ownership.

@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-444 · Focused case reference
+
+[Case inventory](../audits/2026-12-23/playwright-diagnostics/inventory-case.md)
+reduces the visible reference from 208,545 characters to 4,774 for CORE-341.
+Compared both CORE-341 and parameterized CORE-139 against independent proof
+selection on three archives. The complete ledger is still loaded.
+
 ## S8-443 · Screen inventory
 
 [Inventory collection](../audits/2026-12-23/playwright-diagnostics/inventory-cost.md)

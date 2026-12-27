@@ -437,6 +437,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_inventory.add_argument("run_dir", type=Path, help="run directory, e.g. runs/r-123")
     p_inventory.add_argument("--out", type=Path, default=Path("docs/inventory"))
+    p_inventory.add_argument("--case-id", help="isolate a recorded case in its own subdirectory")
+    p_inventory.add_argument("--variant-id", help="select one exact variant of --case-id")
     p_inventory.add_argument("--json", dest="json_output", action="store_true")
 
     p_verdict = sub.add_parser("verdict", help="validate an evidence-backed verdict")
@@ -802,6 +804,7 @@ def main(argv: list[str] | None = None) -> int:
         p_inventory: [
             "testence inventory runs/r-local",
             "testence inventory runs/r-local --out docs/inventory --json",
+            "testence inventory runs/r-local --case-id checkout --variant-id default --json",
         ],
         p_oracle_suggest: [
             "testence oracle suggest runs/r-local",
@@ -1398,7 +1401,9 @@ def main(argv: list[str] | None = None) -> int:
         from .inventory import InventoryError, inventory
 
         try:
-            inventory_result = inventory(args.run_dir, args.out)
+            inventory_result = inventory(
+                args.run_dir, args.out, case_id=args.case_id, variant_id=args.variant_id
+            )
         except (InventoryError, OSError) as exc:
             print(f"inventory failed: {exc}", file=sys.stderr)
             return 2
