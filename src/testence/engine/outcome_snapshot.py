@@ -134,17 +134,22 @@ def describe(scope: Page | FrameLocator, locator: Locator) -> tuple[int, list[st
 # Match only a complete, unescaped marker and an optional simple descendant field.
 # Playwright still evaluates all three selectors, including the text predicate.
 _ITEM = r"[.#]?[A-Za-z_][A-Za-z0-9_-]*"
-_LIST = re.compile(
-    rf"((?:{_ITEM} > {_ITEM}:last-child )?{_ITEM})"
-    rf':has\(({_ITEM}:text-is\("[^"\\\r\n]+"\))\)(?: ({_ITEM}))?'
-)
+_ROW = rf"(?:{_ITEM} > {_ITEM}:last-child )?{_ITEM}"
+_MARKER = rf'{_ITEM}:text-is\("[^"\\\r\n]+"\)'
+_LIST = re.compile(rf"({_ROW}):has\(({_MARKER})\)(?: ({_ITEM}))?")
+_OWNER = re.compile(rf"({_ROW}):has\((?:({_ITEM}) )?({_MARKER})\)")
 
 
-def _rows(scope: Page, row: str, marker: str) -> Locator:
+def _rows(scope: Page, row: str, marker: str, container: str | None = None) -> Locator:
     # Intersect every marker ancestor with the native row matches. In
     # Playwright 1.62 and_ filters the RIGHT operand. Put the native query
     # last to keep its order for nested rows and open shadow trees.
     parents = scope.locator(marker).locator("testence_scan=ancestors")
+    if container is not None:
+        # :has(.source span:text-is(...)) requires .source to be strictly
+        # inside the row. A matching ancestor outside it (or the row itself)
+        # must not qualify. Ascend again only from matching containers.
+        parents = parents.and_(scope.locator(container)).locator("testence_scan=ancestors")
     return parents.and_(scope.locator(row))
 
 
@@ -164,8 +169,8 @@ def scoped_row(
         or type(locator) is not Locator
     ):
         return None
-    parts = _LIST.fullmatch(owner.value)
-    if not parts or parts[3] or not is_scan_css(scope.locator(owner.value), owner.value):
+    parts = _OWNER.fullmatch(owner.value)
+    if not parts or not is_scan_css(scope.locator(owner.value), owner.value):
         return None
     # Use Playwright's own escaping and matching modes for the child.
     # Constructing locators does not resolve or read any elements.
@@ -176,7 +181,8 @@ def scoped_row(
     original = getattr(getattr(locator, "_impl_obj", None), "_selector", None)
     if not field or original != f"{owner.value} >> {field}":
         return None
-    return _rows(scope, parts[1], parts[2]).locator(child)
+    row, container, marker = parts.groups()
+    return _rows(scope, row, marker, container).locator(child)
 
 
 def fingerprint(scope: Page, locator: Locator, css: str | None = None) -> object:

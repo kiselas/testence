@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-397](../audits/2026-12-23/playwright-diagnostics/nested-fingerprint.md) · Button diagnostics in 414 of 3,708 click
+steps accounted for 23.7% of the time spent on post-click reads. The
+new query follows the marker through a matching container to its row.
+The native click stays unchanged. The 35 controls and paired timings
+are pending.
+
 [S8-396](../audits/2026-12-23/playwright-diagnostics/row-samples.md) · Two CORE-463 steps took 10.1–10.8% of each
 archived run. Row diagnostics count identical replies and fields that
 only matched across separate samples. Consecutive identical flags avoid
