@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from bisect import bisect_left
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from operator import itemgetter
 from typing import TYPE_CHECKING, Any
 
 from .contracts._validation import ContractError, known_fields, mapping, text
@@ -267,6 +269,7 @@ _IDENTITY = (
     "attempt_id",
     "proof_id",
 )
+_attempt_identity = itemgetter(*_IDENTITY)
 
 
 def persistence_errors(
@@ -275,11 +278,13 @@ def persistence_errors(
     steps: dict[str, dict[str, Any]],
 ) -> dict[str, str]:
     """Resolve links inside a single attempt. Never infer a read from proximity."""
+    from .assurance import READ_ONLY_API_METHODS
     from .engine import BUILTIN_ENGINE_TYPES
 
     start = next((e for e in events if e["kind"] == "test.start"), {})
     if not start or not all(start.get(k) for k in _IDENTITY):
         return dict.fromkeys(rules, "missing attempt identity")
+    identity = _attempt_identity(start)
     positions = {}
     by_id: dict[str, dict[str, Any]] = {}
     opened: dict[str, dict[str, Any]] = {}
@@ -287,22 +292,30 @@ def persistence_errors(
     observed = {}
     oracles = {}
     reads: dict[str, list[str]] = {}
+    client_writes: list[int] = []
     assertions = {
         e["assertion_id"]
         for e in events
         if e.get("kind") == "assertion" and isinstance(e.get("assertion_id"), str)
     }
     for pos, e in enumerate(events):
-        if e["kind"] == "test.end":
+        kind = e["kind"]
+        if kind == "test.end":
             break
-        if any(e.get(k) != start.get(k) for k in _IDENTITY):
+        # The caller already grouped this proof. A mismatched field cannot
+        # make an intervening test-client write safe to ignore.
+        if kind == "api.request" and e.get("method") not in READ_ONLY_API_METHODS:
+            client_writes.append(pos)
+        try:
+            if _attempt_identity(e) != identity:
+                continue
+        except KeyError:
             continue
         positions[id(e)] = pos
         key = e.get("event_id")
         if not isinstance(key, str) or not key or key in by_id:
             return dict.fromkeys(rules, "ambiguous event identity")
         by_id[key] = e
-        kind = e["kind"]
         step = e.get("step")
         if kind in ("step.start", "step.end") and isinstance(step, str):
             index = opened if kind == "step.start" else closed
@@ -412,6 +425,16 @@ def persistence_errors(
             < at
         ):
             return "invalid click, write, read or assertion order"
+        if client_writes:
+            # The save helper may read before checking the visible result.
+            # ui_steps separately rejects writes inside the check itself.
+            index = bisect_left(client_writes, positions[id(click)])
+            if index < len(client_writes):
+                first = client_writes[index]
+                if first < positions[id(read)]:
+                    return "unexpected test API request between click and fresh read"
+                if anchor and first < positions.get(id(anchor), -1):
+                    return "unexpected test API request between click and visible result"
         return ""
 
     errors = {}

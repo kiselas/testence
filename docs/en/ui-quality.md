@@ -362,6 +362,12 @@ the final click. Each poll must return its own original, unmodified
 `get_fresh` response without redirects. A copied or cached response leaves
 the assertion unverified even if the test passes.
 
+From the start of the reviewed click until both the visible check and
+the last fresh read have finished, limit recorded test client calls to
+`GET`, `HEAD` and `OPTIONS`. A write to any path during this interval
+leaves persistence unverified, even after the page shows success.
+Prepare fixtures before the reviewed actions and clean up after both checks.
+
 Use fixed paths or the same named pytest parameters in both paths.
 Use plain integer or string segments on the configured base URL. Query
 strings, generated IDs and deferred writes outside the click are unsupported.

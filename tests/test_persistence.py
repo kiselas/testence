@@ -61,11 +61,14 @@ def test_green_shortcuts_fail_assurance_with_and_without_external_review(tmp_pat
     folder = tmp_path / "gaps"
     report = _run(folder, "gaps")
     assert report["pytest"] == 0 and report["quality"] == 10
-    assert len(report["results"]) == 14 and set(report["results"].values()) == {"unverified"}
+    assert len(report["results"]) == 15 and set(report["results"].values()) == {"unverified"}
     ci = evaluate_ci(run_dir=folder / "runs" / report["id"], run_id=report["id"], test_exit=0)
     assert ci["quality"]["mode"] == "assurance" and ci["final_exit"] == 10
     assert any("unverified persistence a.stored" in e for e in ci["quality"]["errors"])
+    assert report["reads"]["client-repair"] == report["writes"]["client-repair"] == 2
     details = json.loads((folder / "ci.json").read_text())["quality"]["errors"]
+    for errors in (details, ci["quality"]["errors"]):
+        assert any("[client-repair]" in e and "between click and fresh read" in e for e in errors)
     for variant in report["results"]:
         assert any(
             f"[{variant}]" in error and "unverified persistence" in error for error in details
@@ -102,6 +105,70 @@ def test_declared_events_match_public_schema(successful):
             assert not validator.is_valid({**row, "persistence": {}})
 
 
+@pytest.mark.parametrize(
+    ("variant", "before", "method", "allowed"),
+    [
+        ("reference", "click", "POST", True),
+        ("reference", "write", "GET", True),
+        ("reference", "write", "HEAD", True),
+        ("reference", "write", "OPTIONS", True),
+        ("reference", "write", "DELETE", False),
+        ("reference", "write", "post", False),
+        ("reference", "write", None, False),
+        ("reference", "write", [], False),
+        ("reference", "last", "PUT", False),
+        ("stable", "last", "PATCH", False),
+        ("helper", "last", "POST", False),
+        ("helper", "visible", "POST", False),
+        ("reference", "other-attempt", "POST", False),
+        ("reference", "oracle", "POST", True),
+    ],
+)
+def test_client_request_window(successful, variant, before, method, allowed):
+    root, events = successful
+    rows = _events(events, variant)
+    write = next(e for e in rows if e["kind"] == "persistence.write")
+    click = next(e for e in rows if e["kind"] == "step.start" and e["step"] == write["step"])
+    last = next(e for e in reversed(rows) if e["kind"] == "api.request")
+    oracle = next(e for e in rows if e["kind"] == "oracle")
+    visible = next(
+        e for e in rows if e["kind"] == "step.start" and e.get("target") == "testid='message'"
+    )
+    boundary = {
+        "click": click,
+        "write": write,
+        "last": last,
+        "oracle": oracle,
+        "visible": visible,
+        "other-attempt": write,
+    }[before]
+    request = {**last, "event_id": "gw0:9999", "url": "/other"}
+    for key in ("write_id", "attempts", "method"):
+        request.pop(key, None)
+    if method is not None:
+        request["method"] = method
+    if before == "other-attempt":
+        request["attempt_id"] = "mismatched"
+    rows.insert(rows.index(boundary), request)
+    run_events = list(events)
+    run_events.insert(events.index(boundary), request)
+    result = evaluate_attempt(rows, rows[-1])
+    errors = ui_plan_errors(LoadedRun.from_events(run_events), load_plan(root / "plan.json"))
+    if allowed:
+        assert result["assurance"] == "verified"
+        assert not errors
+    else:
+        assert result["assurance"] == "unverified"
+        assert result["observed_required_assertions"] == 1
+        for reasons in (errors, result["assurance_reasons"]):
+            message = (
+                "between click and visible result"
+                if before == "visible"
+                else "between click and fresh read"
+            )
+            assert any("a.stored" in r and message in r for r in reasons)
+
+
 def test_interleaved_diagnostic_does_not_change_explicit_links(successful):
     _, events = successful
     rows = _events(events)
@@ -119,6 +186,7 @@ def test_interleaved_diagnostic_does_not_change_explicit_links(successful):
         "changed-path",
         "other-attempt",
         "other-worker",
+        "missing-worker",
         "reused-id",
         "swapped-order",
         "not-get",
@@ -153,6 +221,8 @@ def test_broken_persistence_chain_is_never_proof(successful, damage):
         read["url"] += "/another"
     elif damage == "other-attempt":
         read["attempt_id"] = "different"
+    elif damage == "missing-worker":
+        del write["worker"]
     elif damage == "other-worker":
         write["worker"] = "different"
     elif damage == "reused-id":

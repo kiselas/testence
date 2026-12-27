@@ -30,6 +30,7 @@ GAPS = [
     "other-write-existing",
     "middle",
     "read-before-click",
+    "client-repair",
 ]
 OUTCOMES = {
     "other-write": "unverified",
@@ -64,6 +65,9 @@ def test_save(ex,testence_api,variant):
     else:
         ex.click(save)
     ex.expect_text(Target("testid","message"),"Saved",assertion_id="a.visible",claim_id="visible")
+    if variant=="client-repair":
+        assert fresh().json=={"stored":False}
+        assert testence_api.post("/api/save/"+variant).status==201
     attempts=0
     def read():
         nonlocal attempts
@@ -174,7 +178,8 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.lock:
             self.server.reads[variant] += 1
             index = self.server.reads[variant]
-            saved = self.server.writes[variant] > 0
+            required = 2 if variant == "client-repair" else 1
+            saved = self.server.writes[variant] >= required
         if variant == "offline":
             self.send('{"unavailable":true}', 503)
             return
@@ -265,8 +270,9 @@ def run(out, variants, *, plan=PLAN, test=TEST, handler=Handler, expected_writes
     results = {t.nodeid.split("[")[-1][:-1]: t.assurance for t in run.tests}
     assert set(variants) == set(results)
     expected = Counter("neighbour" if v.startswith("other-write") else v for v in variants)
-    if "twice" in variants:
-        expected["twice"] += 1
+    for repeated in ("twice", "client-repair"):
+        if repeated in variants:
+            expected[repeated] += 1
     assert server.writes == (expected if expected_writes is None else expected_writes)
     data = dict(
         id=rid,
