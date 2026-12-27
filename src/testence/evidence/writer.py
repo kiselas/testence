@@ -45,7 +45,10 @@ from .events import Event
 from .sanitize import (
     DEFAULT_POLICY,
     FULL_SECTION_CHAR_LIMIT,
+    LEDGER_STRING_LIMIT,
     RedactionPolicy,
+    _LedgerMemo,
+    _sanitize,
     _SecretHistory,
     redact_document_text,
     sanitize,
@@ -189,6 +192,17 @@ class EvidenceWriter:
         self._secret_history = _SecretHistory()
         self._redact_values = self._secret_history.extend(value for value in redact_values if value)
         self._policy = redaction_policy
+        # Direct constructors can supply mutable sets despite the frozen annotations.
+        self._fixed_policy = type(redaction_policy) is RedactionPolicy and all(
+            type(names) is frozenset and all(type(name) is str for name in names)
+            for names in (
+                redaction_policy.keys,
+                redaction_policy.allow_keys,
+                redaction_policy.url_params,
+                redaction_policy.pii,
+            )
+        )
+        self._event_memo: tuple[str, _LedgerMemo] | None = None
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
         self._timing_sink: Callable[[dict[str, Any]], None] | None = None
         self._test_context: dict[str, dict[str, Any]] = {}
@@ -285,6 +299,7 @@ class EvidenceWriter:
         """
         with self._lock:
             # A custom oracle may pass request.node.nodeid with xdist's suffix.
+            self._event_memo = None
             self._recorded_inventory.discard(test_id)
             self._masked_bindings.pop(test_id, None)
             self._artifacts.pop(test_id, None)
@@ -330,6 +345,7 @@ class EvidenceWriter:
 
     def unbind_test(self, test_id: str) -> None:
         with self._lock:
+            self._event_memo = None
             test_id = self._pytest_nodeids.get(test_id, test_id)
             self._forget_nodeids(test_id)
             self._test_context.pop(test_id, None)
@@ -390,6 +406,18 @@ class EvidenceWriter:
             )
         return self._masked_bindings[test]
 
+    def _masked_fields(self, test: str, kind: str, fields: dict[str, Any]) -> dict[str, Any]:
+        """Under the writer lock, reuse only unchanged strings within one bound attempt."""
+        current = self._event_memo
+        if current is None or current[0] != test or kind == "test.start":
+            current = (test, _LedgerMemo())
+        self._event_memo = None if kind == "test.end" or self._closed else current
+        # The recursive walk still handles every key, name/value pair and mutable
+        # container. Never share decisions with attachments or other string limits.
+        return _sanitize(
+            fields, self._redact_values, "", LEDGER_STRING_LIMIT, self._policy, current[1]
+        )
+
     def _emit(self, kind: str, test: str | None, payload: dict[str, Any]) -> tuple[Event, str]:
         with self._lock:
             self._require_intact_ledger()
@@ -419,13 +447,14 @@ class EvidenceWriter:
             safe_test: str | None = None
             if (
                 type(test) is str
+                and self._fixed_policy
                 and test in self._test_context
                 and self._test_context[test].get("case_id")
                 and all(type(key) is str for key in merged)
             ):
                 safe_test, fixed = self._masked_binding(test)
                 fresh = {k: v for k, v in merged.items() if k not in fixed or k in payload}
-                clean = sanitize(fresh, secrets=self._redact_values, policy=self._policy)
+                clean = self._masked_fields(test, kind, fresh)
                 # Preserve ledger field order and isolate returned mutable fields.
                 merged = {k: clean[k] if k in clean else fixed[k] for k in merged}
                 if "claims" not in clean and isinstance(merged.get("claims"), list):
@@ -616,6 +645,7 @@ class EvidenceWriter:
             if value and value not in self._redact_values.values:
                 self._redact_values = self._secret_history.extend((value,))
                 self._masked_bindings.clear()
+                self._event_memo = None
 
     @property
     def redaction_policy(self) -> RedactionPolicy:
@@ -718,6 +748,7 @@ class EvidenceWriter:
     def close(self) -> None:
         with self._lock:
             self._closed = True
+            self._event_memo = None
             self._pending = []
             if self._fh is not None and not self._fh.closed:
                 try:

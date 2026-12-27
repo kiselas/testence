@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-469 · Reduce per-event work while a test is running
+
+[Comparison across 96,988 archived events](../audits/2026-12-23/collection-guard/writer-fields.md).
+Reuse analysis of unchanged short strings within a bound attempt.
+Registration of a secret invalidates prior decisions. Deferred event
+processing on two 1,000-case archives took 20.13% and 27.93% less time
+in opposite orders. Output hashes matched. Full suite timing is pending.
+
 ## S8-468 · Distinguish row reads from polling pauses
 
 [CORE-463 measurements and live controls](../audits/2026-12-23/playwright-diagnostics/row-cost.md).

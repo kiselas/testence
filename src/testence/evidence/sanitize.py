@@ -515,7 +515,7 @@ def _sanitize_json_lines(
 
 
 class _LedgerMemo:
-    """Bounded decisions for one already-loaded ledger under one fixed policy."""
+    """Bounded decisions under one fixed policy, secret snapshot and string limit."""
 
     def __init__(self) -> None:
         self.keys: dict[str, bool] = {}
