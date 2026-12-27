@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from operator import itemgetter
 from typing import Any
 
 from testence.assurance import evaluate_attempt
@@ -20,16 +21,46 @@ _RUN_STATUS_PRIORITY = {
 }
 
 
+class RequestOwners:
+    """Locate test client calls by worker before trusting their declared attempt.
+
+    Use the start only for grouping. The original request must still be checked
+    against that start, and must never acquire its identity fields as evidence.
+    """
+
+    def __init__(self) -> None:
+        self.active: dict[str, dict[str, Any]] = {}
+
+    def owner(self, event: dict[str, Any]) -> dict[str, Any]:
+        kind = event.get("kind")
+        if kind == "test.start":
+            self.active[str(event.get("worker"))] = event
+        elif kind == "test.end":
+            self.active.pop(str(event.get("worker")), None)
+        elif kind == "api.request":
+            return self.active.get(str(event.get("worker")), event)
+        return event
+
+
+_identity_parts = itemgetter("project_id", "case_id", "variant_id", "attempt_id")
+
+
+def attempt_key(event: dict[str, Any]) -> str:
+    """Return the shared attempt key, leaving the legacy fallback to the caller."""
+    try:
+        parts = _identity_parts(event)
+    except KeyError:
+        return ""
+    if not all(parts):
+        return ""
+    try:
+        return "|".join(parts)
+    except TypeError:
+        return "|".join(map(str, parts))
+
+
 def _case_key(event: dict[str, Any]) -> str:
-    identity = (
-        str(event.get("project_id") or ""),
-        str(event.get("case_id") or ""),
-        str(event.get("variant_id") or ""),
-        str(event.get("attempt_id") or ""),
-    )
-    if all(identity):
-        return "|".join(identity)
-    return str(event.get("nodeid") or event.get("test") or "")
+    return attempt_key(event) or str(event.get("nodeid") or event.get("test") or "")
 
 
 def _display_name(nodeid: str) -> str:
@@ -214,9 +245,11 @@ def reconcile_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             )
 
     attempt_events: dict[str, list[dict[str, Any]]] = {}
+    owner = RequestOwners().owner
     for event in normalized:
-        if event.get("test"):
-            attempt_events.setdefault(_case_key(event), []).append(event)
+        binding = owner(event)
+        if binding.get("test"):
+            attempt_events.setdefault(_case_key(binding), []).append(event)
     for case_key, terminal_event in terminal.items():
         terminal_event.update(evaluate_attempt(attempt_events.get(case_key, []), terminal_event))
 

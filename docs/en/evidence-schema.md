@@ -31,6 +31,13 @@ reconciles collection inventory with terminal events and exposes one logical
 `run.end`. A started case without a terminal becomes `aborted`; a selected case that
 was never started becomes `not_run`.
 
+For an `api.request` inside a test, Testence checks ownership against the
+open attempt on that worker. The request keeps its position even if its IDs
+point to a different test. A mismatch with `test.start` leaves UI proof
+unverified. The report shows the call in the active attempt and the ledger
+retains its original fields. Unbound service calls outside attempts do not
+participate in proof evaluation.
+
 The controller also maintains `runs/<run>/manifest.json` with schema
 `testence/run-manifest/2`. It is replaced atomically after `run.start`,
 `collection.end`, and `run.end`; the complete checkpoint binds project/run identity,

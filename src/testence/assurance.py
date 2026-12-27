@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from operator import itemgetter
 from typing import Any
 
 ASSURANCE_STATUSES = frozenset({"verified", "violated", "inconclusive", "unverified"})
@@ -58,6 +59,16 @@ _ATTEMPT_IDENTITY = (
     "policy_digest",
 )
 _UI_IDENTITY = ("step", *_ATTEMPT_IDENTITY)
+# The optional attempt number is normally absent even in current ledgers.
+_IDENTITY_KEYS = tuple(k for k in _ATTEMPT_IDENTITY if k != "attempt")
+_identity_fields = itemgetter(*_IDENTITY_KEYS)
+
+
+def _attempt_identity(event: dict[str, Any]) -> tuple[Any, ...]:
+    try:
+        return _identity_fields(event), event.get("attempt")
+    except KeyError:
+        return tuple(event.get(k) for k in _IDENTITY_KEYS), event.get("attempt")
 
 
 def clock_steps(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -414,6 +425,7 @@ def attempt_evidence_error(events: list[dict[str, Any]], start: dict[str, Any]) 
     """Check attempt boundaries before indexing observations by assertion ID."""
     if error := _inventory_error(start):
         return error
+    identity = _attempt_identity(start)
     active = ended = False
     seen: set[str] = set()
     for event in events:
@@ -423,11 +435,15 @@ def attempt_evidence_error(events: list[dict[str, Any]], start: dict[str, Any]) 
                 return "duplicate attempt start"
             active = True
             continue
+        if kind == "api.request":
+            if active and _attempt_identity(event) != identity:
+                return "test API request belongs to a different attempt"
+            continue
         if kind not in ("step.start", "step.end", "assertion", "test.end"):
             continue
         if not active:
             return "evidence outside attempt boundaries"
-        if any(event.get(k) != start.get(k) for k in _ATTEMPT_IDENTITY):
+        if _attempt_identity(event) != identity:
             return "evidence belongs to a different attempt"
         if kind == "test.end":
             active, ended = False, True

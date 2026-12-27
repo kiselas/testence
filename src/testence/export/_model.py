@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from testence.allure_compat import ALLURE_ID_LABELS, with_dynamic
-from testence.evidence.reconcile import reconcile_events
+from testence.evidence.reconcile import RequestOwners, attempt_key, reconcile_events
 from testence.evidence.sanitize import DEFAULT_POLICY, RedactionPolicy, redact_document_text
 from testence.status import execution_failed, normalize_execution_status
 
@@ -354,6 +354,7 @@ class LoadedRun:
         stacks: dict[str, list[Step]] = {}
         aliases: dict[str, str] = {}
 
+        owner = RequestOwners().owner
         for doc in events:
             kind = doc.get("kind")
             if kind == "run.start":
@@ -398,37 +399,32 @@ class LoadedRun:
                 )
                 continue
 
-            raw_test_id = doc.get("test")
+            binding = owner(doc)
+            raw_test_id = binding.get("test")
             if not raw_test_id:
                 continue
-            identity_parts = (
-                doc.get("project_id"),
-                doc.get("case_id"),
-                doc.get("variant_id"),
-                doc.get("attempt_id"),
-            )
-            identity_key = (
-                "|".join(str(part) for part in identity_parts) if all(identity_parts) else ""
-            )
+            identity_key = attempt_key(binding)
             if kind == "test.start":
-                test_id = identity_key or str(doc.get("nodeid") or raw_test_id)
+                test_id = identity_key or str(binding.get("nodeid") or raw_test_id)
                 aliases[str(raw_test_id)] = test_id
             else:
                 test_id = identity_key or str(
-                    doc.get("nodeid") or aliases.get(str(raw_test_id)) or raw_test_id
+                    binding.get("nodeid") or aliases.get(str(raw_test_id)) or raw_test_id
                 )
             if test_id not in tests:
-                tests[test_id] = Test(name=str(doc.get("display_name") or raw_test_id))
+                tests[test_id] = Test(name=str(binding.get("display_name") or raw_test_id))
                 stacks[test_id] = []
             test = tests[test_id]
             stack = stacks[test_id]
-            test.project_id = str(doc.get("project_id") or test.project_id)
-            test.case_id = str(doc.get("case_id") or test.case_id)
-            test.variant_id = str(doc.get("variant_id") or test.variant_id)
-            test.attempt_id = str(doc.get("attempt_id") or test.attempt_id)
-            test.proof_id = str(doc.get("proof_id") or test.proof_id)
-            if isinstance(doc.get("parameters"), dict):
-                test.parameters = {str(key): str(value) for key, value in doc["parameters"].items()}
+            test.project_id = str(binding.get("project_id") or test.project_id)
+            test.case_id = str(binding.get("case_id") or test.case_id)
+            test.variant_id = str(binding.get("variant_id") or test.variant_id)
+            test.attempt_id = str(binding.get("attempt_id") or test.attempt_id)
+            test.proof_id = str(binding.get("proof_id") or test.proof_id)
+            if isinstance(binding.get("parameters"), dict):
+                test.parameters = {
+                    str(key): str(value) for key, value in binding["parameters"].items()
+                }
 
             if kind == "test.start":
                 test.name = str(doc.get("display_name") or test.name)

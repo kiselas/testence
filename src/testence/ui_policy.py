@@ -11,6 +11,7 @@ from .assurance import READ_ONLY_API_METHODS, UI_CHECKS, attempt_evidence_error,
 from .contracts._validation import known_fields, mapping, text
 from .contracts.plan import PlanSpec
 from .engine import BUILTIN_ENGINE_TYPES
+from .evidence.reconcile import RequestOwners
 from .export import LoadedRun, Test
 from .persistence import persistence_errors, persistence_rules
 from .together import validate_groups
@@ -452,8 +453,9 @@ def ui_plan_errors_batch(run: LoadedRun, plans: Sequence[PlanSpec]) -> list[list
         return []
     by_proof: dict[str, list[dict[str, Any]]] = defaultdict(list)
     by_case: dict[tuple[str, str], list[Test]] = defaultdict(list)
+    owner = RequestOwners().owner
     for event in run.events:
-        if proof_id := event.get("proof_id"):
+        if proof_id := owner(event).get("proof_id"):
             by_proof[proof_id].append(event)
     for test in run.tests:
         by_case[test.plan_id, test.case_id].append(test)

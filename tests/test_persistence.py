@@ -169,6 +169,134 @@ def test_client_request_window(successful, variant, before, method, allowed):
             assert any("a.stored" in r and message in r for r in reasons)
 
 
+def _two_saves(events):
+    reference = _events(events)
+    second = _events(events, "stable")
+    for e in second:
+        e["worker"] = reference[0]["worker"]
+    header = next(e for e in events if e["kind"] == "run.start")
+    return header, reference, second
+
+
+@pytest.mark.parametrize("damage", ["proof_id", "attempt_id", "test", "absent", "transfer"])
+def test_client_write_stays_with_active_save(successful, damage):
+    root, events = successful
+    plan = load_plan(root / "plan.json")
+    header, reference, second = _two_saves(events)
+    start = next(e for e in second if e["kind"] == "test.start")
+    request = {
+        **start,
+        "kind": "api.request",
+        "method": "POST",
+        "event_id": "fault:1",
+        "url": "/repair",
+    }
+    if damage == "transfer":
+        prior = next(e for e in reference if e["kind"] == "test.start")
+        for key in (
+            "test",
+            "nodeid",
+            "case_id",
+            "variant_id",
+            "attempt_id",
+            "proof_id",
+            "parameters",
+        ):
+            request[key] = prior[key]
+    elif damage == "absent":
+        for key in ("test", "nodeid", "case_id", "variant_id", "attempt_id", "proof_id"):
+            request.pop(key)
+    else:
+        request[damage] = "unrelated"
+    saved = deepcopy(request)
+    rows = [header, *reference, *second]
+    pos = next(
+        i
+        for i, e in enumerate(rows)
+        if e["kind"] == "persistence.write" and e["proof_id"] == start["proof_id"]
+    )
+    # The independent review must also detect a change after the report was built.
+    existing = LoadedRun.from_events(rows)
+    assert not ui_plan_errors(existing, plan)
+    existing.events.insert(pos, request)
+    rows.insert(pos, request)
+    run = LoadedRun.from_events(rows)
+    for loaded in (existing, run):
+        errors = ui_plan_errors(loaded, plan)
+        assert any(
+            "[stable]" in reason
+            and "a.stored" in reason
+            and "between click and fresh read" in reason
+            for reason in errors
+        )
+        assert not any("[reference]" in reason for reason in errors)
+    assert len(run.tests) == 2
+    first, last = run.tests
+    assert (first.status, first.assurance) == ("passed", "verified")
+    assert (last.status, last.assurance) == ("passed", "unverified")
+    assert any("unverified persistence a.stored" in reason for reason in last.assurance_reasons)
+    assert sum(step.step == "api.request" for step in first.steps) == 1
+    assert sum(step.step == "api.request" for step in last.steps) == 3
+    assert request == saved
+    assert next(e for e in run.events if e.get("event_id") == "fault:1") == saved
+
+
+@pytest.mark.parametrize(
+    "key", ["attempt", "proof_id", "case_id", "plan_digest", "test_digest", "policy_digest"]
+)
+def test_foreign_read_cannot_supply_ui_evidence(successful, key):
+    root, events = successful
+    rows = deepcopy(events)
+    read = next(e for e in rows if e["kind"] == "api.request" and e["test"].endswith("[reference]"))
+    if key == "attempt":
+        read[key] = 2
+    else:
+        del read[key]
+    run = LoadedRun.from_events(rows)
+    assert len(run.tests) == 4
+    (reference,) = [t for t in run.tests if t.nodeid.endswith("[reference]")]
+    assert reference.status == "passed" and reference.assurance == "unverified"
+    assert all(t.assurance == "verified" for t in run.tests if t is not reference)
+    message = "test API request belongs to a different attempt"
+    assert message in reference.assurance_reasons
+    assert any(
+        "[reference]" in e and message in e
+        for e in ui_plan_errors(run, load_plan(root / "plan.json"))
+    )
+
+
+def test_client_writes_are_isolated_by_worker_and_attempt(successful):
+    root, events = successful
+    header, reference, second = _two_saves(events)
+    for e in second:
+        e["worker"] = "other"
+    start = next(e for e in reference if e["kind"] == "test.start")
+    setup = {
+        **start,
+        "kind": "api.request",
+        "method": "POST",
+        "event_id": "setup:1",
+        "url": "/setup",
+    }
+    service = {"kind": "api.request", "worker": start["worker"], "method": "POST", "url": "/setup"}
+    # Both attempts are open. Only the second worker has clicked so far.
+    pos = next(i for i, e in enumerate(second) if e["kind"] == "persistence.write")
+    left = reference.index(start) + 1
+    rows = [
+        header,
+        service,
+        *reference[:left],
+        *second[:pos],
+        setup,
+        *second[pos:],
+        *reference[left:],
+    ]
+    run = LoadedRun.from_events(rows)
+    assert len(run.tests) == 2
+    assert all(t.assurance == "verified" for t in run.tests)
+    assert not ui_plan_errors(run, load_plan(root / "plan.json"))
+
+
 def test_interleaved_diagnostic_does_not_change_explicit_links(successful):
     _, events = successful
     rows = _events(events)
