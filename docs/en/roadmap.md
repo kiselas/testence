@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-401 · Time within steps without method labels
+
+[Six archived runs](../audits/2026-12-23/playwright-diagnostics/step-sources.md) show median totals per 24 scenarios
+of 11.70 s in wait_for, 6.24 s in database reads and 5.24 s awaiting events.
+The 144 successful dashboard heading checks account for 262 of 279 intermediate
+wait_for exceptions. Measure detection latency after the heading appears while
+preserving strict matching and the deadline.
+
 ## S8-400 · Ledger parsing and nested actions
 
 [Two ordered key caches](../audits/2026-12-23/collection-guard/ledger-pool.md) preserved all 96,988 archived rows.
