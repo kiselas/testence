@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-437 · Repeated work in timing reports
+
+[Workload computation](../audits/2026-12-23/playwright-diagnostics/workload-projection.md)
+took 10.04% less time on the four-worker archives and 9.47% less on
+NextDish. Complete NextDish comparisons took about 2% less time with
+identical serialized reports. Dropped a slower declaration cache.
+The menu polling experiment remains the next browser priority.
+
 ## S8-436 · Match the collected variants and expectations
 
 [Timing comparisons](../audits/2026-12-23/playwright-diagnostics/timing-bindings.md)

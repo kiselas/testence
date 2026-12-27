@@ -25,10 +25,6 @@ def _digest(rows: Iterable[tuple[Any, ...]]) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def _fields(event: Event, *names: str) -> tuple[str, ...]:
-    return tuple(str(event.get(name) or "") for name in names)
-
-
 def _owner(event: Event) -> tuple[str, str, str]:
     return (
         str(event.get("project_id") or ""),
@@ -72,6 +68,12 @@ class _Collection(NamedTuple):
     nodeids: tuple[str, ...] | None
 
 
+class _Attempt(NamedTuple):
+    scope: tuple[Any, ...]
+    targets: dict[str, str]
+    owner: tuple[str, str, str] | None
+
+
 class ShardSummary:
     """Observe every original row, including workers with no run boundaries."""
 
@@ -87,6 +89,9 @@ class ShardSummary:
         worker = str(event.get("worker") or "controller")
         self.workers.add(worker)
         kind = event.get("kind")
+        # An orphan worker still counts, even when it only wrote a note.
+        if kind in ("note", "step.start", "step.end", "test.phase", "assertion"):
+            return
         if kind == "run.start":
             self.started[worker] += 1
         elif kind == "run.end":
@@ -180,10 +185,22 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
     ordinals: Counter[tuple[str, ...]] = Counter()
     # One live attempt per worker. Only operation order within the variant
     # enters the fingerprint, never the worker or the run-specific proof ID.
-    active: dict[str, tuple[tuple[Any, ...], dict[str, str]]] = {}
+    active: dict[str, _Attempt] = {}
     verified = required = confirmed = 0
     for e in events:
         kind = e.get("kind")
+        if kind == "note":
+            if (
+                e.get("lifecycle_phase") == "page.create"
+                and e.get("test")
+                and _duration(e.get("duration_ms"))
+                and not e.get("skipped")
+                and not e.get("reused")
+            ):
+                pages.append(e["duration_ms"])
+            continue
+        if kind == "test.phase":
+            continue
         if kind in {
             "test.start",
             "test.end",
@@ -195,15 +212,13 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
             network.observe(e)
         if kind == "run.end" and e.get("run_status") != "passed":
             issues.add("unsuccessful_run")
-        if kind == "note" and e.get("lifecycle_phase") == "page.create" and e.get("test"):
-            if _duration(e.get("duration_ms")) and not e.get("skipped") and not e.get("reused"):
-                pages.append(e["duration_ms"])
-        elif kind in ("step.start", "step.end", "api.request"):
-            current = active.get(str(e.get("worker")))
+        if kind in ("step.start", "step.end", "api.request"):
+            worker = str(e.get("worker"))
+            current = active.get(worker)
             if kind == "api.request" and not e.get("test") and current is None:
                 # Session setup and teardown are outside the measured attempts.
                 continue
-            if not e.get("test") or current is None or current[0] != _step_scope(e):
+            if not e.get("test") or current is None or current.scope != _step_scope(e):
                 issues.add("invalid_operations")
                 continue
             recorded = ""
@@ -214,7 +229,7 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
                     continue
                 # Dict insertion order gives both LIFO pairing and constant
                 # time detection of an ID already open on this worker.
-                targets = current[1]
+                targets = current.targets
                 if kind == "step.start":
                     target = e.get("target")
                     if step in targets or not isinstance(target, (str, type(None))):
@@ -230,12 +245,14 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
                     issues.add("invalid_operations")
                     continue
             # Sequence within a variant matters. Interleaving across workers does not.
-            owner = _owner(e)
-            ordinals[owner] += 1
+            # The full scope check above includes all three owner fields.
+            owner = current.owner or _owner(e)
+            ordinal = ordinals[owner] + 1
+            ordinals[owner] = ordinal
             # Closing order alone cannot distinguish a wrapper from a later
             # sibling. Record only nonzero depths, using the observed stack.
-            if current[1]:
-                nesting[owner].append((ordinals[owner], len(current[1])))
+            if current.targets:
+                nesting[owner].append((ordinal, len(current.targets)))
             op = e if kind == "api.request" else e.get("operation")
             method: tuple[str, ...] = (
                 (str(op.get("method") or ""), str(op.get("dispatch") or ""))
@@ -244,11 +261,11 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
             )
             if kind == "step.end":
                 method += (recorded,)
-            operations.append(owner + (str(ordinals[owner]), kind) + method)
+            operations.append(owner + (str(ordinal), kind) + method)
             if kind == "api.request":
-                per_worker[str(e.get("worker"))].request(e)
+                per_worker[worker].request(e)
                 if "attempts" in e:
-                    polling.append(owner + (kind, str(ordinals[owner]), str(e["attempts"])))
+                    polling.append(owner + (kind, str(ordinal), str(e["attempts"])))
         elif kind == "test.waits" and e.get("test"):
             # Unbound checks can have identical step records. Compare engine
             # counts per variant too, without treating them as proof of a claim.
@@ -282,15 +299,12 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
             polling.append(owner + (kind, str(ordinals[owner]), str(checks[owner]), str(n)))
         elif kind == "assertion":
             observations.append(
-                _fields(
-                    e,
-                    "project_id",
-                    "case_id",
-                    "variant_id",
-                    "claim_id",
-                    "assertion_id",
-                    "oracle_kind",
-                    "outcome",
+                _owner(e)
+                + (
+                    str(e.get("claim_id") or ""),
+                    str(e.get("assertion_id") or ""),
+                    str(e.get("oracle_kind") or ""),
+                    str(e.get("outcome") or ""),
                 )
             )
         elif kind in ("test.start", "test.end"):
@@ -299,9 +313,14 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
             nodeid = e.get("nodeid")
             if not isinstance(nodeid, str) or not nodeid.strip():
                 issues.add("missing_identity")
-            identity = _owner(e) + (str(nodeid or ""),)
-            revision = _fields(e, "plan_digest", "test_digest", "policy_digest")
-            key = identity + revision + _fields(e, "attempt_id", "worker")
+            owner = _owner(e)
+            identity = owner + (str(nodeid or ""),)
+            revision = (
+                str(e.get("plan_digest") or ""),
+                str(e.get("test_digest") or ""),
+                str(e.get("policy_digest") or ""),
+            )
+            key = identity + revision + (str(e.get("attempt_id") or ""), str(e.get("worker") or ""))
             if kind == "test.start":
                 # Names alone are valid for direct writers. A current pytest
                 # start is identifiable even when every worker lost its cases.
@@ -316,11 +335,12 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
                 ):
                     issues.add("missing_collection_bindings")
                 scope = _step_scope(e)
-                if worker in active or any(
-                    v is not _ABSENT and not isinstance(v, str) for v in scope
-                ):
+                valid_scope = all(v is _ABSENT or isinstance(v, str) for v in scope)
+                if worker in active or not valid_scope:
                     issues.add("invalid_operations")
-                active[worker] = (scope, {})
+                # Invalid JSON types can compare equal (True == 1) while
+                # producing distinct diagnostics. Keep their original values.
+                active[worker] = _Attempt(scope, {}, owner if valid_scope else None)
                 starts.append(key)
                 started_cases.append(e)
                 specs = e.get("assertions", [])
@@ -331,14 +351,18 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
                     if isinstance(spec, dict):
                         declarations.append(
                             identity
-                            + _fields(spec, "id", "claim_id", "oracle")
-                            + (str(spec.get("required", True)),)
+                            + (
+                                str(spec.get("id") or ""),
+                                str(spec.get("claim_id") or ""),
+                                str(spec.get("oracle") or ""),
+                                str(spec.get("required", True)),
+                            )
                         )
                     else:
                         issues.add("invalid_attempt_binding")
                 continue
             current = active.pop(worker, None)
-            if current is None or current[1] or current[0] != _step_scope(e):
+            if current is None or current.targets or current.scope != _step_scope(e):
                 issues.add("invalid_operations")
             if e.get("synthetic"):
                 issues.add("missing_attempt")
@@ -376,7 +400,7 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
         issues.add("invalid_polling")
     ids = [row[:4] for row in starts]
     nodeids = Counter(row[3] for row in ids)
-    if not ids or Counter(starts) != Counter(variants):
+    if not ids or (starts != variants and Counter(starts) != Counter(variants)):
         issues.add("unpaired_attempts")
     if len(set(row[:3] for row in ids)) != len(ids) or len(nodeids) != len(ids):
         issues.add("duplicate_test_or_variant")
@@ -384,8 +408,10 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
         issues.add("assurance_gap")
     if Counter(c.worker for c in collected) != Counter(executors):
         issues.add("incomplete_collection")
-    for collection in collected:
-        if collection.nodeids is None or Counter(collection.nodeids) != nodeids:
+    # xdist usually repeats the same selection on every worker. Count
+    # each distinct order once, still comparing multiplicity with starts.
+    for selection in {c.nodeids for c in collected}:
+        if selection is None or Counter(selection) != nodeids:
             issues.add("collection_mismatch")
     return {
         "workers": len(executors),
