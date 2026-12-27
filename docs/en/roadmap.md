@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-477 · Construct the fingerprint query in one locator
+
+[Playwright 1.62.0 comparison](../audits/2026-12-23/playwright-diagnostics/fingerprint-scan.md) matched 12,032 selectors
+byte for byte. Preparation saved 5.8–6.6 ms per thousand requests.
+The 31 cases and browser timing await execution. Next examine
+selector construction for grouped assertions.
+
 ## S8-476 · Format evidence addresses without a temporary list
 
 [Archive comparison](../audits/2026-12-23/playwright-diagnostics/target-description.md) matched 17,512 addresses. The saving

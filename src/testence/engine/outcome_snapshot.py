@@ -307,6 +307,17 @@ def scoped_row(
     return _rows(scope, row, marker, container).locator(child)
 
 
+def _fingerprint_scan(scope: Page, locator: Locator, token: str) -> Locator:
+    # On the audited binding, first.locator(token) appends these two
+    # steps and or_ JSON-encodes the whole arm. Only fold construction
+    # on the owning page. Playwright still executes the same selector.
+    selector = page_selector(scope, locator)
+    if type(selector) is str:
+        arm = json.dumps(f"{selector} >> nth=0 >> {token}")
+        return scope.locator(f"testence_scan=sample >> internal:or={arm}")
+    return scope.locator("testence_scan=sample").or_(locator.first.locator(token))
+
+
 def fingerprint(
     scope: Page, locator: Locator, css: str | None = None, *, omit_text: bool = False
 ) -> object:
@@ -317,6 +328,6 @@ def fingerprint(
         rows = _rows(scope, row, marker)
         locator = rows.locator(field).and_(scope.locator(field)) if field else rows
     token = "testence_scan=private" if omit_text else "testence_scan=fingerprint"
-    scan = scope.locator("testence_scan=sample").or_(locator.first.locator(token))
+    scan = _fingerprint_scan(scope, locator, token)
     raw = scan.input_value(timeout=500)
     return json.loads(raw) if raw else None
