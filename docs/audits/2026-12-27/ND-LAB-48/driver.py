@@ -56,7 +56,7 @@ def configure(capture, eager, *, catalog=None):
     return selections
 
 
-def run(path, mode, *, catalog=None):
+def run(path, mode, *, catalog=None, channel=None):
     assert mode in ("eager", "late", "plain-eager", "plain-late")
     capture = not mode.startswith("plain-")
     selections = configure(capture, mode.endswith("eager"), catalog=catalog)
@@ -74,6 +74,16 @@ def run(path, mode, *, catalog=None):
         )
         fixture.START_PROBE += "\n" + probe
     sys.argv = [sys.argv[0], "--out", str(path), "--cases", "12", "--offset-ms", "0"]
+    if channel:
+        sys.argv.extend(["--channel", channel])
+        # Use the same channel assertion as session_scale with our formatted template.
+        anchor = "    value = "
+        assert fixture.TEST.count(anchor) == 1
+        fixture.TEST = fixture.TEST.replace(
+            anchor,
+            '    assert ex.engine.browser_channel == os.environ["TESTENCE_BROWSER_CHANNEL"]\n'
+            + anchor,
+        )
     fixture.main()
     assert not selections
 

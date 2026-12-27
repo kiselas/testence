@@ -130,6 +130,7 @@ def orders(path, mode, *, read_node=read):
                 if e["kind"] == "assertion"
             ] == [(s, "a." + s, "passed") for s in ("selection", "visible", "stored")]
             selected = [r for r in rows if (r.get("operation") or {}).get("method") == "click"]
+            assert len(selected) == 2 * len(TARGETS)
             begin, end = selected[::2], selected[1::2]
             assert [r["target"] for r in begin] == TARGETS
             (waits,) = [r["by_op"] for r in rows if r["kind"] == "test.waits"]
