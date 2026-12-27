@@ -55,7 +55,7 @@ def attempts(path):
         assert not rows
 
 
-def verify(rows, url, *, inline=True):
+def verify(rows, url, *, inline=True, remounted=False):
     first = rows[0]
     number = NUMBERS[first["parameters"]["number"]]
     order = {"order": f"order-{number}"}
@@ -146,7 +146,15 @@ def verify(rows, url, *, inline=True):
     events.extend([api[1], oracle, checks[3], *api[2:], form, closed])
     assert all(a["seq"] < b["seq"] for a, b in zip(events, events[1:]))
     reads, pauses, gaps = note["reads_us"], note["pauses_us"], note["gaps_us"]
-    assert reads and note["states"] == ["different"] * (len(reads) - 1) + ["matched"]
+    expected = ["different"] * (len(reads) - 1) + ["matched"]
+    if remounted:
+        assert ends[2]["fingerprint"]["id"] == "draft"
+        assert ends[4]["fingerprint"]["id"] == "replaced"
+        assert ends[5]["fingerprint"]["id"] == "filed"
+        # A detached former node can be observed just before the new one.
+        if len(reads) > 1 and note["states"][-2:] == ["hidden", "matched"]:
+            expected[-2] = "hidden"
+    assert reads and note["states"] == expected
     assert all(type(v) is int and v >= 0 for v in reads + pauses + gaps)
     assert len(gaps) == len(pauses) < len(reads)
     ms = ends[5]["duration_ms"]
@@ -166,7 +174,7 @@ def verify(rows, url, *, inline=True):
     )
 
 
-def cell(root, name, rev):
+def cell(root, name, rev, *, remounted=False):
     path = root / name
     data = read(path / "result.json")
     assert data["channel"] == CHANNEL and data["run_id"] == "session-" + name
@@ -184,7 +192,11 @@ def cell(root, name, rev):
     url = read(path / "testence.json")["base_url"]
     runs = list(attempts(path / "runs" / data["run_id"]))
     rows = sorted(
-        (verify(events, url, inline=rev in REVS) for events in runs), key=lambda r: r["number"]
+        (
+            verify(events, url, inline=remounted or rev in REVS, remounted=remounted)
+            for events in runs
+        ),
+        key=lambda r: r["number"],
     )
     assert [r["number"] for r in rows] == list(range(CASES))
     assert len({r["variant"] for r in rows}) == CASES
@@ -195,7 +207,7 @@ def cell(root, name, rev):
     wait = stats["wait_outcomes"]
     assert wait["by_op"]["expect_value"]["ok"]["n"] == 2 * CASES
     fields = wait.get("state_probes", {}).get("expect_value")
-    if rev == REVS[1]:
+    if remounted or rev == REVS[1]:
         assert fields["visible_fields"] == fields["measured"] == 2 * CASES
         assert fields["unmeasured"] == fields["timeouts"] == fields["native"] == 0
         assert fields["mismatches"] == sum(r["reads"] - 1 for r in rows)
