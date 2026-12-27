@@ -11,6 +11,14 @@ evidence is on disk before its pack; `step` syncs every event (milliseconds each
 Windows, about two per step). Fields are append-only within a major version; breaking changes
 bump the version and parsers must refuse foreign versions loudly.
 
+The writer encodes each redacted line once as UTF-8 before committing its
+sequence number. Deferred events stay in memory until activation. The writer
+flushes those lines in order, syncs the batch, then builds controller checkpoints
+from the same serialized records. Changing a returned event cannot change a
+queued line or its manifest. A nonempty ledger must end in LF before appending.
+After a short write or a ledger write, flush or sync error, further events and
+checkpoints on that writer fail. Keep the affected ledger for diagnosis.
+
 The fsync guarantee is the operating system's. On macOS `fsync` hands the data to the
 drive but does not flush the drive's own write cache, which needs `F_FULLFSYNC` and
 costs orders of magnitude more. A crashed or killed process loses nothing there either;

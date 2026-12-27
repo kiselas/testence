@@ -1,5 +1,12 @@
 # Roadmap
 
+## [S8-425. Writing evidence](../audits/2026-12-23/collection-guard/wire-encoding.md)
+
+Encoding, appending and hashing archived events in memory took 5.0% less
+time across two 1,000-case runs and 10.7% less on NextDish. All 96,988 lines
+matched. Next measure disk writes in both durability modes and verify
+deferred writer failure handling.
+
 ## [S8-424. Explain rejected comparisons](../audits/2026-12-23/collection-guard/missing-summaries.md)
 
 Both comparison commands identify missing summary fields by side and worker.

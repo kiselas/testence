@@ -36,7 +36,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, TextIO
+from typing import Any, BinaryIO, Callable
 
 from testence.contracts.versions import RUN_MANIFEST_SCHEMA
 from testence.identity import UNKNOWN_PROJECT_ID, proof_id, source_case_id
@@ -180,9 +180,10 @@ class EvidenceWriter:
         self.path = self.run_dir / name
         self._ledger_sha = hashlib.sha256()
         self._ledger_bytes = 0
-        self._fh: TextIO | None = None
+        self._fh: BinaryIO | None = None
         self._closed = False
-        self._pending: list[tuple[str, str, Event, dict[str, Any]]] = []
+        self._pending: list[tuple[str, bytes]] = []
+        self._write_failed = False
         self._lock = threading.Lock()
         self._seq = 0
         self._secret_history = _SecretHistory()
@@ -203,11 +204,16 @@ class EvidenceWriter:
     @property
     def active(self) -> bool:
         """The ledger is on disk and every further event is written through."""
-        return self._fh is not None
+        return self._fh is not None and not self._write_failed
+
+    def _require_intact_ledger(self) -> None:
+        if self._write_failed:
+            raise OSError("cannot continue after an evidence ledger write failure")
 
     def activate(self) -> None:
         """Create the ledger and write every event held so far, in order."""
         with self._lock:
+            self._require_intact_ledger()
             if self._fh is not None or self._closed:
                 return
             self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -217,26 +223,45 @@ class EvidenceWriter:
             # scanner opens it first. A run id reused by a later session in this
             # process appends, so the hash starts from whatever the file holds.
             existing = self.path.read_bytes() if self.path.is_file() else b""
+            if existing and not existing.endswith(b"\n"):
+                self._write_failed = True
+                raise OSError("cannot append to an unterminated evidence ledger")
             self._ledger_sha = hashlib.sha256(existing)
             self._ledger_bytes = len(existing)
-            self._fh = open(self.path, "a", encoding="utf-8", newline="\n")
+            self._fh = open(self.path, "ab")
             pending, self._pending = self._pending, []
-            for _kind, line, _event, _merged in pending:
+            for _kind, line in pending:
                 self._append(line, sync=False)
-            self._fh.flush()
-            os.fsync(self._fh.fileno())
+            self._flush_ledger(sync=True)
             if not self.worker:
-                for kind, _line, event, merged in pending:
+                # The caller can change the returned Event after emit. Build
+                # deferred checkpoints from the exact records we flushed.
+                for kind, line in pending:
                     if kind in _MANIFEST_CHECKPOINTS:
-                        self._write_run_manifest(kind, event, merged)
+                        record = json.loads(line)
+                        self._write_run_manifest(kind, record["ts"], record)
 
-    def _append(self, line: str, *, sync: bool = True) -> None:
+    def _flush_ledger(self, *, sync: bool) -> None:
         assert self._fh is not None
-        self._fh.write(line)
-        self._fh.flush()
-        if sync:
-            os.fsync(self._fh.fileno())
-        encoded = line.encode("utf-8")
+        try:
+            self._fh.flush()
+            if sync:
+                os.fsync(self._fh.fileno())
+        except OSError:
+            self._write_failed = True
+            raise
+
+    def _append(self, encoded: bytes, *, sync: bool = True) -> None:
+        assert self._fh is not None
+        try:
+            if self._fh.write(encoded) != len(encoded):
+                raise OSError("incomplete evidence ledger write")
+        except OSError:
+            # A partial write may still reach disk. Never certify a later
+            # checkpoint from the digest of just the completed records.
+            self._write_failed = True
+            raise
+        self._flush_ledger(sync=sync)
         self._ledger_sha.update(encoded)
         self._ledger_bytes += len(encoded)
 
@@ -367,6 +392,7 @@ class EvidenceWriter:
 
     def _emit(self, kind: str, test: str | None, payload: dict[str, Any]) -> tuple[Event, str]:
         with self._lock:
+            self._require_intact_ledger()
             merged: dict[str, Any] = {}
             if test is not None:
                 test = self._pytest_nodeids.get(test, test)
@@ -422,13 +448,17 @@ class EvidenceWriter:
             )
             event.stamp(self._seq + 1)
             line = event.to_json() + "\n"
+            # Validate before committing seq or queuing a deferred record.
+            encoded = line.encode("utf-8")
             self._seq = event.seq
             if self._fh is not None:
-                self._append(line, sync=self.durability == "step" or _records_failure(kind, merged))
+                self._append(
+                    encoded, sync=self.durability == "step" or _records_failure(kind, merged)
+                )
                 if not self.worker and kind in _MANIFEST_CHECKPOINTS:
-                    self._write_run_manifest(kind, event, merged)
+                    self._write_run_manifest(kind, event.ts, merged)
             elif not self._closed:
-                self._pending.append((kind, line, event, merged))
+                self._pending.append((kind, encoded))
             if test is not None and kind == "test.start":
                 if test not in self._test_context:
                     # Standalone writers can delimit attempts without bind_test().
@@ -493,7 +523,7 @@ class EvidenceWriter:
                     )
         return event, line
 
-    def _write_run_manifest(self, kind: str, event: Event, payload: dict[str, Any]) -> None:
+    def _write_run_manifest(self, kind: str, timestamp: str, payload: dict[str, Any]) -> None:
         """Atomically checkpoint controller-owned run identity and shard digests."""
 
         target = self.run_dir / "manifest.json"
@@ -535,7 +565,7 @@ class EvidenceWriter:
         if kind == "run.end":
             document["run_status"] = payload.get("run_status") or "unknown"
             document["exit_code"] = payload.get("exit_code")
-            document["completed_at"] = event.ts
+            document["completed_at"] = timestamp
 
         document = sanitize(document, secrets=self._redact_values, policy=self._policy)
         self._manifest = document
@@ -563,10 +593,10 @@ class EvidenceWriter:
     def ledger_checkpoint(self) -> dict[str, Any]:
         """Bind the flushed prefix of this writer's shard, excluding later appends."""
         with self._lock:
+            self._require_intact_ledger()
             if self._fh is not None and not self._fh.closed:
                 # A failure pack binds this prefix: it is on disk before the pack is.
-                self._fh.flush()
-                os.fsync(self._fh.fileno())
+                self._flush_ledger(sync=True)
             return {
                 "path": self.path.name,
                 "bytes": self._ledger_bytes,
@@ -690,9 +720,10 @@ class EvidenceWriter:
             self._closed = True
             self._pending = []
             if self._fh is not None and not self._fh.closed:
-                self._fh.flush()
-                os.fsync(self._fh.fileno())
-                self._fh.close()
+                try:
+                    self._flush_ledger(sync=True)
+                finally:
+                    self._fh.close()
 
     def __enter__(self) -> "EvidenceWriter":
         return self

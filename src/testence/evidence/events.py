@@ -20,6 +20,10 @@ from testence import SCHEMA_VERSION
 from testence.assurance import assertion_errors
 from testence.identity import _adapt_parsed_event
 
+# Reuse only the compact wire format. Each encode call has its own output
+# and circular-reference tracking, even for concurrent or nested writes.
+_encode_event = json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode
+
 # Per-section token budgets for a single evidence pack (normative; the pack
 # assembler enforces them by truncating with a ref to the full file).
 # Values are pre-registered defaults; experiment E4 (evidence ablation) owns them.
@@ -136,7 +140,7 @@ class Event:
         )
         if self.test is not None:
             doc["test"] = self.test
-        return json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
+        return _encode_event(doc)
 
     @staticmethod
     def parse(line: str) -> dict[str, Any]:
