@@ -632,6 +632,16 @@ positions per run withhold the section. These are local diagnostics.
 Matching positions in a failed run do not establish equal work or a
 speedup. Check the separate workload verdict.
 
+`step_changes.adjacent` counts matched pairs of consecutive steps without
+children. In each run the next step must start at the very next event on
+the same worker, within the same attempt, proof and depth. Other workers
+can interleave. `opposing` counts pairs whose deltas have opposite signs.
+The separate `offsets` list ranks them by the smaller absolute change
+(`offset_ms`) before applying `--top`. Each entry includes `first`, `second`
+and their signed sum `delta_ms`. For example, −46.5 ms then +41.7 ms
+gives −4.8 ms combined. Pairs can overlap. Do not sum rows or infer a
+cause or wall time from them. Missing start sequences exclude pairs only.
+
 `profile.preparation` groups browser timings by `scope` (`test` or `worker`),
 `phase` and `nested_in`. For example, `page.create`, `page.emulation`,
 `motion.script`, `page.observers` and `trace.start` are already included in

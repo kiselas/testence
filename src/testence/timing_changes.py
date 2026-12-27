@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from heapq import nlargest
+from collections.abc import Iterator
+from heapq import heappush, heappushpop, nlargest
 from operator import itemgetter
 from typing import Any, NamedTuple
 
@@ -27,6 +28,14 @@ _DIAGNOSTIC = {
 }
 
 
+class _Leaf(NamedTuple):
+    key: Position
+    revision: tuple[str, ...]
+    local: tuple[str, ...]
+    depth: int
+    seq: int
+
+
 class _Sample(NamedTuple):
     signature: tuple[Any, ...]
     line: int
@@ -34,10 +43,16 @@ class _Sample(NamedTuple):
     seq: int
     ticks: int
     method: str | None
+    previous: Position | None
 
 
 def _position_sample(
-    start: Event, end: Event, ticks: int, revision: tuple[str, ...]
+    start: Event,
+    end: Event,
+    ticks: int,
+    revision: tuple[str, ...],
+    key: Position,
+    previous: _Leaf | None,
 ) -> _Sample | None:
     local = _local(start)
     if local != _local(end) or not all(isinstance(s, str) and s.strip() for s in local):
@@ -93,7 +108,20 @@ def _position_sample(
         if mode not in ("label", "value") or mode != selection_mode(opening):
             return None
     signature = (revision, depth, children, intent, target, method, producer, engine, mode)
-    return _Sample(signature, line, worker, seq, ticks, method)
+    adjacent = None
+    opening_seq = start.get("seq")
+    if (
+        previous is not None
+        and children == 0
+        and depth == previous.depth
+        and type(opening_seq) is int
+        and previous.seq + 1 == opening_seq < seq
+        and local == previous.local
+        and revision == previous.revision
+        and key[:3] == previous.key[:3]
+    ):
+        adjacent = previous.key
+    return _Sample(signature, line, worker, seq, ticks, method, adjacent)
 
 
 class ComparedSteps(RepeatedSteps):
@@ -106,6 +134,7 @@ class ComparedSteps(RepeatedSteps):
         self.successful = 0
         self.problem: str | None = None
         self._revisions: dict[tuple[str, ...], tuple[str, ...]] = {}
+        self._last: dict[str, _Leaf] = {}
 
     def add(self, start: Event, end: Event, self_ms: float) -> None:
         super().add(start, end, self_ms)
@@ -113,6 +142,9 @@ class ComparedSteps(RepeatedSteps):
         self.successful += int(ok)
         if self.problem:
             return
+        # Reconciliation can interleave unrelated workers at every event.
+        worker = start.get("worker")
+        previous = self._last.pop(worker, None) if isinstance(worker, str) else None
         try:
             key = _position(start)
             same = key == _position(end)
@@ -130,6 +162,7 @@ class ComparedSteps(RepeatedSteps):
             self.problem = "capacity"
             self.samples.clear()
             self._revisions.clear()
+            self._last.clear()
             return
         self.samples[key] = None
         if not ok:
@@ -141,12 +174,36 @@ class ComparedSteps(RepeatedSteps):
             ):
                 return
             # Reuse the same revision tuple across all steps in a test.
-            self.samples[key] = _position_sample(
-                start, end, round(self_ms * 10), self._revisions.setdefault(revision, revision)
-            )
+            revision = self._revisions.setdefault(revision, revision)
+            sample = _position_sample(start, end, round(self_ms * 10), revision, key, previous)
+            self.samples[key] = sample
+            if (
+                sample is not None
+                and end["children"] == 0
+                and start["depth"] >= 0
+                and type(start.get("seq")) is int
+                and 0 < start["seq"] < sample.seq
+            ):
+                self._last[sample.worker] = _Leaf(
+                    key, revision, _local(start), start["depth"], sample.seq
+                )
         except KeyError:
             # Older ledgers may lack individual identifiers or source lines.
             return
+
+
+def _row(a: _Sample, b: _Sample) -> Event:
+    return {
+        "method": a.method if a.method in OP_HINTS else None,
+        "source_line": a.line,
+        "before_worker": a.worker,
+        "before_seq": a.seq,
+        "before_ms": a.ticks / 10,
+        "after_worker": b.worker,
+        "after_seq": b.seq,
+        "after_ms": b.ticks / 10,
+        "delta_ms": (b.ticks - a.ticks) / 10,
+    }
 
 
 def changes(before: ComparedSteps, after: ComparedSteps, document: Event, limit: int) -> Event:
@@ -167,31 +224,46 @@ def changes(before: ComparedSteps, after: ComparedSteps, document: Event, limit:
         ):
             return {**result, "withheld": "incomplete_or_ambiguous"}
 
-    def candidates():
+    # Rank independently of the largest individual steps. The negative ordinal
+    # breaks ties in ledger order without comparing labels or private IDs.
+    limit = max(1, limit)
+    offsets: list[tuple[int, int, _Sample, _Sample, _Sample, _Sample]] = []
+    result["adjacent"] = result["opposing"] = 0
+
+    def candidates() -> Iterator[tuple[_Sample, _Sample]]:
+        last: dict[str, tuple[Position, _Sample, _Sample]] = {}
         for key, a in before.samples.items():
             b = after.samples.get(key)
             if a is None or b is None or a.line != b.line or a.signature != b.signature:
                 continue
             result["matched"] += 1
+            prior = last.get(a.worker)
+            if prior is not None and a.previous == b.previous == prior[0]:
+                result["adjacent"] += 1
+                _, x, y = prior
+                left, right = y.ticks - x.ticks, b.ticks - a.ticks
+                if left * right < 0:
+                    result["opposing"] += 1
+                    entry = (min(abs(left), abs(right)), -result["matched"], x, y, a, b)
+                    if len(offsets) < limit:
+                        heappush(offsets, entry)
+                    else:
+                        heappushpop(offsets, entry)
+            last[a.worker] = (key, a, b)
             if a.ticks != b.ticks:
                 yield a, b
 
-    for a, b in nlargest(
-        max(1, limit), candidates(), key=lambda pair: abs(pair[1].ticks - pair[0].ticks)
-    ):
-        result["rows"].append(
-            {
-                "method": a.method if a.method in OP_HINTS else None,
-                "source_line": a.line,
-                "before_worker": a.worker,
-                "before_seq": a.seq,
-                "before_ms": a.ticks / 10,
-                "after_worker": b.worker,
-                "after_seq": b.seq,
-                "after_ms": b.ticks / 10,
-                "delta_ms": (b.ticks - a.ticks) / 10,
-            }
-        )
+    for a, b in nlargest(limit, candidates(), key=lambda pair: abs(pair[1].ticks - pair[0].ticks)):
+        result["rows"].append(_row(a, b))
+    result["offsets"] = [
+        {
+            "first": _row(x, y),
+            "second": _row(a, b),
+            "offset_ms": offset / 10,
+            "delta_ms": (y.ticks - x.ticks + b.ticks - a.ticks) / 10,
+        }
+        for offset, _, x, y, a, b in sorted(offsets, reverse=True)
+    ]
     return result
 
 
@@ -209,4 +281,18 @@ def render_changes(report: Event, top: int) -> list[str]:
             f"{row['before_worker']} seq={row['before_seq']} -> "
             f"{row['after_worker']} seq={row['after_seq']}"
         )
+    if report.get("offsets"):
+        lines.append(
+            f"Opposite changes in {report['opposing']}/{report['adjacent']} adjacent leaf pairs. "
+            "Pairs can overlap. No causal inference."
+        )
+        for pair in report["offsets"][:top]:
+            a, b = pair["first"], pair["second"]
+            lines.append(
+                f"  {pair['delta_ms']:+.1f} ms combined  "
+                f"{a['method'] or 'step'} line {a['source_line']} {a['delta_ms']:+.1f} ms then "
+                f"{b['method'] or 'step'} line {b['source_line']} {b['delta_ms']:+.1f} ms  "
+                f"step.end {a['before_worker']} seq={a['before_seq']},{b['before_seq']} -> "
+                f"{a['after_worker']} seq={a['after_seq']},{b['after_seq']}"
+            )
     return lines

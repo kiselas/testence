@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-463 · Time the action and the following check
+
+[`testence timing`](../audits/2026-12-23/playwright-diagnostics/step-offsets.md)
+now ranks opposite changes in adjacent steps. In CORE-442 the click
+took 46.5 ms less, but the pair saved only 4.8 ms. Checked 2,996 pairs
+across four workers. Next measure the whole transition to a ready form.
+
 ## S8-462 · Click phase attribution
 
 [Bound the interval after the DOM marker](../audits/2026-12-23/playwright-diagnostics/click-intervals.md)

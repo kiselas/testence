@@ -229,7 +229,7 @@ def test_cap_withholds_entire_section():
     assert result(a, b)["rows"] == []
 
 
-def save(root, name, child):
+def save(root, name, child, *, sibling=None):
     test = "test_example.py::test_state"
     plan = "sha256:" + "a" * 64
     with EvidenceWriter(root, run_id=name, project_id="local", worker="") as writer:
@@ -264,14 +264,27 @@ def save(root, name, child):
         writer.emit(
             "step.end", test=test, step="s1", depth=1, children=0, status="ok", duration_ms=child
         )
+        if sibling is not None:
+            writer.emit(
+                "step.start", test=test, step="s2", depth=1, intent="private-label", source_line=12
+            )
+            writer.emit(
+                "step.end",
+                test=test,
+                step="s2",
+                depth=1,
+                children=0,
+                status="ok",
+                duration_ms=sibling,
+            )
         writer.emit(
             "step.end",
             test=test,
             step="s0",
             depth=0,
-            children=1,
+            children=1 if sibling is None else 2,
             status="ok",
-            duration_ms=child + 200,
+            duration_ms=child + (sibling or 0) + 200,
         )
         writer.emit(
             "assertion",
@@ -284,8 +297,12 @@ def save(root, name, child):
             actual={"ok": True},
             outcome="passed",
         )
-        writer.emit("test.end", test=test, status="passed", duration_ms=child + 220)
-        writer.emit("run.end", run_status="passed", exit_code=0, duration_ms=child + 250)
+        writer.emit(
+            "test.end", test=test, status="passed", duration_ms=child + (sibling or 0) + 220
+        )
+        writer.emit(
+            "run.end", run_status="passed", exit_code=0, duration_ms=child + (sibling or 0) + 250
+        )
     return writer.run_dir
 
 
