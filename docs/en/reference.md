@@ -524,6 +524,23 @@ of direct children. `total_ms` includes the full subtree. `line` locates the cal
 in the test module where available. Failed steps retain status `fail`. Check
 `unpaired_or_invalid` and `run_end_seen` before interpreting incomplete evidence.
 
+For saved runs, `testence timing RUN --top 5` ranks fresh element fingerprint
+reads by total time spent in the engine after successful steps. Check
+`fingerprint_reads.by_method.click` to see how much of a click step went
+into reading the new state. The action and the diagnostic are separate
+calls. Both are already included in step time. Summed worker times can
+exceed wall time. Keep click actionability and visible result checks.
+
+The JSON retains every measured group, including those outside the text
+cutoff. `empty_ms` and `error_ms` are subsets of `ms`. An empty result can
+be expected after a button disappears. Inspect errors separately before
+optimizing. `stored` counts skipped reads under the once policy and `inline`
+counts snapshots returned by table assertions. Neither adds a read.
+When no reads were measured, `ms` is null. Check `unmeasured`, `invalid`
+and `complete` before comparing runs. The comparison keeps both summaries.
+This section is specific to saved-run timing, outside the live profile
+and anonymous aggregate.
+
 In saved runs `testence timing RUN --top 5` also shows `repeated_steps`.
 It counts successful occurrences with the same sanitized intent, target and
 operation method across attempts and workers, even within a single test.

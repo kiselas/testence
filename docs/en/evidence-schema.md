@@ -171,6 +171,14 @@ It cannot establish who produced the evidence.
 
 ## Element fingerprints
 
+On a successful step, `step.end.fingerprint_read_us` records whole
+microseconds in a separate `engine.element_fingerprint` call, including an
+empty or failed diagnostic returned by the adapter. The clock stops before
+the store update. It excludes the action itself. The field is absent for
+a stored baseline, a table snapshot supplied by the assertion, steps
+without a target, failed actions and older events. A measured zero is valid.
+This diagnostic never changes the verdict.
+
 For `fill`, either form of `select`, `expect_value` and `expect_table`,
 the built-in Playwright fingerprint skips reading the element's
 `textContent` and returns empty `text`. This omits initial textarea text,

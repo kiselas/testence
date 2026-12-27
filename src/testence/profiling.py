@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from testence._repeated_steps import RepeatedSteps
+    from testence.timing_fingerprints import FingerprintReads
 
 SCHEMA = "testence/profile/1"
 SITE_HINTS = {
@@ -104,9 +105,16 @@ class _Step:
 class Profiler:
     """Consume sanitized events in order. Retain only the top N steps."""
 
-    def __init__(self, limit: int = 15, *, repeated: RepeatedSteps | None = None) -> None:
+    def __init__(
+        self,
+        limit: int = 15,
+        *,
+        repeated: RepeatedSteps | None = None,
+        fingerprints: FingerprintReads | None = None,
+    ) -> None:
         self.limit = max(1, limit)
         self.repeated = repeated
+        self.fingerprints = fingerprints
         self.step_count = 0
         self.stacks: dict[tuple[str, str, str], list[_Step]] = defaultdict(list)
         self.steps: list[dict[str, Any]] = []
@@ -193,7 +201,9 @@ class Profiler:
                     step,
                     line if type(line) is int and line > 0 else None,
                     incomplete=depth != len(stack),
-                    start=event if self.repeated is not None else None,
+                    start=event
+                    if self.repeated is not None or self.fingerprints is not None
+                    else None,
                 )
             )
             return
@@ -227,6 +237,8 @@ class Profiler:
         # A frequent short step can miss every individual top-N slot.
         if self.repeated is not None and frame.start is not None:
             self.repeated.add(frame.start, event, self_ms)
+        if self.fingerprints is not None and frame.start is not None:
+            self.fingerprints.add(frame.start, event, self_ms, frame.children)
         if len(self.steps) == self.limit and self.steps[-1]["self_ms"] >= self_ms:
             return
         self.steps.append(
@@ -304,10 +316,14 @@ class Profiler:
 
 
 def summarize(
-    events: Iterable[dict[str, Any]], *, limit: int = 15, repeated: RepeatedSteps | None = None
+    events: Iterable[dict[str, Any]],
+    *,
+    limit: int = 15,
+    repeated: RepeatedSteps | None = None,
+    fingerprints: FingerprintReads | None = None,
 ) -> dict[str, Any]:
     """Rank exclusive step costs separately from engine operations and source candidates."""
-    profile = Profiler(limit, repeated=repeated)
+    profile = Profiler(limit, repeated=repeated, fingerprints=fingerprints)
     for event in events:
         profile.feed(event)
     return profile.result()

@@ -1,5 +1,12 @@
 # Roadmap
 
+## [S8-415. Post-action read time](../audits/2026-12-23/playwright-diagnostics/fingerprint-timing.md)
+
+`testence timing` breaks down fresh fingerprint reads by method. Matched
+1,920 archived NextDish reads including 618 after clicks. Run 39 new
+controls, measure recorder overhead and compare two post-click lookup
+paths while preserving actionability.
+
 ## [S8-414. Private fingerprints and selection timing](../audits/2026-12-23/playwright-diagnostics/private-fingerprints.md)
 
 Playwright now omits text at capture for 3,720 private reads identified

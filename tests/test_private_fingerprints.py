@@ -1,6 +1,7 @@
 """Private diagnostics must omit text before a Playwright reply reaches the DSL."""
 
 import json
+import time
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
@@ -13,6 +14,7 @@ from testence.engine import Target, secondary_waits
 from testence.engine._fingerprint import private_target
 from testence.engine.playwright_cdp import PlaywrightCdpEngine
 from testence.evidence import EvidenceWriter
+from testence.timing import load
 from testence.timing_waits import summarize_operations
 
 FIELD = Target("css", "#note")
@@ -40,6 +42,52 @@ def browser():
         yield engine
     finally:
         engine.stop()
+
+
+def test_timing_records_one_fresh_read_after_button_replacement(browser, tmp_path, monkeypatch):
+    page = browser.native_page()
+    page.set_content("""<button id="before">Save</button><output>Pending</output>
+        <script>
+        window.clicks = 0;
+        document.addEventListener("click", event => {
+            if (!event.isTrusted) return;
+            window.clicks++;
+            const copy = event.target.cloneNode(true);
+            copy.id = "after";
+            event.target.replaceWith(copy);
+            document.querySelector("output").textContent = "Saved";
+        });
+        </script>""")
+    start = time.perf_counter_ns()
+    read = browser.element_fingerprint
+    observed = []
+
+    def observe(target):
+        begin = time.perf_counter_ns()
+        snapshot = read(target)
+        observed.append((time.perf_counter_ns() - begin) // 1000)
+        return snapshot
+
+    monkeypatch.setattr(browser, "element_fingerprint", observe)
+    with EvidenceWriter(tmp_path, worker="") as writer:
+        writer.emit("run.start")
+        writer.emit("test.start", test="case")
+        actions = Actions(browser, writer, "case")
+        actions.click(Target("role", "button", name="Save"))
+        actions.expect_text(Target("css", "output"), "Saved")
+        writer.emit("test.end", test="case", status="passed")
+        writer.emit("run.end", duration_ms=round((time.perf_counter_ns() - start) / 1e6, 1))
+    assert page.evaluate("window.clicks") == 1
+    events = map(json.loads, writer.path.read_text(encoding="utf-8").splitlines())
+    click, check = [e for e in events if e["kind"] == "step.end"]
+    assert click["fingerprint"]["id"] == "after"
+    assert check["fingerprint"]["text"] == "Saved"
+    assert len(observed) == 2
+    for event, inner in zip((click, check), observed):
+        assert inner <= event["fingerprint_read_us"] <= round(event["duration_ms"] * 1000) + 50
+    summary = load(writer.run_dir, profile_limit=1)["fingerprint_reads"]
+    assert summary["complete"] and summary["n"] == 2
+    assert summary["by_method"]["click"]["ms"] == click["fingerprint_read_us"] / 1000
 
 
 def test_table_checks_rendered_cells_without_serializing_full_table_text(browser):

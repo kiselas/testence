@@ -19,6 +19,7 @@ from ._repeated_steps import RepeatedSteps, render_repeats
 from .timing_attempts import AttemptTimes, attempt_row, render_attempts
 from .timing_browser import BrowserReads, browser_row, render_browser
 from .timing_deadlines import ranked as ranked_deadlines
+from .timing_fingerprints import FingerprintReads, render_fingerprints
 from .timing_fixtures import fixture_report, render_fixtures
 from .timing_navigation import RouterProbes, probe_row
 from .timing_polling import Polling, measured_ms, polling_row
@@ -141,7 +142,8 @@ def load(
     polling = polling_row([t.polling for t in rows], complete=complete)
     totals = {phase: round(sum(t.phases.get(phase, 0.0) for t in rows), 1) for phase in PHASES}
     repeated = RepeatedSteps()
-    profile = summarize(events, limit=profile_limit, repeated=repeated)
+    fingerprints = FingerprintReads()
+    profile = summarize(events, limit=profile_limit, repeated=repeated, fingerprints=fingerprints)
     return {
         "schema": SCHEMA,
         "run_id": run_id,
@@ -163,6 +165,9 @@ def load(
         "wait_outcomes": wait_row((t.waits for t in rows), complete=complete),
         "profile": profile,
         "repeated_steps": repeated.result(max(1, profile_limit)),
+        "fingerprint_reads": fingerprints.result(
+            complete=complete and not profile["unpaired_or_invalid"]
+        ),
         "by_test": [
             {
                 "test": t.test,
@@ -216,6 +221,7 @@ def compare(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
         "browser_reads",
         "router_probes",
         "repeated_steps",
+        "fingerprint_reads",
     )
     return {
         "schema": SCHEMA,
@@ -274,6 +280,8 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
                 f"{render_browser(after.get('browser_reads'))}"
             )
         lines.append(f"  waits     {_s(before['waited_ms'])} -> {_s(after['waited_ms'])}")
+        for label, run in (("before", before), ("after", after)):
+            lines.extend(render_fingerprints(run.get("fingerprint_reads"), top, label))
         lines.extend(render_waits(before.get("wait_outcomes"), label="before operations"))
         lines.extend(render_waits(after.get("wait_outcomes"), label="after operations"))
         lines.append("largest changes:")
@@ -306,6 +314,7 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
     if browser := document.get("browser_reads"):
         lines.append(f"  browser   {render_browser(browser)}")
     lines.extend(render_waits(document.get("wait_outcomes")))
+    lines.extend(render_fingerprints(document.get("fingerprint_reads"), top))
     if (document.get("wait_outcomes") or {}).get("deadlines"):
         lines.extend(ranked_deadlines(document["by_test"], top))
     probes = document.get("router_probes")

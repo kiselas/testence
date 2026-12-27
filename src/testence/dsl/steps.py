@@ -443,14 +443,19 @@ class Actions:
             return None, "stored"
         if snapshot is not None:
             fingerprint = snapshot
-        elif private_field:
-            token = private_target.set(target)
-            try:
-                fingerprint = self.engine.element_fingerprint(target)
-            finally:
-                private_target.reset(token)
         else:
-            fingerprint = self.engine.element_fingerprint(target)
+            token = private_target.set(target) if private_field else None
+            try:
+                started = time.perf_counter_ns()
+                fingerprint = self.engine.element_fingerprint(target)
+                elapsed = time.perf_counter_ns() - started
+            finally:
+                if token is not None:
+                    private_target.reset(token)
+            # Only time the fresh engine call. A stored baseline or a snapshot
+            # from an assertion incurred no separate diagnostic read.
+            if self._annotations:
+                self._annotations[-1]["fingerprint_read_us"] = elapsed // 1000
         if isinstance(fingerprint, FingerprintFailure):
             return None, "invalid" if fingerprint.invalid else "error"
         # Older adapters can return None for an empty read. Never publish an
