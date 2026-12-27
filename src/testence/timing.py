@@ -51,19 +51,25 @@ def load(
     run_dir: Path | str, *, profile_limit: int = 15, include_workload: bool = False
 ) -> dict[str, Any]:
     """Load one run. Request workload checks on both sides of a comparison."""
-    from testence.evidence.reconcile import reconcile_with_ends
+    from testence.evidence.reconcile import _reconcile
     from testence.metrics import read_raw_run
     from testence.profiling import Profiler
 
     raw = read_raw_run(Path(run_dir))
-    events, shard_ends = reconcile_with_ends(raw)
+    shards = None
+    if include_workload:
+        from testence.timing_workload import ShardSummary, describe_shards
+
+        shards = ShardSummary()
+    events, shard_ends = _reconcile(
+        raw, copy_events=False, observe=shards.observe if shards else None
+    )
+    del raw
     ends = Counter(str(e.get("worker") or "controller") for e in shard_ends)
     fixtures = [e.get("fixture_timing") for e in shard_ends]
-    if include_workload:
-        from testence.timing_workload import describe
-
-        workload = describe(raw, events)
-    del raw, shard_ends
+    if shards is not None:
+        workload = describe_shards(shards, events)
+    del shard_ends
     tests: dict[str, TestTiming] = {}
     browser: dict[str, BrowserReads] = {}
     attempts = AttemptTimes()
@@ -151,7 +157,7 @@ def load(
         "run_dir": str(run_dir),
         "wall_ms": wall_ms,
         "tests": len(rows),
-        **({"workload": workload} if include_workload else {}),
+        **({"workload": workload} if shards is not None else {}),
         "phases_ms": totals,
         "attempt_timing": attempt_row([attempts], complete=complete),
         "fixture_timing": fixture_report(fixtures, complete=complete, names=True),

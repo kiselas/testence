@@ -27,7 +27,7 @@ from typing import Any
 
 from testence import kernels
 from testence.evidence import read_run_ledgers
-from testence.evidence.reconcile import reconcile_events
+from testence.evidence.reconcile import _reconcile
 from testence.identity import AttemptKey, attempt_coordinates
 from testence.status import normalize_execution_status
 
@@ -38,7 +38,7 @@ def percentile(values: list[float], pct: float) -> float | None:
 
 def load_run(run_dir: Path) -> list[dict[str, Any]]:
     """Read one logical run with reconciled outcomes and assurance."""
-    return reconcile_events(read_raw_run(run_dir))
+    return _reconcile(read_raw_run(run_dir), copy_events=False)[0]
 
 
 def read_raw_run(run_dir: Path) -> list[dict[str, Any]]:

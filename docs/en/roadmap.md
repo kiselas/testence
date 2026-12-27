@@ -1,5 +1,12 @@
 # Roadmap
 
+## [S8-419. Memory during ledger reads](../audits/2026-12-23/playwright-diagnostics/owned-rows.md)
+
+On two archived 1,000-test runs, loading metrics used 16 MB less peak
+working set. Timing reports used 11–13 MB less. All nine comparisons
+preserved the output. Next check whether malformed collection counts
+or node IDs can allow an invalid speed comparison.
+
 ## [S8-418. Reuse shard ends when building timing reports](../audits/2026-12-23/playwright-diagnostics/shard-ends.md)
 
 Gather profiles in the main timing loop and keep unmerged worker ends.

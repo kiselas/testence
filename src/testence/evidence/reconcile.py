@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from itertools import chain
 from typing import Any
 
@@ -301,6 +301,16 @@ def reconcile_with_ends(
     Preserve duplicate and missing shard boundaries for timing checks. A
     synthesized logical end is never evidence that a worker finished.
     """
+    return _reconcile(events, copy_events=True)
+
+
+def _reconcile(
+    events: list[dict[str, Any]],
+    *,
+    copy_events: bool,
+    observe: Callable[[dict[str, Any]], None] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Only readers owning freshly decoded rows may normalize them in place."""
     if not events:
         return [], []
 
@@ -326,7 +336,9 @@ def reconcile_with_ends(
     packs: dict[str, list[tuple[AttemptKey, dict[str, Any]]]] = defaultdict(list)
 
     for source in events:
-        event = dict(source)
+        if observe is not None:
+            observe(source)
+        event = dict(source) if copy_events else source
         kind = event.get("kind")
         if kind == "run.end":
             run_ends.append(event)

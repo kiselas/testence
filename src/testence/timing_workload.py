@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable
 from operator import itemgetter
 from statistics import median
-from typing import Any
+from typing import Any, NamedTuple
 
 from .timing_network import NetworkWorkload
 from .timing_polling import Polling
@@ -64,12 +64,70 @@ def _p95(samples: list[float]) -> float | None:
     return sorted(samples)[math.ceil(len(samples) * 0.95) - 1] if samples else None
 
 
+class _Collection(NamedTuple):
+    worker: str
+    errors: bool
+    selected: Any
+    nodeids: tuple[str, ...] | None
+
+
+class ShardSummary:
+    """Observe every original row, including workers with no run boundaries."""
+
+    def __init__(self) -> None:
+        self.issues: set[str] = set()
+        self.started: Counter[str] = Counter()
+        self.ended: Counter[str] = Counter()
+        self.collected: list[_Collection] = []
+        self.workers: set[str] = set()
+
+    def observe(self, event: Event) -> None:
+        worker = str(event.get("worker") or "controller")
+        self.workers.add(worker)
+        kind = event.get("kind")
+        if kind == "run.start":
+            self.started[worker] += 1
+        elif kind == "run.end":
+            self.ended[worker] += 1
+            if (
+                event.get("exit_code") != 0
+                or event.get("run_status") != "passed"
+                or event.get("collection_errors")
+                or event.get("synthetic")
+            ):
+                self.issues.add("unsuccessful_run")
+            if worker == "controller" and (
+                not _duration(event.get("duration_ms")) or not event["duration_ms"]
+            ):
+                self.issues.add("missing_wall_time")
+        elif kind == "collection.end":
+            names = event.get("nodeids")
+            self.collected.append(
+                _Collection(
+                    worker,
+                    bool(event.get("errors")),
+                    event.get("selected"),
+                    tuple(map(str, names)) if isinstance(names, list) else None,
+                )
+            )
+        elif kind in ("ledger.damage", "worker.crash", "testplan.unresolved"):
+            self.issues.add("incomplete_run")
+
+
 def describe(raw: list[Event], events: list[Event]) -> dict[str, Any]:
     """Keep the original shard ends as well as the reconciled assurance verdicts."""
-    issues = set()
-    started: Counter[str] = Counter()
-    ended: Counter[str] = Counter()
-    collected = []
+    shards = ShardSummary()
+    for event in raw:
+        shards.observe(event)
+    return describe_shards(shards, events)
+
+
+def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]:
+    issues = shards.issues.copy()
+    collected = shards.collected
+    if any(shards.started[w] != 1 or shards.ended[w] != 1 for w in shards.workers | {"controller"}):
+        issues.add("incomplete_shards")
+    executors = shards.workers - {"controller"} or {"controller"}
     attempts = []
     pages = []
     starts = []
@@ -88,33 +146,6 @@ def describe(raw: list[Event], events: list[Event]) -> dict[str, Any]:
     # enters the fingerprint, never the worker or the run-specific proof ID.
     active: dict[str, tuple[tuple[Any, ...], dict[str, str]]] = {}
     verified = required = confirmed = 0
-    workers = set()
-    for event in raw:
-        worker = str(event.get("worker") or "controller")
-        workers.add(worker)
-        kind = event.get("kind")
-        if kind == "run.start":
-            started[worker] += 1
-        elif kind == "run.end":
-            ended[worker] += 1
-            if (
-                event.get("exit_code") != 0
-                or event.get("run_status") != "passed"
-                or event.get("collection_errors")
-                or event.get("synthetic")
-            ):
-                issues.add("unsuccessful_run")
-            if worker == "controller" and (
-                not _duration(event.get("duration_ms")) or not event["duration_ms"]
-            ):
-                issues.add("missing_wall_time")
-        elif kind == "collection.end":
-            collected.append((worker, event))
-        elif kind in ("ledger.damage", "worker.crash", "testplan.unresolved"):
-            issues.add("incomplete_run")
-    if any(started[w] != 1 or ended[w] != 1 for w in workers | {"controller"}):
-        issues.add("incomplete_shards")
-    executors = workers - {"controller"} or {"controller"}
     for e in events:
         kind = e.get("kind")
         if kind in {
@@ -283,15 +314,14 @@ def describe(raw: list[Event], events: list[Event]) -> dict[str, Any]:
         issues.add("duplicate_test_or_variant")
     if verified != len(ids) or required != confirmed:
         issues.add("assurance_gap")
-    if Counter(w for w, _ in collected) != Counter(executors):
+    if Counter(c.worker for c in collected) != Counter(executors):
         issues.add("incomplete_collection")
-    for _, event in collected:
-        names = event.get("nodeids")
+    for collection in collected:
         if (
-            event.get("errors")
-            or event.get("selected") != len(ids)
-            or not isinstance(names, list)
-            or Counter(map(str, names)) != nodeids
+            collection.errors
+            or collection.selected != len(ids)
+            or collection.nodeids is None
+            or Counter(collection.nodeids) != nodeids
         ):
             issues.add("collection_mismatch")
     return {
