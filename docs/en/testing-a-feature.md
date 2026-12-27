@@ -189,6 +189,13 @@ at least one matching read falls between its first and last, so `stability_ms` m
 shorter than `deadline_ms`; a window the deadline cannot hold raises `ValueError`
 before the mutation is sent.
 
+After two matches Testence can shorten the last `poll_ms` pause
+to start a closing read at the end of the window. That read is
+mandatory and must finish within `deadline_ms`. Allow time for the
+response and scheduling delays. For a 180 ms window, a 40 ms poll
+interval and instant responses, reads fall at 0, 40, 80, 120, 160 and
+180 ms.
+
 A deletion is proved with `ExpectedState.absent("the widget is deleted")`: a 404 that
 is not an HTML page and an empty JSON value (`[]`, `{}`, `null`) are then the
 observation, and a record that is still there is a failed assertion. A 401/403, an HTML

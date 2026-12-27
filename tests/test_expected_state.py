@@ -296,6 +296,75 @@ def test_window_needs_a_read_between_its_first_and_last(clock):
     assert observed.attempts == 3
 
 
+@pytest.mark.parametrize("origin", [0.0, 0.125, 1234567.89, 100000000.0])
+def test_last_pause_ends_at_the_window_after_a_middle_sample(clock, origin):
+    virtual = clock()
+    virtual.now = origin
+    reads = []
+
+    def read():
+        reads.append((virtual.now - origin) * 1000)
+        return _response(_state())
+
+    result = observe_expected_state(read, _expected(stability_ms=180), deadline_ms=300, poll_ms=40)
+    assert result.outcome == "passed"
+    assert result.attempts == result.stable_reads == 6
+    assert reads == pytest.approx([0, 40, 80, 120, 160, 180], abs=0.001)
+    assert result.stable_ms >= 180
+
+
+def test_window_counts_read_time_without_dropping_the_last_read(clock):
+    virtual = clock()
+    reads = []
+
+    def read():
+        reads.append(virtual.now * 1000)
+        virtual.now += 0.010
+        return _response(_state())
+
+    result = observe_expected_state(read, _expected(stability_ms=75), deadline_ms=120, poll_ms=40)
+    assert reads == pytest.approx([0, 50, 85])
+    assert result.outcome == "passed"
+    assert result.stable_ms == pytest.approx(85)
+    assert result.elapsed_ms == pytest.approx(95)
+
+
+@pytest.mark.parametrize("last", ["rollback", "unavailable", "late"])
+def test_closing_read_must_still_match_inside_the_deadline(clock, last):
+    virtual = clock()
+    reads = []
+
+    def read():
+        reads.append(virtual.now * 1000)
+        if len(reads) >= 3:
+            if last == "rollback":
+                return _response(_state(state="rolled-back"))
+            if last == "unavailable":
+                raise TimeoutError
+            virtual.now += 0.025
+        return _response(_state())
+
+    result = observe_expected_state(read, _expected(stability_ms=75), deadline_ms=90, poll_ms=40)
+    assert reads[:3] == pytest.approx([0, 40, 75])
+    assert result.outcome == ("failed" if last == "rollback" else "inconclusive")
+    assert result.stable_reads == result.stable_ms == 0
+
+
+def test_a_mismatch_moves_the_entire_window_to_the_next_match(clock):
+    virtual = clock()
+    reads = []
+
+    def read():
+        reads.append(virtual.now * 1000)
+        return _response(_state(revision=1 if len(reads) == 3 else 2))
+
+    result = observe_expected_state(read, _expected(stability_ms=75), deadline_ms=225, poll_ms=40)
+    assert reads == pytest.approx([0, 40, 75, 115, 155, 190])
+    assert result.outcome == "passed"
+    assert result.attempts == 6 and result.stable_reads == 3
+    assert result.stable_ms >= 75
+
+
 def test_point_in_time_state_read_after_the_deadline_still_passes(clock):
     clock(40)
     responses = iter([_response(_state(revision=1)), _response(_state())])

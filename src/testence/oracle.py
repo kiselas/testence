@@ -526,7 +526,15 @@ def _observe_expected_state(
                     stable_reads = 0
         if now >= deadline:
             break
-        time.sleep(min(poll_ms / 1_000, max(0.0, deadline - now)))
+        pause = min(poll_ms / 1_000, deadline - now)
+        if stable_reads >= 2 and stable_since is not None:
+            # Keep the middle sample. If the next pause would cross the
+            # window end, wake there for the closing read. Round upwards so
+            # subtracting a large monotonic origin cannot undershoot the span.
+            edge = stable_since + expected.stability_ms / 1_000
+            if now < edge < now + pause:
+                pause = min(pause, math.nextafter(edge, math.inf) - now)
+        time.sleep(pause)
     if stable_since is not None:
         last_reason = f"state did not remain stable for {expected.stability_ms}ms"
         outcome = "inconclusive"

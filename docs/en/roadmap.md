@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-460 · Last polling pause
+
+[After a middle sample](../audits/2026-12-23/collection-guard/window-pause.md)
+the final pause can stop at the edge of the window. Keep the closing
+read and deadline. Compare real time and call counts for aligned and
+unaligned windows before claiming a speedup.
+
 ## S8-459 · Evidence for stability windows
 
 [The final matching sequence](../audits/2026-12-23/collection-guard/persistence-window.md)
