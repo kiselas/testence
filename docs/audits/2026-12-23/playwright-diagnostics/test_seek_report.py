@@ -1,7 +1,7 @@
 """Receipt controls, fabricated clocks only. No timing claims."""
 
 import pytest
-from seek_report import partition, schedule
+from seek_report import marker, partition, schedule
 
 MS = 1_000_000
 
@@ -57,6 +57,12 @@ def test_partition_ends_at_first_attempt():
         polls=2,
         lag=46,
         next_floor=9,
+        after_marker_min=15,
+        after_marker_max=23,
+        gap_after_min=9,
+        gap_after_max=17,
+        retry_after_min=0,
+        retry_after_max=0,
     )
     assert sum(part[k] for k in ("setup", "checks", "resolution", "gap")) == part["seek"]
 
@@ -64,6 +70,77 @@ def test_partition_ends_at_first_attempt():
 @pytest.mark.parametrize("lag", [0, 10, 37, 50, 55, 90])
 def test_no_gap_claim_when_bounds_touch_an_observation(lag):
     assert partition(*example(), lag)["next_floor"] is None
+
+
+@pytest.mark.parametrize(
+    ("lag", "search", "gaps"),
+    [
+        (0, (0, 0), (0, 0)),
+        (26, (0, 3), (0, 0)),
+        (37, (6, 14), (0, 8)),
+        (55, (24, 32), (18, 21)),
+        (90, (34, 34), (21, 21)),
+    ],
+)
+def test_clip_partial_overlap_to_the_search_and_the_actual_gap(lag, search, gaps):
+    part = partition(*example(), lag)
+    assert (part["after_marker_min"], part["after_marker_max"]) == search
+    assert (part["gap_after_min"], part["gap_after_max"]) == gaps
+
+
+def test_add_only_disjoint_pauses_after_the_marker():
+    row, driver = example()
+    row["polls"].insert(
+        1, dict(start=10 * MS, pre=11 * MS, checked=12 * MS, end=16 * MS, kind="retry", checks=1)
+    )
+    part = partition(row, driver, 46)
+    assert part["next_floor"] is None
+    assert (part["gap_after_min"], part["gap_after_max"]) == (9, 13)
+    assert part["gap"] == 15
+
+
+def test_interval_is_independent_of_driver_origin_and_rounds_outwards():
+    _, driver = example()
+    shift = 2**53 - 100 * MS
+    for event in driver["events"]:
+        event[1] += shift
+    result = marker(driver, 46.0000005)
+    assert result.earliest == shift + 12 * MS - 1
+    assert result.latest == shift + 20 * MS
+    assert result.overlap(result.begin, result.attempt) == (15 * MS, 23 * MS + 1)
+
+
+@pytest.mark.parametrize(("lag", "retry"), [(0, (0, 0)), (18, (2, 8)), (46, (10, 10))])
+def test_release_inside_pointer_retries_is_separate_from_search(lag, retry):
+    row, driver = example()
+    driver["events"][3:3] = [
+        ["disabled", 37 * MS],
+        ["retry", 38 * MS],
+        ["check", 41 * MS],
+        ["disabled", 42 * MS],
+        ["retry", 43 * MS],
+        ["check", 50 * MS],
+    ]
+    part = partition(row, driver, lag)
+    assert (part["retry_after_min"], part["retry_after_max"]) == retry
+    if lag == 18:
+        assert part["after_marker_max"] == part["gap_after_max"] == 0
+
+
+@pytest.mark.parametrize("index", range(8))
+def test_reject_float_aliases_of_every_driver_mark(index):
+    row, driver = example()
+    driver["events"][index][1] = float(driver["events"][index][1])
+    with pytest.raises(AssertionError):
+        partition(row, driver, 46)
+
+
+@pytest.mark.parametrize("index", [2, 3, 6])
+def test_missing_intermediate_mark_does_not_establish_a_click(index):
+    _, driver = example()
+    driver["events"].pop(index)
+    with pytest.raises(AssertionError):
+        marker(driver, 46)
 
 
 @pytest.mark.parametrize("lag", [True, -1, None, float("inf"), float("nan"), 30000])

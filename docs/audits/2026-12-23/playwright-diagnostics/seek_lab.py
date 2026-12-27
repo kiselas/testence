@@ -36,6 +36,7 @@ def capture(folder, mode):
                     if delay == "enable":
                         r = page.evaluate("window.receipt")
                         assert r["available"] is not None and r["event"] >= r["available"]
+                        row["after_enable_ms"] = r["event"] - r["available"]
                     rows.append(row)
         finally:
             engine.stop()
@@ -74,6 +75,19 @@ def inspect(folder, mode, rows):
         assert item["seek"] == cost["seek"] / 1e6
         if delay == "enable":
             assert marks["disabled"] and marks["retry"]
+            # The link was in the DOM before it became enabled. Measure the
+            # second marker separately, outside the mount-delay aggregate.
+            lag = entry["after_enable_ms"]
+            assert 0 <= lag <= entry["lag_ms"]
+            released = partition(row, wire, lag)
+            print(
+                folder.name,
+                "enable to input, ms",
+                lag,
+                "retry-to-check overlap, ms",
+                released["retry_after_min"],
+                released["retry_after_max"],
+            )
         if i and type(delay) is int:
             item["total"] = entry["total_ms"]
             data[delay] = item

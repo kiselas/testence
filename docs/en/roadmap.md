@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-462 · Click phase attribution
+
+[Bound the interval after the DOM marker](../audits/2026-12-23/playwright-diagnostics/click-intervals.md)
+inside the initial search, its polling gaps and subsequent pointer retries.
+All 144 menu entries had one pointer attempt. Prioritize lookup gaps
+and compare time through the next screen's enabled button.
+
 ## S8-461 · Private fingerprints within a form
 
 [Reuse the original field locator](../audits/2026-12-23/playwright-diagnostics/scoped-field.md)

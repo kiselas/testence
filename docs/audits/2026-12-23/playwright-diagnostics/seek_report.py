@@ -2,6 +2,7 @@
 
 import json
 import sys
+from dataclasses import dataclass
 from math import ceil, isfinite
 from pathlib import Path
 from statistics import median
@@ -28,6 +29,67 @@ def schedule(row, mode):
     assert [number(x) for x in row["used"]] == (normal if mode == "native" else dense)
 
 
+@dataclass(frozen=True)
+class Marker:
+    """Conditional bounds in driver nanoseconds. Never compare clock origins."""
+
+    begin: int
+    attempt: int
+    dispatch: int
+    earliest: int
+    latest: int
+    retries: tuple[tuple[int, int], ...]
+
+    def overlap(self, start: int, stop: int) -> tuple[int, int]:
+        """Time in [start, stop] after the marker, clipped to that interval."""
+        assert self.begin <= start <= stop <= self.dispatch
+        return max(0, stop - max(start, self.latest)), max(0, stop - max(start, self.earliest))
+
+    def retry_overlap(self) -> tuple[int, int]:
+        """Only retry-to-check gaps after the first pointer attempt."""
+        low = high = 0
+        for start, stop in self.retries:
+            a, b = self.overlap(start, stop)
+            low += a
+            high += b
+        return low, high
+
+
+def marker(driver, lag) -> Marker:
+    """Bracket one trusted click inside its input call, allowing 1 ms per DOM timestamp."""
+    assert driver["safe"] is True and number(driver["id"]) > 0
+    events = driver["events"]
+    assert events and events[0][0] == "begin" and events[-1][0] == "end"
+    previous = None
+    last = 0
+    marks: dict[str, int] = {}
+    retries = []
+    for kind, ns in events:
+        assert number(ns) >= last and ns > 0
+        if previous is not None:
+            assert previous in clicks.NEXT and kind in clicks.NEXT[previous]
+            if previous == "retry":
+                retries.append((last, ns))
+        if kind in ("begin", "attempt", "input", "done"):
+            assert kind not in marks
+            marks[kind] = ns
+        previous, last = kind, ns
+    assert set(marks) == {"begin", "attempt", "input", "done"}
+    assert type(lag) in (float, int) and 0 <= lag < 30000 and isfinite(lag)
+    # Round the duration outwards before subtracting it from a large integer clock.
+    numerator, denominator = lag.as_integer_ratio()
+    low, rest = divmod(numerator * 1_000_000, denominator)
+    high = low + int(bool(rest))
+    return Marker(
+        marks["begin"],
+        marks["attempt"],
+        marks["input"],
+        marks["input"] - high - 2_000_000,
+        marks["done"] - low + 2_000_000,
+        tuple(retries),
+    )
+
+
 def partition(row, driver, lag):
     """Split only the interval ending at the first pointer attempt."""
     assert row["ok"] is True and driver["safe"] is True
@@ -37,17 +99,12 @@ def partition(row, driver, lag):
         "end",
         number(row["end"]),
     ]
-    (attempt,) = [t for k, t in events if k == "attempt"]
+    window = marker(driver, lag)
+    attempt = window.attempt
     assert number(row["attempt"]) == attempt
-    # The trusted event should be delivered within the logged input call.
-    (dispatch,) = [t for k, t in events if k == "input"]
-    (done,) = [t for k, t in events if k == "done"]
-    assert row["begin"] <= attempt <= dispatch <= done <= row["end"]
-    assert type(lag) in (float, int) and isfinite(lag) and 0 <= lag < 30000
-    # DOM marker to trusted click is a duration in renderer time. Allow
-    # 1 ms at each end for renderer timestamp precision.
-    earliest = dispatch - (lag + 2) * 1e6
-    latest = done - (lag - 2) * 1e6
+    after_low, after_high = window.overlap(window.begin, attempt)
+    retry_low, retry_high = window.retry_overlap()
+    gap_low = gap_high = 0
     polls = row["polls"]
     assert type(polls) is list and polls
     previous = row["begin"]
@@ -62,8 +119,11 @@ def partition(row, driver, lag):
         else:
             gap += start - previous
             timers += row["used"][min(i - 1, len(row["used"]) - 1)]
-            if previous < earliest and latest < start:
-                next_floor = (start - latest) / 1e6
+            lower, upper = window.overlap(previous, start)
+            gap_low += lower
+            gap_high += upper
+            if previous < window.earliest and window.latest < start:
+                next_floor = lower / 1e6
         if i + 1 == len(polls):
             assert poll["kind"] == "return" and checked <= attempt <= end
             stop = attempt
@@ -75,6 +135,7 @@ def partition(row, driver, lag):
         previous = end
     seek = attempt - row["begin"]
     assert setup + checks + resolution + gap == seek
+    assert 0 <= gap_low <= gap_high <= gap and gap_low <= after_low and gap_high <= after_high
     return dict(
         seek=seek / 1e6,
         setup=setup / 1e6,
@@ -86,6 +147,12 @@ def partition(row, driver, lag):
         polls=len(polls),
         lag=lag,
         next_floor=next_floor,
+        after_marker_min=after_low / 1e6,
+        after_marker_max=after_high / 1e6,
+        gap_after_min=gap_low / 1e6,
+        gap_after_max=gap_high / 1e6,
+        retry_after_min=retry_low / 1e6,
+        retry_after_max=retry_high / 1e6,
     )
 
 
@@ -134,6 +201,12 @@ def summarize(label, rows):
         "lag",
         "cpu",
         "next_floor",
+        "after_marker_min",
+        "after_marker_max",
+        "gap_after_min",
+        "gap_after_max",
+        "retry_after_min",
+        "retry_after_max",
     ):
         values = sorted(r[field] for r in rows if r[field] is not None)
         if values:
