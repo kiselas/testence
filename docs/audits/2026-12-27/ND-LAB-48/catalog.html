@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>#catalog {display:grid;grid-template-columns:repeat(10,110px)}
+#catalog button {width:105px;height:28px}</style>
+<label>Order<input></label>
+<button id="save">Save</button>
+<output data-testid="message">Pending</output>
+<output data-testid="selection">Empty</output>
+<div id="catalog"></div>
+<script>
+const catalog = document.querySelector('#catalog'), input = document.querySelector("input");
+const picks = [];
+let inserted, start, delay, down;
+function populate() {
+    const rows = document.createDocumentFragment();
+    for (let i=0;i<100;i++) {
+        const row = document.createElement('div'), button = document.createElement('button');
+        row.className = 'dish' + i;
+        button.textContent = 'Add ' + i;
+        row.appendChild(button);
+        rows.appendChild(row);
+        button.onpointerdown = e => { if (e.isTrusted) down = performance.now(); };
+        button.onclick = e => {
+            if (!e.isTrusted || !down) return;
+            const click = performance.now();
+            picks.push(i);
+            button.disabled = true;
+            document.querySelector('[data-testid=selection]').textContent = picks.join(',');
+            if (CAPTURE) console.debug("__LAB44_FRAMES__", JSON.stringify({
+                trusted: e.isTrusted, visible: document.visibilityState === 'visible',
+                down, click, ticks:[i,inserted,start,delay]
+            }));
+            down = null;
+        };
+    }
+    catalog.appendChild(rows);
+    inserted = performance.now();
+}
+if (EAGER) populate();
+input.addEventListener("input", e => {
+    if (!e.isTrusted || start !== undefined) throw Error("unexpected input");
+    start = performance.now();
+    const number = Number(input.value.split('-')[1]);
+    delay = EAGER ? 0 : [18,36,70][number%3];
+    if (delay) setTimeout(populate, delay);
+});
+document.querySelector('#save').onclick = async e => {
+    if (!e.isTrusted) return;
+    const response = await fetch('/save', {method:'POST', body:input.value,
+        headers:{"X-Selection":picks.join(',')}});
+    if (response.ok) document.querySelector('[data-testid=message]').textContent = 'Saved';
+};
+</script>

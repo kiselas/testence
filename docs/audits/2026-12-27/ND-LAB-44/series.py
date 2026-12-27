@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 
-def run(root, modes, pairs):
+def run(root, modes, pairs, *, driver=Path(__file__).with_name("driver.py")):
     root.mkdir()
     target = None
     samples = {m: [] for m in modes}
@@ -21,7 +21,7 @@ def run(root, modes, pairs):
                     [
                         sys.executable,
                         "-B",
-                        str(Path(__file__).with_name("driver.py")),
+                        str(driver),
                         str(path),
                         mode,
                     ],
