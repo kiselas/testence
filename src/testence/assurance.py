@@ -215,7 +215,6 @@ def _row_proof(
         or start.get("operation") != {**op, "dispatch": "not_called"}
         or not isinstance(start.get("step"), str)
         or not start["step"]
-        or end.get("children") != 0
         or any(e.get("step") != start["step"] for e in (*checks, end))
     ):
         return False
@@ -368,7 +367,8 @@ def _ui_steps(
     steps: dict[str, dict[str, Any]] = {}
     grouped: dict[str, dict[str, Any]] = {}
     tables: dict[str, dict[str, Any]] = {}
-    stack: list[tuple[dict[str, Any], list[dict[str, Any]], int]] = []
+    stack: list[tuple[dict[str, Any], list[dict[str, Any]], int, int]] = []
+    started = 0
     writes = 0
     planned = False
     for event in events:
@@ -404,11 +404,12 @@ def _ui_steps(
             ) != len(grouped) + len(tables):
                 return {}
         elif kind == "step.start":
-            stack.append((event, [], writes))
+            started += 1
+            stack.append((event, [], writes, started))
         elif kind == "assertion" and stack:
             stack[-1][1].append(event)
         elif kind == "step.end" and stack:
-            start, observations, initial = stack.pop()
+            start, observations, initial, ordinal = stack.pop()
             # Include writes after the observation and inside nested steps.
             destination = steps if writes == initial else interrupted
             if destination is None:
@@ -416,7 +417,27 @@ def _ui_steps(
             op = event.get("operation")
             if not isinstance(op, dict):
                 continue
+            # Direct callers have no attempt index. A malformed member
+            # invalidates the whole observation, including its siblings.
+            if not single_attempt and any(assertion_errors(e) for e in observations):
+                continue
             if op.get("method") == "expect_together":
+                # The declared child count alone cannot exclude a nested
+                # operation between two supposedly simultaneous checks.
+                if (
+                    started != ordinal
+                    or type(event.get("children")) is not int
+                    or event["children"] != 0
+                ):
+                    if rejected is not None:
+                        group_error = (
+                            "nested step inside simultaneous UI check"
+                            if started != ordinal
+                            else "invalid child count for simultaneous UI check"
+                        )
+                        for observation in observations:
+                            rejected[observation["assertion_id"]] = group_error
+                    continue
                 if _row_proof(start, event, observations, grouped, single_attempt=single_attempt):
                     for observation in observations:
                         destination[observation["assertion_id"]] = start
@@ -514,24 +535,27 @@ def _ui_steps(
 
 
 def assertion_errors(event: dict[str, Any]) -> list[str]:
-    required = (
-        "assertion_id",
-        "claim_id",
-        "oracle_kind",
-        "outcome",
-        "expected",
-        "actual",
-        "source",
-    )
-    errors = [field for field in required if field not in event]
-    if event.get("outcome") not in ASSERTION_OUTCOMES:
-        errors.append("outcome")
-    if event.get("oracle_kind") not in ASSERTION_ORACLES:
-        errors.append("oracle_kind")
-    for field in ("assertion_id", "claim_id", "source"):
-        if field in event and (not isinstance(event[field], str) or not event[field]):
+    """Return field names only, in deterministic order, for any JSON payload."""
+    errors = []
+    # Explicit JSON null is a possible oracle value. Absence is not.
+    if "actual" not in event:
+        errors.append("actual")
+    for field in ("assertion_id", "claim_id"):
+        value = event.get(field)
+        if not isinstance(value, str) or not value or value.isspace():
             errors.append(field)
-    return sorted(set(errors))
+    if "expected" not in event:
+        errors.append("expected")
+    oracle = event.get("oracle_kind")
+    if not isinstance(oracle, str) or oracle not in ASSERTION_ORACLES:
+        errors.append("oracle_kind")
+    outcome = event.get("outcome")
+    if not isinstance(outcome, str) or outcome not in ASSERTION_OUTCOMES:
+        errors.append("outcome")
+    source = event.get("source")
+    if not isinstance(source, str) or not source or source.isspace():
+        errors.append("source")
+    return errors
 
 
 def assertion_inventory(
@@ -624,9 +648,13 @@ def index_attempt(
             aid = event.get("assertion_id")
             if not isinstance(aid, str) or not aid or aid in observed:
                 issue = "duplicate or missing assertion ID"
-            elif event.get("outcome") not in ("passed", "failed", "inconclusive"):
-                issue = "invalid assertion outcome"
-            key = str(aid or "")
+            elif errors := assertion_errors(event):
+                issue = (
+                    "invalid assertion outcome"
+                    if errors == ["outcome"]
+                    else "invalid assertion event field(s): " + ", ".join(errors)
+                )
+            key = aid if isinstance(aid, str) else ""
             observed.setdefault(key, []).append(event)
             if issue:
                 invalid.add(key)
@@ -676,7 +704,8 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
         observed, invalid, integrity = {}, set(), None
         for event in events:
             if event.get("kind") == "assertion":
-                observed.setdefault(str(event.get("assertion_id") or ""), []).append(event)
+                aid = event.get("assertion_id")
+                observed.setdefault(aid if isinstance(aid, str) else "", []).append(event)
     unknown = [key or "<missing>" for key in observed if key not in declared]
 
     missing = sorted(set(inventory) - set(observed))

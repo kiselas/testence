@@ -232,6 +232,17 @@ of an operation. The field has no effect on execution or assurance.
 
 ## Execution and assurance
 
+Bound assertions must carry all seven fields in the assertion row above,
+including when a report is built directly from events in memory. Assertion
+and claim IDs and the source must be nonblank strings. A JSON null oracle
+value is distinct from an absent field. The declared oracle can impose
+additional checks on the value. A malformed observation cannot establish
+a verified result or a product violation.
+
+For `expect_together`, every member must come from the same leaf step.
+Its end must declare integer `children=0` and there must be no nested
+step starts inside it. A surrounding scenario step is allowed.
+
 For `observe_together` and `expect_table` in `test.waits.by_op`, optional `conditions` partitions
 only the calls that returned successfully. The engine can read a document
 without finding all expected fields. Each call contributes its count and

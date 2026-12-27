@@ -3,6 +3,9 @@
 import pytest
 
 from testence import assurance
+from testence.evidence.events import Event
+from testence.evidence.reader import _event_issues
+from testence.export import LoadedRun
 from tests.test_assurance import _assertion, _events
 
 
@@ -41,15 +44,15 @@ def _ui(group):
     )
     specs, checks = [], []
     for name in ("Shop", "Dish") if group else ("Dish",):
-        spec = dict(id=name, claim_id="menu", oracle="ui", required=True)
-        expected = {"target": target}
+        spec: dict[str, object] = dict(id=name, claim_id="menu", oracle="ui", required=True)
+        expected: dict[str, object] = {"target": target}
         actual = {"target": target, "visible": True}
         if group:
             op["together"] = "page"
             heading = f"role='heading' name={name!r}"
             rule = dict(together="page", target=heading, check="expect_text")
             spec.update(expected=name, simultaneous=rule)
-            expected = dict(rule, text=name, exact=True, unique=True)
+            expected = {**rule, "text": name, "exact": True, "unique": True}
             actual = dict(target=heading, matched=True, unique=True)
         specs.append(spec)
         checks.append(
@@ -182,3 +185,116 @@ def test_in_window_write_after_observation_is_still_disqualifying(group):
     assert state["assurance"] == "unverified"
     assert state["observed_required_assertions"] == 0
     assert any("unexpected test API request" in reason for reason in state["assurance_reasons"])
+
+
+@pytest.mark.parametrize("outcome", ["passed", "failed", "inconclusive"])
+@pytest.mark.parametrize(
+    "field", ["assertion_id", "claim_id", "oracle_kind", "outcome", "expected", "actual", "source"]
+)
+def test_missing_field_cannot_support_a_decisive_api_verdict(field, outcome):
+    events = _events(_assertion(outcome))
+    del events[1][field]
+    assert assurance.assertion_errors(events[1]) == [field]
+    state = assurance.evaluate_attempt(events, events[-1])
+    assert state["assurance"] == "unverified"
+    assert state["required_assertions"] == 1
+    assert state["observed_required_assertions"] == 0
+    (test,) = LoadedRun.from_events(events).tests
+    assert test.status == "passed" and test.assurance == "unverified"
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("outcome", ["private"]),
+        ("outcome", {"private": True}),
+        ("oracle_kind", ["private"]),
+        ("oracle_kind", {"private": True}),
+        ("assertion_id", ["private"]),
+        ("source", {"private": True}),
+        ("assertion_id", "  "),
+        ("claim_id", "\t"),
+        ("source", "\n"),
+    ],
+)
+def test_malformed_assertion_is_rejected_at_each_boundary_without_echoing_values(field, value):
+    check = _assertion()
+    check[field] = value
+    with pytest.raises(ValueError) as error:
+        Event(kind="assertion", run="r-proof", payload=check)
+    assert str(error.value) == f"invalid assertion event field(s): {field}"
+    events = _events(check)
+    issues, _ = _event_issues(events)
+    assert [(issue.code, issue.detail) for issue in issues] == [
+        ("invalid_assertion", f"assertion has invalid field(s): {field}")
+    ]
+    state = assurance.evaluate_attempt(events, events[-1])
+    assert state["assurance"] == "unverified" and state["observed_required_assertions"] == 0
+    assert "private" not in repr(state)
+    if field == "assertion_id":
+        events[0]["assertions"] = []
+        unbound = assurance.evaluate_attempt(events, events[-1])
+        assert unbound["assurance"] == "unverified" and "private" not in repr(unbound)
+
+
+def test_explicit_null_oracle_values_are_present_and_missing_fields_are_reported_once():
+    check = dict(_assertion(), expected=None, actual=None)
+    events = _events(check)
+    assert not assurance.assertion_errors(check)
+    assert assurance.evaluate_attempt(events, events[-1])["assurance"] == "verified"
+    assert assurance.assertion_errors({}) == [
+        "actual",
+        "assertion_id",
+        "claim_id",
+        "expected",
+        "oracle_kind",
+        "outcome",
+        "source",
+    ]
+
+
+@pytest.mark.parametrize("group,index", [(False, 2), (True, 2), (True, 3)])
+@pytest.mark.parametrize("source", ["", " ", None, False])
+def test_missing_ui_source_invalidates_all_members_of_the_same_read(group, index, source):
+    events = _ui(group)
+    events[index]["source"] = source
+    assert not assurance.ui_steps(events)
+    state = assurance.evaluate_attempt(events, events[-1])
+    assert state["assurance"] == "unverified"
+    assert state["required_assertions"] == (2 if group else 1)
+    assert state["observed_required_assertions"] == 0
+    assert "invalid assertion event field(s): source" in state["assurance_reasons"]
+
+
+@pytest.mark.parametrize("count", [False, 0.0, "0", None, 1])
+def test_group_requires_a_literal_zero_child_count(count):
+    events = _ui(True)
+    events[-2]["children"] = count
+    assert not assurance.ui_steps(events)
+    state = assurance.evaluate_attempt(events, events[-1])
+    assert state["assurance"] == "unverified" and state["observed_required_assertions"] == 0
+    assert "Dish: invalid child count for simultaneous UI check" in state["assurance_reasons"]
+
+
+@pytest.mark.parametrize("position", [2, 3, 4])
+def test_zero_child_count_cannot_hide_a_nested_step_inside_a_group(position):
+    events = _ui(True)
+    begin = dict(events[1], step="s2")
+    finish = dict(events[-2], step="s2")
+    for edge in (begin, finish):
+        edge.pop("operation")
+    events[position:position] = [begin, finish]
+    assert events[-2]["children"] == 0
+    assert not assurance.ui_steps(events)
+    state = assurance.evaluate_attempt(events, events[-1])
+    assert state["assurance"] == "unverified" and state["observed_required_assertions"] == 0
+    assert "Shop: nested step inside simultaneous UI check" in state["assurance_reasons"]
+
+    # A wrapper around a real leaf read is allowed.
+    del events[position : position + 2]
+    finish["children"] = 1
+    events.insert(1, begin)
+    events.insert(-1, finish)
+    assert set(assurance.ui_steps(events)) == {"Shop", "Dish"}
+    state = assurance.evaluate_attempt(events, events[-1])
+    assert state["assurance"] == "verified" and state["observed_required_assertions"] == 2

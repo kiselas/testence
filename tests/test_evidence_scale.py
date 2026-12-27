@@ -1,7 +1,9 @@
 """Known-value masking stays equivalent across a long series of independent sessions."""
 
 import json
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 from urllib.parse import quote, quote_plus
 
 import pytest
@@ -24,7 +26,7 @@ def test_listener_uses_the_single_serialized_ledger_line(tmp_path, monkeypatch, 
     with EvidenceWriter(
         tmp_path, run_id="single", deferred=deferred, redact_values=["synthetic-private"]
     ) as writer:
-        received = []
+        received: list[dict[str, Any]] = []
         writer.add_listener(received.append)
         event = writer.emit("note", values=["строка\nвторая", "synthetic-private", {"ok": True}])
         assert calls == [event.seq]
@@ -39,7 +41,7 @@ def test_listener_uses_the_single_serialized_ledger_line(tmp_path, monkeypatch, 
 
 def test_failing_listener_cannot_change_another_listeners_outcome(tmp_path):
     with EvidenceWriter(tmp_path, run_id="isolation") as writer:
-        received = []
+        received: list[dict[str, Any]] = []
 
         def faulty(document):
             document["result"]["ok"] = True
@@ -57,7 +59,7 @@ def test_failing_listener_cannot_change_another_listeners_outcome(tmp_path):
 
 def test_listener_can_emit_nested_event_without_replacing_outer_line(tmp_path):
     with EvidenceWriter(tmp_path, run_id="nested") as writer:
-        seen = []
+        seen: list[dict[str, Any]] = []
 
         def nest(event):
             if event["text"] == "outer":
@@ -77,17 +79,17 @@ def test_inventory_is_losslessly_referenced_only_inside_its_attempt(tmp_path, de
     writer = EvidenceWriter(
         tmp_path, run_id="proof", deferred=deferred, redact_values=["private-key"]
     )
-    emitted = []
+    emitted: list[dict[str, Any]] = []
     writer.add_listener(emitted.append)
     test = "test_save"
-    first = [{"id": "a.1", "expected": "private-key"}]
+    first: list[Mapping[str, Any]] = [{"id": "a.1", "expected": "private-key"}]
     writer.bind_test(test, assertions=first, claims=["saved"], plan_digest="sha256:example")
     before = writer.emit("note", test=test).payload
     start = writer.emit("test.start", test=test).payload
     assert before == start and "private-key" not in json.dumps(start)
     assert start["assertions"][0]["id"] == "a.1"
     for kind in ("step.start", "step.end", "note", "assertion"):
-        data = {"detail": "still recorded"}
+        data: dict[str, str | bool] = {"detail": "still recorded"}
         if kind == "assertion":
             data.update(
                 assertion_id="a.1",
@@ -235,7 +237,7 @@ def test_bound_fields_match_whole_event_redaction(tmp_path, hide_claims):
         plan_digest="digest",
         pytest_nodeid=alias,
     )
-    emitted = []
+    emitted: list[dict[str, Any]] = []
     writer.add_listener(emitted.append)
 
     def check(**payload):
@@ -315,7 +317,7 @@ def test_bound_label_and_plan_match_fresh_masking(tmp_path, deferred, hidden):
     test = f"test_order.py::test_menu[{quote(secret)}][user@example.org][{'x' * 520}]"
     alias = test + "@shared"
     original = {"id": "menu", "path": f"specs/{secret}.md", "title": "user@example.org"}
-    emitted = []
+    emitted: list[dict[str, Any]] = []
     with EvidenceWriter(
         tmp_path, worker="gw1", redaction_policy=policy, deferred=deferred
     ) as writer:

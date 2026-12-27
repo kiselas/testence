@@ -1,5 +1,12 @@
 # Roadmap
 
+## [S8-407. Assertion fields and simultaneous UI reads](../audits/2026-12-23/collection-guard/assertion-fields.md)
+
+Validate all seven assertion fields for in-memory evaluation and reject
+nested steps inside simultaneous checks. All 3,282 archived projections
+matched. Run the 51 new controls, measure total report cost and inspect
+nested actions during individual UI checks next.
+
 ## [S8-406. Ledger parsing and missing wait totals](../audits/2026-12-23/playwright-diagnostics/ledger-strings.md)
 
 Kept the current parser. A single pass with a temporary dictionary saved
