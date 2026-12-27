@@ -38,6 +38,12 @@ unverified. The report shows the call in the active attempt and the ledger
 retains its original fields. Unbound service calls outside attempts do not
 participate in proof evaluation.
 
+If a request names another active worker, Testence checks the writer and
+sequence in `event_id` against `seq` and the open attempt identified by both
+`proof_id` and `attempt_id`. When they agree, the call stays with its original
+attempt and the conflicting `worker` prevents verification. This grouping
+rule complements the manifest check.
+
 The controller also maintains `runs/<run>/manifest.json` with schema
 `testence/run-manifest/2`. It is replaced atomically after `run.start`,
 `collection.end`, and `run.end`; the complete checkpoint binds project/run identity,

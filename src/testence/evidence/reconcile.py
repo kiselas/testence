@@ -38,8 +38,35 @@ class RequestOwners:
         elif kind == "test.end":
             self.active.pop(str(event.get("worker")), None)
         elif kind == "api.request":
-            return self.active.get(str(event.get("worker")), event)
+            declared = self.active.get(str(event.get("worker")))
+            if declared is None:
+                return event
+            if len(self.active) > 1 and event.get("proof_id") != declared.get("proof_id"):
+                return self._conflicting_request(event, declared)
+            return declared
         return event
+
+    def _conflicting_request(
+        self, event: dict[str, Any], declared: dict[str, Any]
+    ) -> dict[str, Any]:
+        # A changed worker alone must not move a write into a neighbour's
+        # open attempt. Require both the writer's event ID and the attempt
+        # to agree before overriding the declared grouping.
+        event_id, seq = event.get("event_id"), event.get("seq")
+        if not isinstance(event_id, str) or type(seq) is not int or seq <= 0:
+            return declared
+        worker, _, number = event_id.rpartition(":")
+        origin = self.active.get(worker)
+        if (
+            origin is not None
+            and number == str(seq)
+            and event.get("proof_id")
+            and event["proof_id"] == origin.get("proof_id")
+            and event.get("attempt_id")
+            and event["attempt_id"] == origin.get("attempt_id")
+        ):
+            return origin
+        return declared
 
 
 _identity_parts = itemgetter("project_id", "case_id", "variant_id", "attempt_id")

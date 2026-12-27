@@ -265,6 +265,92 @@ def test_foreign_read_cannot_supply_ui_evidence(successful, key):
     )
 
 
+@pytest.mark.parametrize("kind", ["write", "read"])
+def test_worker_field_cannot_move_client_call_to_another_active_save(successful, kind):
+    root, events = successful
+    plan = load_plan(root / "plan.json")
+    header = next(e for e in events if e["kind"] == "run.start")
+    reference = _events(events)
+    second = _events(events, "stable")
+    other = reference[0]["worker"]
+    assert other != second[0]["worker"]
+    start = next(e for e in second if e["kind"] == "test.start")
+    left = next(i for i, e in enumerate(reference) if e["kind"] == "test.start") + 1
+    pos = next(i for i, e in enumerate(second) if e["kind"] == "persistence.write")
+    if kind == "write":
+        request = {
+            **start,
+            "seq": 9999,
+            "event_id": f"{start['worker']}:9999",
+            "kind": "api.request",
+            "method": "POST",
+            "url": "/repair",
+        }
+        second.insert(pos, request)
+    else:
+        request = next(e for e in second if e["kind"] == "api.request")
+        assert request["event_id"] == f"{start['worker']}:{request['seq']}"
+    rows = [header, *reference[:left], *second, *reference[left:]]
+    before = LoadedRun.from_events(rows)
+    before_ref = next(t for t in before.tests if t.nodeid.endswith("[reference]"))
+    assert before_ref.assurance == "verified"
+    index = rows.index(request)
+    changed = dict(request, worker=other)
+    rows[index] = changed
+    saved = deepcopy(changed)
+    run = LoadedRun.from_events(rows)
+    assert len(run.tests) == 2
+    assert next(t for t in run.tests if t.nodeid.endswith("[reference]")) == before_ref
+    stable = next(t for t in run.tests if t.nodeid.endswith("[stable]"))
+    message = "test API request belongs to a different attempt"
+    assert stable.status == "passed" and stable.assurance == "unverified"
+    assert message in stable.assurance_reasons
+    assert sum(step.step == "api.request" for step in stable.steps) == (3 if kind == "write" else 2)
+    existing = next(
+        e
+        for e in before.events
+        if e.get("event_id") == request["event_id"] and e.get("proof_id") == start["proof_id"]
+    )
+    existing["worker"] = other
+    for loaded in before, run:
+        errors = ui_plan_errors(loaded, plan)
+        assert any("[stable]" in reason and message in reason for reason in errors)
+        assert not any("[reference]" in reason for reason in errors)
+        if kind == "write":
+            assert any("a.stored" in r and "between click and fresh read" in r for r in errors)
+    assert changed == saved
+
+
+@pytest.mark.parametrize("damage", ["event_id", "proof_id", "attempt_id", "seq", "malformed"])
+def test_foreign_request_metadata_alone_does_not_override_active_worker(successful, damage):
+    from testence.evidence.reconcile import RequestOwners
+
+    _, events = successful
+    starts = [e for e in events if e["kind"] == "test.start"]
+    owner = RequestOwners().owner
+    first, other = starts[:2]
+    assert first["worker"] != other["worker"]
+    owner(first)
+    owner(other)
+    request = {
+        **first,
+        "kind": "api.request",
+        "event_id": f"{other['worker']}:123",
+        "seq": 123,
+        "proof_id": other["proof_id"],
+        "attempt_id": other["attempt_id"],
+    }
+    if damage == "event_id":
+        request["event_id"] = f"{first['worker']}:123"
+    elif damage == "malformed":
+        request["event_id"] = []
+    elif damage == "seq":
+        request["seq"] = 124
+    else:
+        request[damage] = first[damage]
+    assert owner(request) is first
+
+
 def test_client_writes_are_isolated_by_worker_and_attempt(successful):
     root, events = successful
     header, reference, second = _two_saves(events)
