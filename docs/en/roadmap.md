@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-466 · Reduce allocations during inspection
+
+[Measurements and parity checks on 85 archives](../audits/2026-12-23/playwright-diagnostics/inspect-allocation.md).
+Inspection now skips the export tree. Across two 1,000-case ledgers
+peak additional model allocations fell from 5.142 to 3.274 MB.
+Eight timed inspections saved an average of 128 ms each (6.02%).
+Reports matched. Browser execution time was outside this measurement.
+
 ## S8-465 · Reuse one locator inside a step
 
 [Step-scoped locator reuse](../audits/2026-12-23/playwright-diagnostics/step-locator.md)

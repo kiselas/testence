@@ -359,8 +359,14 @@ class LoadedRun:
         return cls._from_reconciled(reconcile_events(events), run_dir)
 
     @classmethod
-    def _from_reconciled(cls, events: list[dict[str, Any]], run_dir: Path | str) -> LoadedRun:
-        """Build one consumer's model from the output of reconcile_events."""
+    def _from_reconciled(
+        cls, events: list[dict[str, Any]], run_dir: Path | str, *, for_inspection: bool = False
+    ) -> LoadedRun:
+        """Project one reconciled ledger. Only inspect may omit export details.
+
+        Keep the complete events and attempt accounting for assurance, profiling
+        and negative proof. Never pass the inspection projection to an exporter.
+        """
         run = cls(events=events, run_dir=Path(run_dir))
         projections: dict[AttemptKey, _Attempt] = {}
         recent: dict[str, _Attempt] = {}
@@ -482,6 +488,8 @@ class LoadedRun:
                     stop = parse_ts(doc.get("ts"))
                     duration_ms = float(doc.get("duration_ms") or 0.0)
                     start = stop - timedelta(milliseconds=duration_ms) if stop else None
+                    if for_inspection:
+                        continue
                     test.fixtures.append(
                         FixturePhase(
                             name=f"pytest {phase}",
@@ -527,6 +535,14 @@ class LoadedRun:
                     )
                 test.rerun = doc.get("rerun") is True
                 test.flaky = doc.get("flaky") is True
+            elif for_inspection and kind in ("step.start", "step.end"):
+                # The profiler consumes the original events. Preserve the
+                # exporter's conversion errors without building a second tree.
+                # parse_ts accepts all strings, mapping invalid ones to None.
+                if kind == "step.end":
+                    float(doc.get("duration_ms") or 0.0)
+                if type(doc.get("ts")) is not str:
+                    parse_ts(doc.get("ts"))
             elif kind == "step.start":
                 stack.append(
                     Step(
@@ -546,8 +562,10 @@ class LoadedRun:
             elif kind == "api.request":
                 # A call is a finished step at the point it happened, inside whatever
                 # step was open: a seed in a composite action sits under that action.
-                (stack[-1].substeps if stack else test.steps).append(_http_step(doc))
-            elif kind == "attachment":
+                http = _http_step(doc, for_inspection=for_inspection)
+                if http is not None:
+                    (stack[-1].substeps if stack else test.steps).append(http)
+            elif kind == "attachment" and not for_inspection:
                 test.attachments.append(
                     {
                         key: doc[key]
@@ -555,7 +573,7 @@ class LoadedRun:
                         if key in doc
                     }
                 )
-            elif kind == "oracle":
+            elif kind == "oracle" and not for_inspection:
                 run_oracle = {k: v for k, v in doc.items() if k not in ("v", "run", "seq", "kind")}
                 test.oracles.append(run_oracle)
             elif kind == "pack":
@@ -666,19 +684,24 @@ def _links(value: Any) -> tuple[dict[str, str], ...]:
     )
 
 
-def _http_step(doc: dict[str, Any]) -> Step:
+def _http_step(doc: dict[str, Any], *, for_inspection: bool = False) -> Step | None:
     """An ``api.request`` event as a step: ``GET /api/items/42 → 200``.
 
     An HTTP error status is an answer, not a failed step — a test may expect a 404 —
     so only a call that got no answer at all (refused, timed out) is a failed step.
     """
-    method = str(doc.get("method") or "HTTP")
     parts = urlsplit(str(doc.get("url") or ""))
+    duration_ms = float(doc.get("duration_ms") or 0.0)
+    stop = parse_ts(doc.get("ts"))
+    start = stop - timedelta(milliseconds=duration_ms) if stop else None
+    if for_inspection:
+        # URL and time conversions can reject damaged rows even when no
+        # exporter needs a rendered HTTP call.
+        return None
+    method = str(doc.get("method") or "HTTP")
     where = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     error = str(doc["error"]) if doc.get("error") else None
     outcome = error.split(":", 1)[0] if error else str(doc.get("status"))
-    duration_ms = float(doc.get("duration_ms") or 0.0)
-    stop = parse_ts(doc.get("ts"))
     return Step(
         step="api.request",
         intent=f"{method} {where} → {outcome}"
@@ -686,7 +709,7 @@ def _http_step(doc: dict[str, Any]) -> Step:
         status="failed" if error else "ok",
         duration_ms=duration_ms,
         error=error,
-        start=stop - timedelta(milliseconds=duration_ms) if stop else None,
+        start=start,
         stop=stop,
         http={
             key: doc[key]

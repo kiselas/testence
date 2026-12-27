@@ -760,7 +760,7 @@ def _inspect_snapshot(
     timing = None
     try:
         events, ends = _reconcile(read_raw_run(root), copy_events=False)
-        run = LoadedRun._from_reconciled(events, root)
+        run = LoadedRun._from_reconciled(events, root, for_inspection=True)
         if include_timing:
             from copy import deepcopy
 
