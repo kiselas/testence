@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-451 · Worker ledger merge
+
+[Validation and ordering](../audits/2026-12-23/playwright-diagnostics/worker-merge.md) took 2.61–5.73% less
+time across four-worker archives, with 11 of 24 blocks faster. Full
+single-ledger NextDish reads took 1.72–7.43% longer. Verify on an idle
+host. Keep live Playwright comparisons ahead of further parser tuning.
+
 ## S8-450 · Wait totals in pytest
 
 The [controller summary](../audits/2026-12-23/playwright-diagnostics/terminal-profile.md) flags incomplete worker

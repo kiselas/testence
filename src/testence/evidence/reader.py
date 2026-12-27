@@ -7,6 +7,7 @@ import json
 import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from operator import itemgetter
 from pathlib import Path
 from typing import Any
 
@@ -108,6 +109,7 @@ class _LedgerSummary:
     projects: set[str]
     current_schema: bool
     in_order: bool
+    typed_merge: bool
 
 
 def _manifest_issues(
@@ -185,7 +187,7 @@ def _manifest_issues(
 
 
 def _event_issues(
-    events: list[dict[str, Any]], *, check_order: bool = False
+    events: list[dict[str, Any]], *, check_order: bool = False, check_merge: bool = False
 ) -> tuple[list[IntegrityIssue], _LedgerSummary]:
     issues: list[IntegrityIssue] = []
     run_ids: set[str] = set()
@@ -195,6 +197,7 @@ def _event_issues(
     terminal_attempts: set[tuple[str, str, str, str]] = set()
     last_run = last_project = ""
     in_order = check_order
+    typed_merge = check_merge and not check_order
     previous_ts: str | None = None
     previous_seq = 0
     for event in events:
@@ -213,6 +216,10 @@ def _event_issues(
                 in_order = False
             else:
                 previous_ts, previous_seq = ts, seq
+        elif typed_merge and (
+            type(event.get("ts")) is not str or type(event.get("seq")) is not int
+        ):
+            typed_merge = False
         # Both schemas normalize to nonempty IDs. Most runs have one pair.
         if event["run_id"] != last_run:
             last_run = event["run_id"]
@@ -257,7 +264,7 @@ def _event_issues(
         )
     if len(run_ids) > 1:
         issues.insert(0, IntegrityIssue("mixed_run_ids", f"multiple run IDs: {sorted(run_ids)}"))
-    return issues, _LedgerSummary(run_ids, project_ids, current_schema, in_order)
+    return issues, _LedgerSummary(run_ids, project_ids, current_schema, in_order, typed_merge)
 
 
 def _damage_events(
@@ -384,7 +391,11 @@ def _read_ledgers(
             # shards for diagnosis and mark the run incomplete below.
             continue
     # Concurrent workers normally interleave, so keep the full merge there.
-    event_issues, ids = _event_issues(events, check_order=chronological and len(paths) == 1)
+    event_issues, ids = _event_issues(
+        events,
+        check_order=chronological and len(paths) == 1,
+        check_merge=chronological and len(paths) > 1,
+    )
     issues.extend(event_issues)
     issues.extend(_manifest_issues(root, snapshots, ids))
     # Metadata is a concurrent-change guard only. It never replaces a digest.
@@ -402,6 +413,9 @@ def _read_ledgers(
         raise LedgerIntegrityError("invalid serial ledger: " + ", ".join(i.code for i in issues))
     events.extend(_damage_events(events, root, issues))
     # Damage events were appended after the scan, so their order is unknown.
-    if chronological and (issues or not ids.in_order):
+    if ids.typed_merge and not issues:
+        # All shards use canonical clocks. Preserve physical order for ties.
+        events.sort(key=itemgetter("ts", "seq"))
+    elif chronological and (issues or not ids.in_order):
         order_run_events(events)
     return events
