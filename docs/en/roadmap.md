@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-453 · Playwright diagnostics on successful clicks
+
+[Deferred source lookup](../audits/2026-12-23/playwright-diagnostics/click-stack.md)
+preserved formatted output for 3,708 modelled stacks. Median
+construction time for 618 summaries fell from 113.3 to 1.6 ms.
+Formatting every stack took about 141 ms in both arms. End-to-end
+Chromium timing remains open. Initial menu search stays first.
+
 ## S8-452 · Measuring a list in Playwright
 
 [`ex.boxes`](../audits/2026-12-23/playwright-diagnostics/box-collection.md) now checks that the same nodes
