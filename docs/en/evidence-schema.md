@@ -509,6 +509,15 @@ the protected plan digest. It must bind exactly one healthy proof (`passed` and
 (`passed` and `verified`). The validator rejects a stale source base or missing proof
 artifact before a patch can be treated as reviewable.
 
+## Redaction when reading a ledger
+
+HTML reports and offline exports apply the recorded policy again before
+displaying evidence. A batch can reuse the decision for an exact field name
+and short plain text that passed unchanged. Each occurrence still checks
+the field and its surrounding name/value record before using that text.
+JSON strings are checked structurally. Decisions expire at the end of
+the call. No mutable records are shared between the input and the output.
+
 ## `/1` compatibility
 
 Only a physical `testence/1` record acquires `source_schema` during import.

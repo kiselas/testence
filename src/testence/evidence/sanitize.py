@@ -514,6 +514,25 @@ def _sanitize_json_lines(
     return _clip("\n".join(documents), limit)
 
 
+class _LedgerMemo:
+    """Bounded decisions for one already-loaded ledger under one fixed policy."""
+
+    def __init__(self) -> None:
+        self.keys: dict[str, bool] = {}
+        self.unchanged: set[str] = set()
+
+    def sensitive(self, key: object, policy: RedactionPolicy) -> bool:
+        if type(key) is not str or len(key) > 96:
+            return is_sensitive_key(key, policy)
+        decision = self.keys.get(key)
+        if decision is None:
+            decision = is_sensitive_key(key, policy)
+            if len(self.keys) >= 512:
+                self.keys.clear()
+            self.keys[key] = decision
+        return decision
+
+
 def sanitize(
     value: Any,
     *,
@@ -523,8 +542,19 @@ def sanitize(
     policy: RedactionPolicy = DEFAULT_POLICY,
 ) -> Any:
     """Return a JSON-safe copy with secrets removed and strings bounded."""
-    secrets = _prepare(secrets)
-    if is_sensitive_key(key, policy):
+    return _sanitize(value, _prepare(secrets), key, limit, policy, None)
+
+
+def _sanitize(
+    value: Any,
+    secrets: _PreparedSecrets,
+    key: object,
+    limit: int,
+    policy: RedactionPolicy,
+    memo: _LedgerMemo | None,
+) -> Any:
+    sensitive = memo.sensitive(key, policy) if memo is not None else is_sensitive_key(key, policy)
+    if sensitive:
         return REDACTED
     if isinstance(value, dict):
         # A typed target's value addresses a UI element; its name may legitimately
@@ -545,22 +575,24 @@ def sanitize(
         return {
             str(child_key): REDACTED
             if named_secret and str(child_key).casefold() in _VALUE_SLOTS and child is not None
-            else sanitize(
-                child,
-                secrets=secrets,
-                key=child_key,
-                limit=limit,
-                policy=policy,
-            )
+            else _sanitize(child, secrets, child_key, limit, policy, memo)
             for child_key, child in value.items()
         }
     if isinstance(value, (list, tuple)):
-        return [
-            sanitize(child, secrets=secrets, key=key, limit=limit, policy=policy) for child in value
-        ]
+        return [_sanitize(child, secrets, key, limit, policy, memo) for child in value]
     if isinstance(value, str):
+        # A previous safe value cannot override this field's key or its
+        # enclosing name/value rules. Never memoize JSON or str subclasses.
+        seen = (
+            memo.unchanged
+            if memo is not None and type(value) is str and len(value) <= 512
+            else None
+        )
+        if seen is not None and value in seen:
+            return value
         stripped = value.strip()
         if stripped.startswith(("{", "[")):
+            seen = None
             try:
                 document = json.loads(value)
             except (json.JSONDecodeError, RecursionError):
@@ -576,7 +608,12 @@ def sanitize(
                     ),
                     limit,
                 )
-        return sanitize_text(value, secrets=secrets, limit=limit, policy=policy)
+        result = sanitize_text(value, secrets=secrets, limit=limit, policy=policy)
+        if seen is not None and result is value:
+            if len(seen) >= 2048:
+                seen.clear()
+            seen.add(value)
+        return result
     if value is None or isinstance(value, (bool, int, float)):
         return value
     return sanitize_text(str(value), secrets=secrets, limit=limit, policy=policy)
@@ -599,7 +636,10 @@ def redact_events(
     an older release) must not reach an export or a report in clear text.
     """
     active = policy if policy is not None else recorded_policy(events)
-    return [sanitize(event, policy=active) for event in events]
+    memo = _LedgerMemo()
+    return [
+        _sanitize(event, _EMPTY_SECRETS, "", LEDGER_STRING_LIMIT, active, memo) for event in events
+    ]
 
 
 def redact_document_text(

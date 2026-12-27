@@ -1,5 +1,13 @@
 # Roadmap
 
+## [S8-412. Redaction before reporting](../audits/2026-12-23/collection-guard/ledger-redaction.md)
+
+One pass over 136 archives took 15.79 s for redaction, down from 81.80 s.
+All 139,108 reconciled events matched, plus 25 events from five older
+captures with redaction markers. Run 31 controls and measure end-to-end
+HTML, Allure, CTRF and JUnit output. Evaluate sharing a single read for
+a multi-format request while isolating each consumer.
+
 ## [S8-411. Record identifiers and sequence numbers](../audits/2026-12-23/collection-guard/record-types.md)
 
 Reject malformed IDs and sequence fields before sorting. All ordered events
