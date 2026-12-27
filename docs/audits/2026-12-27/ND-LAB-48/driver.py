@@ -13,7 +13,7 @@ import session_scale as fixture  # noqa: E402
 BUTTONS = [f"#catalog > .dish{n} > button" for n in (12, 54, 93)]
 
 
-def configure(capture, eager):
+def configure(capture, eager, *, catalog=None):
     plan = fixture.PLAN
     plan["scenarios"][0]["claims"].insert(0, "selection")
     plan["claims"].append(
@@ -29,7 +29,7 @@ def configure(capture, eager):
         check="expect_text", target="testid='selection'", actions=actions[:-1]
     )
     fixture.TEST = (HERE / "case.py").read_text(encoding="utf-8")
-    page = (HERE / "catalog.html").read_text(encoding="utf-8")
+    page = catalog if catalog is not None else (HERE / "catalog.html").read_text(encoding="utf-8")
     page = page.replace("CAPTURE", "true " if capture else "false").replace(
         "EAGER", "true " if eager else "false"
     )
@@ -56,10 +56,10 @@ def configure(capture, eager):
     return selections
 
 
-def run(path, mode):
+def run(path, mode, *, catalog=None):
     assert mode in ("eager", "late", "plain-eager", "plain-late")
     capture = not mode.startswith("plain-")
-    selections = configure(capture, mode.endswith("eager"))
+    selections = configure(capture, mode.endswith("eager"), catalog=catalog)
     if capture:
         os.environ["LAB44_DIR"] = str(path)
         os.environ["LAB44_METER"] = (LAB44 / "meter.cjs").as_posix()

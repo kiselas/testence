@@ -96,7 +96,7 @@ def marks(triple, events, delay):
         )
 
 
-def orders(path, mode):
+def orders(path, mode, *, read_node=read):
     result = read(path / "result.json")
     assert result["run_id"] == "session-" + path.name
     assert result["verified"] == result["variants"] == 12 and result["pytest"] == result["ci"] == 0
@@ -119,7 +119,7 @@ def orders(path, mode):
     for worker in sorted({e["worker"] for e in starts}):
         local = [e for e in starts if e["worker"] == worker]
         if captured:
-            node = read(path / f"node-{worker}.json")
+            node = read_node(path / f"node-{worker}.json")
             details = trace(read(path / f"python-{worker}.json"), node)
             assert len(details) == len(local) * 4
         for i, start in enumerate(local):
