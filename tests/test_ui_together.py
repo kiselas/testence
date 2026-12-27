@@ -124,6 +124,10 @@ def test_remount_and_order_independent_mapping(observed):
     ex.expect_together("offer", dict(reversed(FIELDS.items())), timeout_ms=1300)
     assert list(ui_steps(events)) == list(FIELDS)
     assert all(e.get("outcome", "passed") == "passed" for e in events)
+    entry = ex.engine.wait_ledger()[-1]
+    assert entry["op"] == "observe_together" and entry["condition"] == "matched"
+    samples, changes, split = entry["row_samples"]
+    assert 0 <= changes < samples and split == 0
 
 
 def test_split_frames_never_add_up(observed):
@@ -145,6 +149,11 @@ def test_split_frames_never_add_up(observed):
         ["status"],
         ["available"],
     )
+    entry = ex.engine.wait_ledger()[-1]
+    assert entry["op"] == "observe_together" and entry["condition"] == "mismatch"
+    samples, changes, split = entry["row_samples"]
+    # A busy browser can sample the same animation phase on every poll.
+    assert 0 <= changes < samples and split == int(changes > 0)
 
 
 def test_unavailable_transport_cannot_be_a_ui_failure(observed, monkeypatch):

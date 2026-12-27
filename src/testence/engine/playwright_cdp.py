@@ -1219,6 +1219,7 @@ class PlaywrightCdpEngine(Engine):
                 record.pop("confirmation", None)
                 record.pop("visibility_probes", None)
                 record.pop("text_probes", None)
+                record.pop("row_samples", None)
             self._record_wait(record)
 
     def _record_wait(self, entry: dict[str, Any]) -> None:
@@ -2037,12 +2038,17 @@ class PlaywrightCdpEngine(Engine):
             children = {target: self._locate(target) for target in keys}
             positions = {target: i for i, target in enumerate(keys, 1)}
             scan = build_scan(self._scope or page, self._locate(row), children, checks)
+            count_index = next(
+                (i for i, c in enumerate(checks) if c.method == "expect_count"), None
+            )
             results = sample(
                 page,
                 scan,
                 [positions[c.target] for c in checks],
                 deadline,
-                counted=any(c.method == "expect_count" for c in checks),
+                counted=count_index is not None,
+                count_index=count_index,
+                record=record,
             )
             # A second row can be empty, leaving exactly one matching child.
             # A field cannot prove which row it belongs to in that case.

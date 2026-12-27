@@ -411,6 +411,15 @@ intermediate timeouts. The fallback that checks layout separately
 stays unmeasured. If no checks have measurements, the section is absent.
 The number of calls does not tell you how often the driver polled the DOM.
 
+`wait_outcomes.row_samples` describes returned `observe_together` calls.
+Compare `measured` and `unmeasured` first. Of the timely `samples` after
+the first in each call, `changes` counts changes to selector flags and
+`unchanged` counts identical repeats. An unchanged flag can hide changes
+to the underlying text. If `split` is positive, inspect the timing of the
+fields. In that many mismatches every field matched in some eligible
+sample, but no sample matched the entire group. This never satisfies
+a claim. An unobserved state between reads remains possible.
+
 Use `--aggregate` on a single existing run to share a numeric breakdown without
 test names, target URLs, worker names, paths, IDs or error text. It writes JSON
 with durations in milliseconds. Review the numbers before sharing.

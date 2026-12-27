@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Iterable
 from typing import Any
 
-from . import timing_deadlines, timing_visibility
+from . import timing_deadlines, timing_rows, timing_visibility
 from .profiling import OP_HINTS
 from .timing_polling import measured_ms
 
@@ -56,6 +56,8 @@ def summarize_operations(ledger: list[dict[str, Any]]) -> dict[str, dict[str, An
             limit, left = sample
             timing_deadlines.merge(group, "deadlines", limit, left, 1, int(left <= limit * 100))
         if op in _GROUPED and ok is True:
+            if "row_samples" in entry and (readings := timing_rows.sample(entry)):
+                timing_rows.add(group, readings)
             condition = entry.get("condition")
             if condition not in _CONDITIONS:
                 condition = "unknown"
@@ -90,6 +92,7 @@ class WaitOutcomes:
         self.deadlines: dict[str, timing_deadlines.Summary] | None = {}
         self.visibility: Counter[str] | None = Counter()
         self.text: Counter[str] | None = Counter()
+        self.rows: Counter[str] | None = Counter()
         self.invalid = False
 
     def _read_conditions(self, group: dict[str, Any], ok: Any) -> bool:
@@ -163,6 +166,11 @@ class WaitOutcomes:
                     self.text.update(probes)
                 else:
                     self.text = None
+            if "row_samples" in group and self.rows is not None:
+                if timing_rows.read(op, group):
+                    self.rows.update(group["row_samples"])
+                else:
+                    self.rows = None
             total_n += n
             total_time += duration
         if _sample({"n": event.get("ops"), "ms": event.get("waited_ms")}) != (total_n, total_time):
@@ -179,6 +187,7 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
     deadlines: dict[str, timing_deadlines.Summary] | None = {}
     visibility: Counter[str] | None = Counter()
     text: Counter[str] | None = Counter()
+    rows: Counter[str] | None = Counter()
     for sample in samples:
         if sample.invalid:
             return None
@@ -194,6 +203,10 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
             text = None
         elif text is not None:
             text.update(sample.text)
+        if sample.rows is None:
+            rows = None
+        elif rows is not None:
+            rows.update(sample.rows)
         if sample.deadlines is None:
             deadlines = None
         elif deadlines is not None:
@@ -220,6 +233,8 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
         )
     if text:
         result["text_probes"] = timing_visibility.report(text, counts["expect_text", "ok"])
+    if rows:
+        result["row_samples"] = timing_rows.report(rows, counts["observe_together", "ok"])
     if deadlines:
         result["deadlines"] = {
             op: {
@@ -276,4 +291,15 @@ def render_waits(row: dict[str, Any] | None, *, label: str = "engine operations"
             f"{k} {split[k]['ms']:.1f} ms x{split[k]['n']}" for k in _CONDITIONS if split[k]["n"]
         ]
         lines.append("    grouped checks within successful reads: " + ", ".join(parts))
+    if rows := row.get("row_samples"):
+        lines.append(
+            f"    observe_together sampled {rows['samples']} times across {rows['measured']} "
+            f"calls ({rows['unmeasured']} unmeasured), {rows['changes']} changes, "
+            f"{rows['unchanged']} identical repeats"
+        )
+        if rows["split"]:
+            lines.append(
+                "    Groups where all fields matched separately but never together "
+                f"in the samples = {rows['split']}"
+            )
     return lines

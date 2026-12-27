@@ -1,5 +1,11 @@
 # Roadmap
 
+[S8-396](../audits/2026-12-23/playwright-diagnostics/row-samples.md) · Two CORE-463 steps took 10.1–10.8% of each
+archived run. Row diagnostics count identical replies and fields that
+only matched across separate samples. Consecutive identical flags avoid
+another parse. Every browser read remains. The 62 new cases and the
+effect on elapsed time await execution.
+
 [S8-395](../audits/2026-12-23/playwright-diagnostics/ledger-ranges.md) · Ledger parsing now matches the test binding directly
 in the input bytes. All six archived files round-tripped byte for byte.
 Parsing 42,894 events took 976 versus 911 ms in one comparison. Both orders,

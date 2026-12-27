@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 import time
+from typing import Any
 
 from playwright.sync_api import FrameLocator, Locator, Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -61,6 +62,8 @@ def build_scan(
 def decode(flags: str | None, positions: list[int]) -> list[str | None]:
     if flags is None:
         raise RuntimeError("missing simultaneous observation")
+    if type(flags) is not str:
+        raise RuntimeError("invalid simultaneous observation")
     tokens = flags.split(",") if flags else []
     found = set(tokens)
     allowed = (
@@ -87,9 +90,18 @@ def _poll_gap(misses: int) -> int:
 
 
 def sample(
-    page: Page, scan: Locator, positions: list[int], deadline: float, *, counted: bool = False
+    page: Page,
+    scan: Locator,
+    positions: list[int],
+    deadline: float,
+    *,
+    counted: bool = False,
+    count_index: int | None = None,
+    record: dict[str, Any] | None = None,
 ) -> list[str | None]:
     last = None
+    previous = None
+    samples = changes = seen = 0
     misses = 0
     while (left := deadline - time.monotonic()) > 0:
         try:
@@ -98,12 +110,26 @@ def sample(
             break
         if time.monotonic() > deadline:
             break
-        # Always replace the whole sample. Never merge properties from two frames.
-        last = decode(flags, positions)
-        # A count is an eventual condition. An outgoing screen can contain
-        # multiple rows before navigation completes. Never accept that sample.
-        if not any(last) or (not counted and "ambiguous" in last):
-            return last
+        # Every poll reads the complete live selector. Only skip parsing an
+        # identical, already validated string in this invocation. A match
+        # always ends the loop, so this cannot reuse a successful result.
+        samples += 1
+        if last is None or type(flags) is not str or flags != previous:
+            last = decode(flags, positions)
+            changes += int(previous is not None)
+            previous = flags
+            # A count can still change while the outgoing screen is mounted.
+            if not any(last) or (not counted and "ambiguous" in last):
+                break
+            # Diagnostic only. Never return the union of separate observations.
+            if (
+                record is not None
+                and "ambiguous" not in last
+                and (not counted or (count_index is not None and last[count_index] is None))
+            ):
+                for i, reason in enumerate(last):
+                    if reason is None:
+                        seen |= 1 << i
         remaining = (deadline - time.monotonic()) * 1000
         if remaining > 0:
             # Leave a final opportunity to observe a replacement near the deadline.
@@ -113,4 +139,7 @@ def sample(
             )
     if last is None:
         raise TimeoutError("no complete row sample within the shared deadline")
+    if record is not None:
+        split = any(last) and "ambiguous" not in last and seen == (1 << len(last)) - 1
+        record["row_samples"] = (samples, changes, int(split))
     return last

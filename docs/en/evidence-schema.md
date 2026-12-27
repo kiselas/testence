@@ -255,6 +255,16 @@ independently of visibility probes. The standard schedule starts with
 15 and 85 ms windows. No selector, expected text or result is stored in
 this group. An unsuccessful assertion contributes no probe sample.
 
+Optional `test.waits.by_op.observe_together.row_samples` stores integer
+totals for measured calls, timely samples, changes since the preceding
+sample within a call and split mismatches (`measured`, `samples`,
+`changes`, `split`). Only unambiguous samples with the required count
+can contribute field matches to `split`. Changes cannot exceed samples
+minus measured calls. Split cannot exceed changes, measured calls or
+mismatches. Invalid totals suppress only this breakdown. Reports derive
+`unchanged` from the remaining comparisons and `unmeasured` from returned
+calls. Tables and raised errors are excluded. No field values are recorded.
+
 An `expect_table` mismatch raises an assertion and counts once under
 `failed`. Only successful table reads contribute to `matched`.
 
