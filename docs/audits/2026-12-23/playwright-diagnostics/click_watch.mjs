@@ -29,9 +29,11 @@ const t0 = process.hrtime.bigint();
 const now = () => Number(process.hrtime.bigint() - t0);
 const samples = [];
 const active = new WeakMap();
+const seek = process.env.S8435_MODE
+  ? (await import("./seek_watch.mjs")).installSeek(output, active, now) : null;
 const seen = new WeakSet();
 const listener = {
-  onBeforeCall(_, meta) {
+  onBeforeCall(frame, meta) {
     if (meta.type !== "Frame" || meta.method !== "click") return;
     const id = /^call@(\d+)$/.exec(meta.id);
     const p = meta.params;
@@ -39,6 +41,7 @@ const listener = {
     const sample = {id: id ? Number(id[1]) : null, safe, events: [["begin", now()]]};
     samples.push(sample);
     active.set(meta, sample);
+    seek?.start(frame, meta, sample);
   },
   onCallLog(_, meta, name, message) {
     const sample = active.get(meta);
@@ -46,11 +49,13 @@ const listener = {
     const key = labels.get(message) ??
       (message.startsWith("  ") && message.endsWith(" intercepts pointer events") ? "covered" : null);
     if (key) sample.events.push([key, now()]);
+    if (key === "attempt" && sample.seek) sample.seek.attempt ??= sample.events.at(-1)[1];
   },
   onAfterCall(_, meta) {
     const sample = active.get(meta);
     if (!sample) return;
     sample.events.push([meta.error ? "error" : "end", now()]);
+    seek?.finish(sample);
     active.delete(meta);
   }
 };
@@ -59,6 +64,7 @@ const register = proto.registerDispatcher;
 proto.registerDispatcher = function (dispatcher) {
   const result = register.call(this, dispatcher);
   if (dispatcher._type === "Frame") {
+    seek?.attach(dispatcher._object);
     const instrumentation = dispatcher._object.instrumentation;
     if (!seen.has(instrumentation)) {
       seen.add(instrumentation);
@@ -68,6 +74,8 @@ proto.registerDispatcher = function (dispatcher) {
   return result;
 };
 process.once("exit", code => {
-  if (code === 0)
+  if (code === 0) {
     fs.writeFileSync(output, JSON.stringify(samples), {flag: "wx"});
+    seek?.save();
+  }
 });

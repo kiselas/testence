@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-435 · Waiting for a menu link
+
+Across [144 menu entries](../audits/2026-12-23/playwright-diagnostics/click-seek.md),
+36.04 of 41.11 seconds elapsed before the first pointer attempt, including
+page load. The isolated probe separates gaps and prechecks. Compare both
+schedules for latency, CPU and missed defects before considering a change.
+No live speedup measured yet.
+
 ## S8-434 · Changes in individual step time
 
 [Run comparison](../audits/2026-12-23/playwright-diagnostics/step-changes.md) in `testence timing A B`

@@ -122,7 +122,7 @@ def watched(server, port, log):
 
 
 def pytest_collection_finish(session):
-    from stand import banquet_session as stand
+    import stand.banquet_session as stand
     from stand.service_environment import require_local_services
 
     require_local_services()
@@ -134,6 +134,9 @@ def pytest_collection_finish(session):
     probes = [
         key for key in ("S8371_DASHBOARD", "S8375_POLL", "S8422_CATALOG") if key in os.environ
     ]
+    if "S8435_SEEK" in os.environ:
+        require(probes == ["S8371_DASHBOARD"] and "S8386_VISIBILITY" not in os.environ)
+        require(os.environ["S8435_SEEK"] in ("native", "denser"))
     if "S8386_VISIBILITY" in os.environ:
         require(probes == ["S8371_DASHBOARD"])
         require(os.environ["S8386_VISIBILITY"] in ("split", "joined"))
@@ -167,7 +170,7 @@ def pytest_collection_finish(session):
         if os.environ.get("S8310_CLICK") == "1":
             from click_probe import install as watch_clicks
 
-            watch_clicks(session, folder)
+            watch_clicks(session, folder, seek=os.environ.get("S8435_SEEK"))
             if os.environ.get("S8315_FINGERPRINT") == "1":
                 from fingerprint_probe import install as watch_fingerprints
 
