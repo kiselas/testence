@@ -40,7 +40,7 @@ def snapshot(row):
     )
 
 
-def declarations(events, approved):
+def declarations(events, approved, *, nodes=NODES, project="audit", claims=("visible", "stored")):
     inventory = {}
     starts = {}
     ends = {}
@@ -48,18 +48,18 @@ def declarations(events, approved):
         if e["kind"] == "collection.end":
             worker = e["worker"]
             assert worker in WORKERS and worker not in inventory
-            assert e["selected"] == 22 and e["deselected"] == e["errors"] == 0
-            assert e["nodeids"] == [c["nodeid"] for c in e["cases"]] == NODES
+            assert e["selected"] == len(nodes) and e["deselected"] == e["errors"] == 0
+            assert e["nodeids"] == [c["nodeid"] for c in e["cases"]] == nodes
             inventory[worker] = {c["nodeid"]: snapshot(c) for c in e["cases"]}
         elif e["kind"] in ("test.start", "test.end"):
             bucket = starts if e["kind"] == "test.start" else ends
             name = e["nodeid"]
             assert name not in bucket and e["worker"] in WORKERS
-            assert e["project_id"] == "audit" and e["case_id"] == "save"
-            assert e["claims"] == ["visible", "stored"] and encode(e["assertions"]) == approved
+            assert e["project_id"] == project and e["case_id"] == "save"
+            assert e["claims"] == list(claims) and encode(e["assertions"]) == approved
             bucket[name] = (e["worker"], e["proof_id"], snapshot(e))
-    assert set(inventory) == WORKERS and set(starts) == set(NODES) and starts == ends
-    assert len({data[1] for data in starts.values()}) == 22
+    assert set(inventory) == WORKERS and set(starts) == set(nodes) and starts == ends
+    assert len({data[1] for data in starts.values()}) == len(nodes)
     ordered = {name: data[2] for name, data in starts.items()}
     assert all(items == ordered for items in inventory.values())
     return ordered

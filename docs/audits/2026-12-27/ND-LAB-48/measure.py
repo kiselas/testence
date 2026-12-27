@@ -96,25 +96,32 @@ def marks(triple, events, delay):
         )
 
 
-def orders(path, mode, *, read_node=read):
+def orders(path, mode, *, read_node=read, cases=12):
     result = read(path / "result.json")
     assert result["run_id"] == "session-" + path.name
-    assert result["verified"] == result["variants"] == 12 and result["pytest"] == result["ci"] == 0
+    assert (
+        result["verified"] == result["variants"] == cases and result["pytest"] == result["ci"] == 0
+    )
     assert result["counts"] == {
-        "GET /form": 12,
-        "POST /login": 12,
-        "POST /save": 12,
-        "DELETE /state": 12,
-        "GET /state": 36,
+        "GET /form": cases,
+        "POST /login": cases,
+        "POST /save": cases,
+        "DELETE /state": cases,
+        "GET /state": 3 * cases,
     }
     source = path / "runs" / result["run_id"]
     ledger = read_raw_run(source)
     assert not any(e["kind"] == "ledger.damage" for e in ledger)
     starts = [e for e in ledger if e["kind"] == "test.start"]
-    assert len(starts) == len({e["proof_id"] for e in starts}) == 12
+    assert len(starts) == len({e["proof_id"] for e in starts}) == cases
     assert {e["worker"] for e in starts} == {f"gw{i}" for i in range(4)}
-    assert Counter(e["kind"] for e in ledger)["assertion"] == 36
+    assert Counter(e["kind"] for e in ledger)["assertion"] == 3 * cases
     captured = not mode.startswith("plain-")
+    by_proof = {e["proof_id"]: [] for e in starts}
+    for event in ledger:
+        proof = event.get("proof_id")
+        if proof in by_proof:
+            by_proof[proof].append(event)
     output = []
     for worker in sorted({e["worker"] for e in starts}):
         local = [e for e in starts if e["worker"] == worker]
@@ -123,7 +130,7 @@ def orders(path, mode, *, read_node=read):
             details = trace(read(path / f"python-{worker}.json"), node)
             assert len(details) == len(local) * 4
         for i, start in enumerate(local):
-            rows = [r for r in ledger if r.get("proof_id") == start["proof_id"]]
+            rows = by_proof[start["proof_id"]]
             assert [
                 (e["claim_id"], e["assertion_id"], e["outcome"])
                 for e in rows
@@ -159,7 +166,7 @@ def orders(path, mode, *, read_node=read):
                     seq=right["seq"],
                 )
                 output.append(row)
-    assert len(output) == 48
+    assert len(output) == 4 * cases
     identity = [result[k] for k in ("test_sha256", "plan_sha256", "variant_sha256", "counts")]
     return output, identity, load(source, include_workload=True)
 

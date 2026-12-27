@@ -632,3 +632,10 @@ process time. If `differences` includes `polling`, the counts or sequence
 of polls differ. Report both timings and the server load separately.
 Keep the UI assertion and the fresh state check even when the first
 read matches.
+
+With `--testence-browser-reuse`, compare each worker's first test and
+its subsequent tests separately. When each test opens a fresh context,
+`page.create` still contributes to every test. On a form with several
+buttons, also compare the sum of all click steps per test. A delay can
+shift from the first button to the second. See the [12- and 96-order
+runs on four workers](../audits/2026-12-27/ND-LAB-54/README.md).

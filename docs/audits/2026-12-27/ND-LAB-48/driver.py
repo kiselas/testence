@@ -1,4 +1,4 @@
-"""One 12-order block. The test module and plan are identical in both groups."""
+"""One order block (12 by default). The test module and plan are identical in both groups."""
 
 import json
 import os
@@ -56,7 +56,7 @@ def configure(capture, eager, *, catalog=None):
     return selections
 
 
-def run(path, mode, *, catalog=None, channel=None):
+def run(path, mode, *, catalog=None, channel=None, cases=12):
     assert mode in ("eager", "late", "plain-eager", "plain-late")
     capture = not mode.startswith("plain-")
     selections = configure(capture, mode.endswith("eager"), catalog=catalog)
@@ -73,7 +73,9 @@ def run(path, mode, *, catalog=None, channel=None):
             f'assert params["selector"] == {selectors!r}[sum(c[1]=="click" for c in calls)%4]',
         )
         fixture.START_PROBE += "\n" + probe
-    sys.argv = [sys.argv[0], "--out", str(path), "--cases", "12", "--offset-ms", "0"]
+    assert fixture.TEST.count("range(12)") == 1
+    fixture.TEST = fixture.TEST.replace("range(12)", "range(CASES)")
+    sys.argv = [sys.argv[0], "--out", str(path), "--cases", str(cases), "--offset-ms", "0"]
     if channel:
         sys.argv.extend(["--channel", channel])
         # Use the same channel assertion as session_scale with our formatted template.
