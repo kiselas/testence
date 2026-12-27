@@ -2340,7 +2340,7 @@ class PlaywrightCdpEngine(Engine):
             and self._page is not None
             and self._scope is not None
             and len(outcomes) > 1
-            and all(outcome_snapshot.supports(t) for t in outcomes.values())
+            and all(outcome_snapshot.supports_outcome(t) for t in outcomes.values())
         ):
             names = list(outcomes)
             visible, duplicate = outcome_snapshot.snapshot(

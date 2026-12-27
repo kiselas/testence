@@ -1,5 +1,11 @@
 # Roadmap
 
+## [S8-426. Concurrent outcomes with simple CSS](../audits/2026-12-23/playwright-diagnostics/css-outcomes.md)
+
+One query checks direct simple CSS and semantic alternatives in the same page
+or frame. Added 25 controls. Measure screen transitions, conflicts and
+four-worker latency, then review the visibility signal before confirmation.
+
 ## [S8-425. Writing evidence](../audits/2026-12-23/collection-guard/wire-encoding.md)
 
 Encoding, appending and hashing archived events in memory took 5.0% less

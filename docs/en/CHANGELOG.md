@@ -56,8 +56,9 @@ See [PyPI](https://pypi.org/project/testence/) for published versions and
   query, including mixed role and test ID locators, semantic `within` chains
   and targets in the same frame. A screen transition between reads could
   previously hide a conflict, combine successive results or allow a stale
-  action. If any target or its parent uses CSS or `nth`, separate strict
-  reads still apply and a transition can still affect the result.
+  action. The same query now includes simple CSS targets directly in the
+  current page or frame. More complex CSS, CSS in a `within` chain and
+  explicit `nth` positions still require separate strict reads.
 
 ## 0.1.0 — 2026-12-18
 

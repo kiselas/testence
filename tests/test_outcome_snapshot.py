@@ -7,6 +7,7 @@ import zipfile
 
 import pytest
 from playwright.sync_api import Locator
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from testence.dsl import Actions, StepFailed
 from testence.engine import Target
@@ -14,6 +15,7 @@ from testence.engine.playwright_cdp import PlaywrightCdpEngine
 from testence.evidence import EvidenceWriter
 
 OUTCOMES = {key: Target("testid", key) for key in ("saved", "error", "rejected")}
+CSS_OUTCOMES = {key: Target("css", f'[data-testid="{key}"]') for key in OUTCOMES}
 
 
 @pytest.fixture(scope="module")
@@ -83,11 +85,20 @@ def switch_after_read(monkeypatch, page, after, state):
     return reads
 
 
-@pytest.fixture(params=["plain", "mixed", "within", "frame"])
+@pytest.fixture(params=["plain", "mixed", "within", "frame", "css", "css-mixed", "css-frame"])
 def scoped(ex, request):
     page = ex.engine._require_page()
     outcomes = dict(OUTCOMES)
-    if request.param == "frame":
+    if request.param in ("css", "css-frame"):
+        outcomes = dict(CSS_OUTCOMES)
+    elif request.param == "css-mixed":
+        page.evaluate("""() => {
+            document.querySelector('[data-testid="saved"]').id = 'saved';
+            document.querySelector('[data-testid="error"]').className = 'error';
+        }""")
+        outcomes["saved"] = Target("css", "#saved")
+        outcomes["error"] = Target("css", "span.error")
+    if request.param in ("frame", "css-frame"):
         html = page.content()
         page.set_content(
             '<iframe data-testid="checkout"></iframe><div data-testid="error">Outside</div>'
@@ -165,11 +176,14 @@ def test_strict_across_shadow_roots_even_when_hidden(ex, hidden):
     assert page.evaluate("hits") == 0
 
 
-def test_rechecks_shadow_visibility_and_aliases_without_mutating_page(ex):
+@pytest.mark.parametrize("css", [False, True])
+def test_rechecks_shadow_visibility_and_aliases_without_mutating_page(ex, css):
     page = ex.engine._require_page()
     page.evaluate("""() => {
         const root = document.body.appendChild(document.createElement('main')).attachShadow({mode:'open'});
         const saved = document.querySelector('[data-testid="saved"]');
+        root.host.className = 'receipt';
+        saved.className = 'saved';
         saved.hidden = false;
         saved.style.display = 'contents';
         root.appendChild(saved);
@@ -178,6 +192,8 @@ def test_rechecks_shadow_visibility_and_aliases_without_mutating_page(ex):
             .observe(document, {subtree:true, attributes:true, childList:true});
     }""")
     outcomes = {**OUTCOMES, "alias": OUTCOMES["saved"]}
+    if css:
+        outcomes["alias"] = Target("css", ".receipt .saved")
     assert ex.engine.visible_outcomes(outcomes) == ["saved", "alias"]
     with pytest.raises(AssertionError, match="conflicting outcomes visible"):
         ex.engine.wait_for_outcome(outcomes, 2000)
@@ -196,14 +212,60 @@ def test_unsupported_target_shapes_keep_their_own_scope(ex, monkeypatch):
         Target("css", "[data-testid=saved]"),
         Target("testid", "saved", nth=0),
         Target("testid", "saved", within=Target("css", "body")),
+        Target("css", "span", nth=0),
+        Target("css", "span:first-of-type"),
+        Target("css", "css=span >> nth=0"),
+        Target("css", '[data-testid="saved"]', within=Target("css", "body")),
     ):
         assert ex.engine.visible_outcomes({**OUTCOMES, "alias": target}) == ["saved", "alias"]
 
 
-def test_snapshot_cannot_accept_late_success(ex, monkeypatch):
+@pytest.mark.parametrize("hidden", [True, False])
+def test_css_shadow_twin_is_ambiguous_before_dispatch(ex, hidden):
+    page = ex.engine._require_page()
+    page.evaluate(
+        """hidden => {
+        const host = document.body.appendChild(document.createElement('main'));
+        const twin = document.querySelector('[data-testid="error"]').cloneNode(true);
+        twin.hidden = hidden;
+        host.attachShadow({mode:'open'}).appendChild(twin);
+    }""",
+        hidden,
+    )
+    states = {**OUTCOMES, "error": Target("css", 'span[data-testid="error"]')}
+    with pytest.raises(StepFailed, match="outcome 'error' is ambiguous"):
+        with ex.expect_outcome(states):
+            ex.click(Target("role", "button", name="Save"))
+    assert page.evaluate("hits") == 0
+
+
+def test_css_aliases_and_replacement_use_one_fresh_read_each(ex, monkeypatch):
+    page = ex.engine._require_page()
+    page.evaluate("""() => {
+        const saved=document.querySelector('[data-testid="saved"]');
+        saved.id='saved';
+        document.body.className='panel';
+        show(['saved']);
+    }""")
+    states = {
+        "saved": Target("css", ".panel #saved"),
+        "alias": OUTCOMES["saved"],
+        "error": OUTCOMES["error"],
+    }
+    reads = switch_after_read(monkeypatch, page, 1, ["error"])
+    assert ex.engine.visible_outcomes(states) == ["saved", "alias"]
+    page.evaluate("""() => {
+        const error=document.querySelector('[data-testid="error"]');
+        error.replaceWith(error.cloneNode(true));
+    }""")
+    assert ex.engine.visible_outcomes(states) == ["error"]
+    assert reads == ["combined", "combined"]
+
+
+def test_snapshot_cannot_accept_late_success(ex, scoped, monkeypatch):
     from testence.engine import outcome_snapshot
 
-    page = ex.engine._require_page()
+    page, outcomes = scoped
     page.evaluate("show(['saved'])")
     original = Locator.get_attribute
     calls = []
@@ -217,7 +279,7 @@ def test_snapshot_cannot_accept_late_success(ex, monkeypatch):
 
     monkeypatch.setattr(Locator, "get_attribute", delayed)
     with pytest.raises(AssertionError, match="outcome unobserved within 1000 ms"):
-        ex.engine.wait_for_outcome(OUTCOMES, 1000)
+        ex.engine.wait_for_outcome(outcomes, 1000)
     assert len(calls) == 1
 
 
@@ -230,23 +292,35 @@ def test_scoped_hidden_duplicates_block_dispatch(ex, scoped):
     assert doc.evaluate("hits") == 0
 
 
-def test_frame_replacement_and_ambiguity_are_observed_live(ex):
+def test_missing_css_frame_cannot_be_mistaken_for_an_empty_precondition(ex, monkeypatch):
+    page = ex.engine._require_page()
+    page.set_content('<iframe data-testid="checkout"></iframe>')
+    with ex.engine.frame(Target("testid", "checkout")):
+        page.locator("iframe").evaluate("el => el.remove()")
+        monkeypatch.setattr(ex.engine, "timeout_ms", 150)
+        with pytest.raises(PlaywrightTimeoutError):
+            ex.engine.preexisting_outcomes(CSS_OUTCOMES)
+
+
+@pytest.mark.parametrize("outcomes", [OUTCOMES, CSS_OUTCOMES], ids=["semantic", "css"])
+def test_frame_replacement_and_ambiguity_are_observed_live(ex, outcomes):
     page = ex.engine._require_page()
     page.set_content('<iframe data-testid="checkout"></iframe>')
     with ex.engine.frame(Target("testid", "checkout")):
         page.frames[1].set_content('<div data-testid="saved">Saved</div>')
-        assert ex.engine.visible_outcomes(OUTCOMES) == ["saved"]
+        assert ex.engine.visible_outcomes(outcomes) == ["saved"]
         page.locator("iframe").evaluate("el => el.replaceWith(el.cloneNode())")
         page.frames[1].set_content('<div data-testid="error">Error</div>')
-        assert ex.engine.visible_outcomes(OUTCOMES) == ["error"]
+        assert ex.engine.visible_outcomes(outcomes) == ["error"]
         page.locator("iframe").evaluate("el => el.after(el.cloneNode())")
         with pytest.raises(StepFailed, match="strict mode violation|ambiguous"):
-            with ex.expect_outcome(OUTCOMES):
+            with ex.expect_outcome(outcomes):
                 pytest.fail("ambiguous frame allowed dispatch")
 
 
+@pytest.mark.parametrize("css", [False, True])
 def test_trace_nested_frame_keeps_semantic_scope_without_dom_changes(
-    browser, monkeypatch, tmp_path
+    browser, monkeypatch, tmp_path, css
 ):
     monkeypatch.setattr(browser, "trace", "on")
     engine = browser.sibling()
@@ -269,12 +343,17 @@ def test_trace_nested_frame_keeps_semantic_scope_without_dom_changes(
             "saved": Target("text", "Saved", within=panel),
             "rejected": Target("text", "Rejected", within=panel),
         }
+        if css:
+            outcomes["saved"] = Target("css", "p")
+            outcomes["rejected"] = Target("css", "div")
         with engine.frame(Target("css", "iframe")), engine.frame(Target("css", "iframe")):
             assert engine.wait_for_outcome(outcomes, 2000) == "saved"
             aliases = {
                 "label": Target("label", "Order number", within=panel),
                 "placeholder": Target("placeholder", "ID", within=panel),
             }
+            if css:
+                aliases["placeholder"] = Target("css", 'input[placeholder="ID"]')
             with pytest.raises(AssertionError, match="conflicting outcomes visible"):
                 engine.wait_for_outcome(aliases, 2000)
         assert doc.evaluate("changes") == 0

@@ -21,13 +21,18 @@ _SIMPLE_CSS = re.compile(
 )
 
 
-def is_simple_css(locator: Locator, value: str) -> bool:
+def simple_css_syntax(value: str) -> bool:
     """A native compound with at most one exact attribute and one class or ID ancestor."""
+    return _SIMPLE_CSS.fullmatch(value) is not None
+
+
+def is_simple_css(locator: Locator, value: str) -> bool:
+    """Direct JS reads additionally require the audited, unchanged native locator."""
     return (
         _driver_version == "1.62.0"
         and type(locator) is Locator
         and getattr(getattr(locator, "_impl_obj", None), "_selector", None) == value
-        and _SIMPLE_CSS.fullmatch(value) is not None
+        and simple_css_syntax(value)
     )
 
 

@@ -167,7 +167,18 @@ with ex.expect_outcome(
     ex.click(IMPORT_BUTTON)
 ```
 
-The declared results must be absent before the action. The action executes once; observation waits until one appears. Conflicting results fail. A deadline means outcome unobserved, not silent rejection. This observation is not backend assurance; retain normal product assertions and server oracles. Choose the timeout from the product contract, not from repeated retries.
+All declared results must be absent before the action. The action executes
+once and observation waits until one appears. Conflicting results fail.
+A deadline means no result was observed in time. Keep the product assertions
+and independent server reads. Choose the timeout from the product contract.
+
+Playwright checks multiple semantic alternatives together, including semantic
+`within` chains. You can mix in simple CSS targets directly in the same page
+or frame, such as `#saved`, `.panel .error` or `[data-state="failed"]`.
+If any alternative uses a position, CSS in a `within` chain, an unquoted
+attribute value, a pseudo-class or an explicit selector engine, the entire
+set uses separate strict reads. A changing screen can then hide a conflict
+between reads. Even one combined query observes only the instant it runs.
 
 Before assuming names are case-insensitive, probe `Twin` and `twin` with the authoritative API and cleanup both. For a 10 MiB boundary, use exact byte sizes (10 * 1024 * 1024), including boundary and boundary + 1, and wait for the declared response/toast.
 

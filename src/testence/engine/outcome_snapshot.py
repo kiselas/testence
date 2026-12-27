@@ -12,7 +12,7 @@ from dataclasses import replace
 from playwright.sync_api import FrameLocator, Locator, Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from testence.engine.playwright_wait import is_scan_css, visible_only
+from testence.engine.playwright_wait import is_scan_css, simple_css_syntax, visible_only
 from testence.engine.protocol import Target
 
 # Every or_ arm runs synchronously in the same isolated selector world.
@@ -81,6 +81,15 @@ def supports(target: Target) -> bool:
         if target.within is None:
             return True
         target = target.within
+
+
+def supports_outcome(target: Target) -> bool:
+    """Keep the original Playwright locator and the common live page or frame."""
+    if target.kind != "css":
+        return supports(target)
+    # No selector engines, chains, positional filters or frame transitions.
+    # Unlike a direct JS fingerprint, this query never interprets CSS itself.
+    return target.within is None and target.nth is None and simple_css_syntax(target.value)
 
 
 def snapshot(
