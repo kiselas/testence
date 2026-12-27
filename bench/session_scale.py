@@ -22,6 +22,15 @@ from testence.loopback import LoopbackHTTPServer  # noqa: E402
 from testence.metrics import load_run as load_run  # noqa: E402  # shared by the other scale probes
 from testence.timing_aggregate import load_aggregate  # noqa: E402
 
+FORM = """<!DOCTYPE html><label>Order<input></label>
+                    <button>Save</button><output data-testid="message">Pending</output>
+                    <script>document.querySelector("button").onclick=async(event)=>{
+                        if(!event.isTrusted) return;
+                        const value=document.querySelector("input").value;
+                        const response=await fetch("/save",{method:"POST",body:value});
+                        if(response.ok) document.querySelector("output").textContent="Saved";
+                    }</script>"""
+
 PLAN = {
     "schema": "testence/planspec/2",
     "id": "session.scale",
@@ -134,14 +143,7 @@ class TargetApp(BaseHTTPRequestHandler):
             elif self.path == "/form" and self.command == "GET":
                 self.send(
                     200,
-                    """<!DOCTYPE html><label>Order<input></label>
-                    <button>Save</button><output data-testid="message">Pending</output>
-                    <script>document.querySelector("button").onclick=async(event)=>{
-                        if(!event.isTrusted) return;
-                        const value=document.querySelector("input").value;
-                        const response=await fetch("/save",{method:"POST",body:value});
-                        if(response.ok) document.querySelector("output").textContent="Saved";
-                    }</script>""",
+                    FORM,
                     "text/html",
                 )
             elif self.path == "/save" and self.command == "POST":
@@ -162,6 +164,24 @@ class TargetApp(BaseHTTPRequestHandler):
 
 def write(file, data):
     file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def verify_form_checks(run, n):
+    checks = [e for e in run.events if "form_integrity" in e]
+    expected = {(t.proof_id, t.variant_id) for t in run.tests}
+    if (
+        len(expected) != n
+        or len(checks) != n
+        or {(e.get("proof_id"), e.get("variant_id")) for e in checks} != expected
+        or any(
+            e["kind"] != "note"
+            or e["form_integrity"] != "ok"
+            or type(e.get("form_check_us")) is not int
+            or e["form_check_us"] < 0
+            for e in checks
+        )
+    ):
+        raise RuntimeError("Missing or invalid form integrity evidence")
 
 
 def measure(args, root, url):
@@ -185,10 +205,13 @@ def measure(args, root, url):
         )
     (root / "test_save.py").write_text(test, encoding="utf-8")
     (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    probes = []
     if args.offset_ms is not None:
-        (root / "conftest.py").write_text(
-            START_PROBE.replace("OFFSET_MS", str(args.offset_ms)), encoding="utf-8"
-        )
+        probes.append(START_PROBE.replace("OFFSET_MS", str(args.offset_ms)))
+    if args.check_integrity:
+        probes.append(Path(__file__).with_name("session_form.py").read_text(encoding="utf-8"))
+    if probes:
+        (root / "conftest.py").write_text("\n".join(probes), encoding="utf-8")
     env = {
         **{k: v for k, v in os.environ.items() if not k.startswith("TESTENCE_")},
         "PYTHONPATH": str(args.source.resolve()),
@@ -199,6 +222,8 @@ def measure(args, root, url):
         "TESTENCE_RUNS_ROOT": str(root / "runs"),
         "TESTENCE_RUN_ID": run_id,
     }
+    if args.check_integrity:
+        env["BENCH_FORM_SHA256"] = hashlib.sha256(FORM.encode()).hexdigest()
     if args.channel:
         env["TESTENCE_BROWSER_CHANNEL"] = args.channel
     cmd = [
@@ -277,10 +302,15 @@ def measure(args, root, url):
     for file in ledgers:
         contents = file.read_bytes()
         assert b"synthetic-session-" not in contents and b"synthetic-only" not in contents
+    if args.check_integrity:
+        verify_form_checks(run, n)
+        row["form_checks"] = n
     write(root / "result.json", row)
 
 
 def main():
+    if not __debug__:
+        raise RuntimeError("Enable assertions for the session benchmark")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--source", type=Path, default=ROOT / "src")
@@ -289,7 +319,7 @@ def main():
     parser.add_argument(
         "--check-integrity",
         action="store_true",
-        help="check synthetic loopback HTML in a separate browser before creating the run",
+        help="check static HTML before launch and verify each order navigation response",
     )
     parser.add_argument("--fresh-process", action="store_true", help="launch one browser per test")
     parser.add_argument(

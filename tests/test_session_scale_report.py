@@ -80,10 +80,10 @@ def order():
     return rows
 
 
-def inspect(rows, reuse=True):
+def inspect(rows, reuse=True, check_form=False):
     ledger = [json.dumps(dict(row, seq=i)) for i, row in enumerate(rows, 1)]
     owner = []
-    list(checked_events(ledger, "gw0", {"n": "order-0"}, "/state", reuse, owner))
+    list(checked_events(ledger, "gw0", {"n": "order-0"}, "/state", reuse, owner, check_form))
     return owner
 
 
@@ -170,3 +170,31 @@ def test_corruptions_rejected_even_when_final_assertions_are_green(fault):
         rows.pop()
     with pytest.raises(AssertionError):
         inspect(rows)
+
+
+def test_form_note_must_follow_cleanup_before_context_close():
+    rows = order()
+    note = {k: rows[0][k] for k in ("worker", "test", "variant_id", "proof_id", "parameters")}
+    note.update(kind="note", form_integrity="ok", form_check_us=12)
+    complete = rows[:-2] + [note] + rows[-2:]
+    assert inspect(complete, check_form=True) == [0]
+    with pytest.raises(AssertionError):
+        inspect(complete)
+    for corrupt in (
+        rows,
+        rows[:-2] + [note, note] + rows[-2:],
+        rows[:-3] + [note] + rows[-3:],
+        rows[:-1] + [note] + rows[-1:],
+        *(
+            rows[:-2] + [dict(note, **change)] + rows[-2:]
+            for change in (
+                dict(proof_id="other"),
+                dict(form_integrity="missing"),
+                dict(form_check_us=-1),
+                dict(form_check_us=False),
+                dict(test=""),
+            )
+        ),
+    ):
+        with pytest.raises(AssertionError):
+            inspect(corrupt, check_form=True)

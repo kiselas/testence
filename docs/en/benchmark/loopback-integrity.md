@@ -10,14 +10,14 @@ uv run python bench/loopback_integrity.py --channel chromium
 uv run python bench/loopback_integrity.py --channel chromium-headless-shell
 ```
 
-The default is `chromium`. To check the selected channel immediately before
+The default is `chromium`. To check the selected channel before and during
 a [session benchmark](../../../bench/session_scale.py), use a fresh output directory.
 
 ```sh
 uv run python bench/session_scale.py --cases 12 --out outputs/checked-session --check-integrity
 ```
 
-The optional check starts a separate headless browser before creating the
+The flag enables two checks. The first starts a separate headless browser before creating the
 output directory or starting any pytest workers. Its time is outside the pytest
 timer. It prints a JSON line on standard output. Without the flag the benchmark
 runs as before.
@@ -41,3 +41,20 @@ disabled. A mismatch can occur even when the expected buttons are present.
 It cannot identify which component changed a response. An `ok` report
 covers only those static documents. Keep the scenario's UI interactions,
 visible results and independent state checks in the measured run.
+
+## Each measured order
+
+After a successful probe, the flag also enables a [pytest fixture](../../../bench/session_form.py)
+in the generated project. It retains the response returned by the existing
+Playwright `Page.goto`. After the order assertions and cleanup, before closing
+the context, it checks for one direct main-frame GET of `/form` with status 200,
+no redirect or service worker, and the expected final URL. It compares the
+SHA-256 of the response body to that of the fixture without another GET.
+This cost is inside pytest. The note records `form_integrity` and `form_check_us`
+without attaching the body. The latter measures the check itself in microseconds.
+
+The benchmark requires one successful note per order. A failure during the
+run leaves the output directory for diagnosis without a successful `result.json`.
+Compare runs with matching `form_checks` counts and the same options. The
+check happens after page scripts have run. It cannot prevent execution or
+establish the origin of a change.

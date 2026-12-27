@@ -19,7 +19,7 @@ _CONTEXT = ("context.create", "page.create", "context.close")
 _EVIDENCE = {"step.start", "step.end", "api.request", "oracle", "assertion"}
 
 
-def check_attempt(events, order, state_url, reuse):
+def check_attempt(events, order, state_url, reuse, check_form=False):
     """Check the fixed scenario before accepting its timings."""
     first, last = events[0], events[-1]
     assert first["kind"] == "test.start" and last["kind"] == "test.end"
@@ -48,6 +48,13 @@ def check_attempt(events, order, state_url, reuse):
         "api.request",
     ]
     assert lifecycle[-2]["seq"] < proof[0]["seq"] < proof[-1]["seq"] < lifecycle[-1]["seq"]
+    notes = [e for e in events if "form_integrity" in e]
+    assert len(notes) == int(check_form)
+    if check_form:
+        note = notes[0]
+        assert note["kind"] == "note" and note["form_integrity"] == "ok"
+        assert type(note.get("form_check_us")) is int and note["form_check_us"] >= 0
+        assert proof[-1]["seq"] < note["seq"] < lifecycle[-1]["seq"]
     starts = [e for e in proof if e["kind"] == "step.start"]
     ends = [e for e in proof if e["kind"] == "step.end"]
     assert [e["intent"] for e in starts] == [
@@ -89,7 +96,7 @@ def check_attempt(events, order, state_url, reuse):
     assert saved["response"]["body"] == oracle["actual"] == stored["actual"] == {"order": order}
 
 
-def checked_events(ledger, worker, orders, state_url, reuse, owner_pages):
+def checked_events(ledger, worker, orders, state_url, reuse, owner_pages, check_form=False):
     """Keep only one active test in memory. Worker startup has no test of its own."""
     owner = []
     attempt = []
@@ -101,6 +108,7 @@ def checked_events(ledger, worker, orders, state_url, reuse, owner_pages):
         kind = e["kind"]
         phase = e.get("lifecycle_phase")
         if not e.get("test"):
+            assert "form_integrity" not in e
             assert kind not in _EVIDENCE and kind not in ("test.start", "test.end")
             if phase in _CONTEXT:
                 assert reuse and e["ok"] is True
@@ -112,12 +120,15 @@ def checked_events(ledger, worker, orders, state_url, reuse, owner_pages):
             assert attempt
         if (
             kind in _EVIDENCE
+            or "form_integrity" in e
             or kind in ("test.start", "test.end")
             or phase in (*_CONTEXT, "context.fresh")
         ):
             attempt.append(e)
             if kind == "test.end":
-                check_attempt(attempt, orders[e["parameters"]["number"]], state_url, reuse)
+                check_attempt(
+                    attempt, orders[e["parameters"]["number"]], state_url, reuse, check_form
+                )
                 attempt = []
             yield e
     assert not attempt and owner in ([], list(_CONTEXT))
@@ -134,6 +145,9 @@ def inspect_run(root, n, *, reuse=True, channel=None):
         raise RuntimeError("Enable assertions for the session audit")
     result = json.loads((root / "result.json").read_text(encoding="utf-8"))
     assert result.get("channel") == channel, "use --compare-channel for channel runs"
+    check_form = "form_checks" in result
+    if check_form:
+        assert type(result["form_checks"]) is int and result["form_checks"] == n
     report = result["timing"]
     assert result["pytest"] == result["ci"] == 0
     assert result["variants"] == result["verified"] == report["attempts"] == n
@@ -166,7 +180,9 @@ def inspect_run(root, n, *, reuse=True, channel=None):
     assert [p.name for p in paths] == [f"run-gw{i}.jsonl" for i in range(4)]
     for i, path in enumerate(paths):
         with path.open(encoding="utf-8") as ledger:
-            for e in checked_events(ledger, f"gw{i}", orders, state_url, reuse, owner_pages):
+            for e in checked_events(
+                ledger, f"gw{i}", orders, state_url, reuse, owner_pages, check_form
+            ):
                 if e["kind"] == "test.end":
                     assert e["status"] == "passed" and e["variant_id"] not in durations
                     durations[e["variant_id"]] = e["duration_ms"]
@@ -218,6 +234,7 @@ def inspect_run(root, n, *, reuse=True, channel=None):
         "counts": result["counts"],
         "assertions": sum(seen.values()),
         "verified_variants": n,
+        **({"form_checks": n} if check_form else {}),
     }
 
     def ms(key):
