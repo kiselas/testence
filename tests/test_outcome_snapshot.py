@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import zipfile
+from types import SimpleNamespace
 
 import pytest
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Locator
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
@@ -170,6 +172,149 @@ def test_signal_never_overrides_a_conflict_at_confirmation(ex, scoped, monkeypat
             ex.click(Target("role", "button", name="Save"))
     assert len(signals) == 1
     assert doc.evaluate("hits") == 1
+
+
+@pytest.mark.parametrize("fault", ["conflict", "duplicate"])
+def test_bad_signal_cannot_turn_into_success_before_confirmation(ex, scoped, monkeypatch, fault):
+    doc, outcomes = scoped
+    doc.evaluate("window.response = ['saved', 'rejected']")
+    message = "conflicting outcomes visible at first observation"
+    if fault == "duplicate":
+        doc.evaluate("""() => {
+            window.response = ['saved'];
+            document.querySelector('button').addEventListener('click', e => {
+                if (!e.isTrusted) return;
+                const error = document.querySelector('span[data-testid="error"]');
+                const twin = error.cloneNode(true);
+                twin.id = "twin";
+                error.after(twin);
+            });
+        }""")
+        message = "outcome 'error' is ambiguous at first observation"
+    wait = ex.engine._wait_for_visibility
+    attribute = Locator.get_attribute
+    samples: list[str | None] = []
+
+    def observe(self, name, **kwargs):
+        value = attribute(self, name, **kwargs)
+        if name == "data-wake" or (name == "data-scan" and samples):
+            samples.append(value)
+        return value
+
+    def clear_fault(*args, **kwargs):
+        # Clear even on the previous engine, which returned no flags.
+        result = wait(*args, **kwargs)
+        if kwargs.get("outcome"):
+            doc.evaluate("() => {document.querySelector('#twin')?.remove(); show(['saved']);}")
+        return result
+
+    monkeypatch.setattr(Locator, "get_attribute", observe)
+    monkeypatch.setattr(ex.engine, "_wait_for_visibility", clear_fault)
+    with pytest.raises(StepFailed, match=message):
+        with ex.expect_outcome(outcomes, expected="saved"):
+            ex.click(Target("role", "button", name="Save"))
+    assert samples == ["v0,d1" if fault == "duplicate" else "v0,v2", "v0"]
+    assert doc.evaluate("hits") == 1
+
+
+def test_single_signal_does_not_choose_the_result(ex, scoped, monkeypatch):
+    doc, outcomes = scoped
+    doc.evaluate("show(['saved'])")
+    attribute = Locator.get_attribute
+    samples = []
+
+    def replace_signal(self, name, **kwargs):
+        value = attribute(self, name, **kwargs)
+        if name in {"data-wake", "data-scan"}:
+            samples.append(value)
+        if name == "data-wake":
+            doc.evaluate("show(['error'])")
+        return value
+
+    monkeypatch.setattr(Locator, "get_attribute", replace_signal)
+    assert ex.engine.wait_for_outcome(outcomes, 2000) == "error"
+    assert samples == ["v0", "v1"]
+
+
+def test_empty_confirmation_needs_another_live_signal(ex, monkeypatch):
+    page = ex.engine._require_page()
+    page.evaluate("window.response = ['saved']")
+    attribute = Locator.get_attribute
+    reads: list[tuple[str, str | None]] = []
+
+    def disappear(self, name, **kwargs):
+        value = attribute(self, name, **kwargs)
+        if name == "data-wake" or (reads and name == "data-scan"):
+            reads.append((name, value))
+            if len(reads) == 1:
+                page.evaluate("show([])")
+            elif len(reads) == 2:
+                page.evaluate("show(['rejected'])")
+        return value
+
+    monkeypatch.setattr(Locator, "get_attribute", disappear)
+    with ex.expect_outcome(OUTCOMES, expected="rejected") as result:
+        ex.click(Target("role", "button", name="Save"))
+    assert result.name == "rejected"
+    assert reads == [
+        ("data-wake", "v0"),
+        ("data-scan", ""),
+        ("data-wake", "v2"),
+        ("data-scan", "v2"),
+    ]
+    assert page.evaluate("hits") == 1
+
+
+@pytest.mark.parametrize("flags", [None, "", "v3", "v0,v0", "v1,d1", "v1,v0", "v00", "x"])
+def test_short_wait_rejects_missing_or_malformed_signal(ex, monkeypatch, flags):
+    page = ex.engine._require_page()
+    page.evaluate("show(['saved'])")
+    attribute = Locator.get_attribute
+    calls = []
+
+    def damaged(self, name, **kwargs):
+        if name == "data-wake":
+            calls.append(kwargs["timeout"])
+            return flags
+        return attribute(self, name, **kwargs)
+
+    monkeypatch.setattr(Locator, "get_attribute", damaged)
+    with pytest.raises(AssertionError, match="missing outcome signal|invalid outcome snapshot"):
+        ex.engine.wait_for_outcome(OUTCOMES, 499)
+    assert len(calls) == 1 and 0 < calls[0] <= 499
+
+
+@pytest.mark.parametrize("reason", ["deadline", "timeout", "closed"])
+def test_observed_conflict_survives_interrupted_confirmation(ex, monkeypatch, reason):
+    from testence.engine import playwright_cdp
+
+    page = ex.engine._require_page()
+    page.evaluate("show(['saved', 'error'])")
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(playwright_cdp, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    attribute = Locator.get_attribute
+    reads = []
+    error = PlaywrightTimeoutError("timeout") if reason == "timeout" else PlaywrightError("closed")
+
+    def interrupt(self, name, **kwargs):
+        if name == "data-scan":
+            reads.append(name)
+            raise error
+        value = attribute(self, name, **kwargs)
+        if name == "data-wake":
+            reads.append(name)
+            if reason == "deadline":
+                clock.now = 2.001
+        return value
+
+    monkeypatch.setattr(Locator, "get_attribute", interrupt)
+    with pytest.raises(AssertionError, match="conflicting outcomes visible") as failure:
+        ex.engine.wait_for_outcome(OUTCOMES, 2000)
+    if reason == "deadline":
+        assert reads == ["data-wake"]
+    else:
+        assert reads == ["data-wake", "data-scan"]
+        assert failure.value.__cause__ is error
 
 
 def test_conflict_never_disappears_between_reads(ex, scoped, monkeypatch):

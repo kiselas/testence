@@ -1,5 +1,11 @@
 # Roadmap
 
+## [S8-428. Transient outcome conflicts](../audits/2026-12-23/playwright-diagnostics/wake-conflict.md)
+
+Keep conflicts and duplicates seen at wake. A fresh confirmation remains
+mandatory. Replay 14 disappearing faults on both engines, check the 33 new
+controls and measure the extra selector work per poll.
+
 ## [S8-427. Playwright outcome signal](../audits/2026-12-23/playwright-diagnostics/outcome-signal.md)
 
 S8-74 page medians were 15–19 ms to wake and 2.92 ms to confirm.

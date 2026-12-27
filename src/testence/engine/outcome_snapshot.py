@@ -7,7 +7,7 @@ import math
 import re
 import time
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from playwright.sync_api import FrameLocator, Locator, Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -56,6 +56,14 @@ SELECTOR = """(() => {
             return [];
         }
         if (!events) throw new Error('incomplete outcome scan');
+        if (token === 'wake') {
+            const flags = events.join(",");
+            events = undefined;
+            if (!flags) return [];
+            const result = root.createElement("span");
+            result.setAttribute("data-wake", flags);
+            return [result];
+        }
         if (token === 'end' || token === 'summary') {
             const result = root.createElement(token === 'end' ? "span" : "input");
             if (token === 'end') result.setAttribute("data-scan", events.join(","));
@@ -92,10 +100,7 @@ def supports_outcome(target: Target) -> bool:
     return target.within is None and target.nth is None and simple_css_syntax(target.value)
 
 
-def snapshot(
-    scope: Page | FrameLocator, locators: list[Locator], timeout_ms: int, deadline: float | None
-) -> tuple[list[int], int | None]:
-    """Return visible positions and the first ambiguous position in declaration order."""
+def _query(scope: Page | FrameLocator, locators: list[Locator], end: str) -> Locator:
     # Keep both markers on the same live FrameLocator as each arm. Playwright
     # resolves their common frame path strictly, including after replacement.
     scan = scope.locator("testence_scan=start")
@@ -104,12 +109,49 @@ def snapshot(
         # deduplicate by node identity: two labels can name the same node.
         scan = scan.or_(locator.nth(1).locator(f"testence_scan=d{i}"))
         scan = scan.or_(visible_only(locator).first.locator(f"testence_scan=v{i}"))
-    scan = scan.or_(scope.locator("testence_scan=end"))
+    return scan.or_(scope.locator(f"testence_scan={end}"))
+
+
+@dataclass(slots=True)
+class Wake:
+    """Keep adverse evidence from one native poll. Never select a winner here."""
+
+    locator: Locator
+    flags: str | None = None
+
+    def read(self, timeout_ms: int) -> None:
+        self.flags = None
+        self.flags = self.locator.get_attribute("data-wake", timeout=timeout_ms)
+        if not self.flags:
+            raise AssertionError("missing outcome signal")
+
+    def check(self, names: list[str]) -> None:
+        visible, duplicate = _decode(self.flags, len(names))
+        if duplicate is not None:
+            raise AssertionError(f"outcome {names[duplicate]!r} is ambiguous at first observation")
+        if len(visible) > 1:
+            raise AssertionError(
+                f"conflicting outcomes visible at first observation: {[names[i] for i in visible]}"
+            )
+
+
+def wake(scope: Page | FrameLocator, locators: list[Locator]) -> Wake:
+    return Wake(_query(scope, locators, "wake"))
+
+
+def snapshot(
+    scope: Page | FrameLocator, locators: list[Locator], timeout_ms: int, deadline: float | None
+) -> tuple[list[int], int | None]:
+    """Return visible positions and the first ambiguous position in declaration order."""
+    scan = _query(scope, locators, "end")
     if deadline is not None:
         timeout_ms = math.ceil((deadline - time.monotonic()) * 1000)
         if timeout_ms <= 0:
             raise PlaywrightTimeoutError("no time left for outcome scan")
-    flags = scan.get_attribute("data-scan", timeout=timeout_ms)
+    return _decode(scan.get_attribute("data-scan", timeout=timeout_ms), len(locators))
+
+
+def _decode(flags: str | None, size: int) -> tuple[list[int], int | None]:
     if flags is None:
         raise AssertionError("missing outcome snapshot")
     entries = flags.split(",") if flags else []
@@ -117,7 +159,7 @@ def snapshot(
     duplicate = None
     expected = []
     markers = set(entries)
-    for i in range(len(locators)):
+    for i in range(size):
         if f"d{i}" in markers:
             expected.append(f"d{i}")
             if duplicate is None:

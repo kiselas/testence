@@ -1860,13 +1860,15 @@ class PlaywrightCdpEngine(Engine):
 
     @staticmethod
     def _wait_for_node(
-        locator: Locator,
+        locator: Locator | outcome_snapshot.Wake,
         state: Literal["visible", "hidden", "attached", "detached"],
         timeout_ms: int,
         *,
         text: bool = False,
     ) -> None:
-        if text and state == "visible":
+        if isinstance(locator, outcome_snapshot.Wake):
+            locator.read(timeout_ms)
+        elif text and state == "visible":
             # Confirmation needs only the wait result, never an ElementHandle.
             wait_text_candidate(locator, timeout_ms)
         elif state == "attached":
@@ -1888,7 +1890,7 @@ class PlaywrightCdpEngine(Engine):
 
     def _wait_for_visibility(
         self,
-        locator: Locator,
+        locator: Locator | outcome_snapshot.Wake,
         timeout_ms: int,
         state: Literal["visible", "hidden", "attached", "detached"] = "visible",
         *,
@@ -1901,7 +1903,9 @@ class PlaywrightCdpEngine(Engine):
         # and bounded even when the renderer is blocked). In a trace
         # keep the single call so a passing check shows no timed-out probes.
         if timeout_ms < 500 or self._tracing:
-            if state == "hidden":
+            if isinstance(locator, outcome_snapshot.Wake):
+                self._wait_for_node(locator, state, timeout_ms)
+            elif state == "hidden":
                 pw_expect(locator).to_be_hidden(timeout=timeout_ms)
             else:
                 locator.wait_for(state=state, timeout=timeout_ms)
@@ -1912,7 +1916,11 @@ class PlaywrightCdpEngine(Engine):
         # Frequent reads for immediate feedback, then a wider window for
         # debounced and server-driven UI. Bound the total number of calls.
         plain = state == "visible" and not outcome
-        fixed = plain and has_fixed_visibility_backoff(locator)
+        fixed = (
+            plain
+            and not isinstance(locator, outcome_snapshot.Wake)
+            and has_fixed_visibility_backoff(locator)
+        )
         if plain and not text:
             windows: tuple[int, ...] = _FIXED_VISIBLE_WINDOWS if fixed else _VISIBILITY_WINDOWS
         elif not text:
@@ -2332,9 +2340,7 @@ class PlaywrightCdpEngine(Engine):
             raise AssertionError("outcome changed during the pre-action check")
         return existing
 
-    def visible_outcomes(
-        self, outcomes: dict[str, Target], *, deadline: float | None = None
-    ) -> list[str]:
+    def _outcome_scope(self, outcomes: dict[str, Target]) -> Page | FrameLocator | None:
         if (
             self._pw is not None
             and self._page is not None
@@ -2342,9 +2348,17 @@ class PlaywrightCdpEngine(Engine):
             and len(outcomes) > 1
             and all(outcome_snapshot.supports_outcome(t) for t in outcomes.values())
         ):
+            return self._scope
+        return None
+
+    def visible_outcomes(
+        self, outcomes: dict[str, Target], *, deadline: float | None = None
+    ) -> list[str]:
+        scope = self._outcome_scope(outcomes)
+        if scope is not None:
             names = list(outcomes)
             visible, duplicate = outcome_snapshot.snapshot(
-                self._scope,
+                scope,
                 [self._locate(t) for t in outcomes.values()],
                 self.timeout_ms,
                 deadline,
@@ -2391,7 +2405,15 @@ class PlaywrightCdpEngine(Engine):
             # recording timed-out probes for a successful action.
             if not outcomes:
                 raise ValueError("at least one outcome is required")
-            signal = None if self._tracing else self._outcome_probe(outcomes)
+            signal: Locator | outcome_snapshot.Wake | None = None
+            if not self._tracing:
+                scope = self._outcome_scope(outcomes)
+                if scope is None:
+                    signal = self._outcome_probe(outcomes)
+                else:
+                    signal = outcome_snapshot.wake(
+                        scope, [self._locate(t) for t in outcomes.values()]
+                    )
             while (remaining := deadline - time.monotonic()) > 0:
                 if signal is not None:
                     # Stay inside the short windows of _wait_for_visibility
@@ -2402,13 +2424,24 @@ class PlaywrightCdpEngine(Engine):
                     except PlaywrightTimeoutError:
                         continue
                     if time.monotonic() > deadline:
+                        if isinstance(signal, outcome_snapshot.Wake):
+                            signal.check(list(outcomes))
                         break
                 # A signal can disappear. Recheck every declared result
                 # strictly, including different names for the same node.
                 try:
                     found = self.visible_outcomes(outcomes, deadline=deadline)
-                except PlaywrightTimeoutError:
+                except PlaywrightError as exc:
+                    if isinstance(signal, outcome_snapshot.Wake):
+                        try:
+                            signal.check(list(outcomes))
+                        except AssertionError as conflict:
+                            raise conflict from exc
+                    if not isinstance(exc, PlaywrightTimeoutError):
+                        raise
                     break
+                if isinstance(signal, outcome_snapshot.Wake):
+                    signal.check(list(outcomes))
                 if len(found) > 1:
                     raise AssertionError(f"conflicting outcomes visible: {found}")
                 if found and time.monotonic() <= deadline:
