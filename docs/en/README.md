@@ -36,6 +36,7 @@
 
 - [Launch Benchmark Protocol](benchmark/launch-protocol.md) — correctness-first
   comparison, frozen corpus, and the rules a public claim must satisfy
+- [Checking local benchmark pages](benchmark/loopback-integrity.md)
 - [Benchmark corpus](benchmark/corpus.md)
 - [Synthetic failure taxonomy](benchmark/taxonomy.md)
 - [Competitive benchmark](benchmark/competitive.md)

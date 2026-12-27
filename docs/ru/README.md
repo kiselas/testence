@@ -36,6 +36,7 @@
 
 - [Launch Benchmark Protocol](benchmark/launch-protocol.md) — correctness-first
   сравнение, frozen corpus и правила публичных заявлений
+- [Проверка локальных страниц перед замером](benchmark/loopback-integrity.md)
 - [Корпус бенчмарка](benchmark/corpus.md)
 - [Синтетическая таксономия отказов](benchmark/taxonomy.md)
 - [Конкурентный бенчмарк](benchmark/competitive.md)

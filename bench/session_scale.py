@@ -286,6 +286,11 @@ def main():
     parser.add_argument("--source", type=Path, default=ROOT / "src")
     parser.add_argument("--cases", type=int, default=1000)
     parser.add_argument("--channel", choices=("chromium", "chromium-headless-shell"))
+    parser.add_argument(
+        "--check-integrity",
+        action="store_true",
+        help="check synthetic loopback HTML in a separate browser before creating the run",
+    )
     parser.add_argument("--fresh-process", action="store_true", help="launch one browser per test")
     parser.add_argument(
         "--offset-ms",
@@ -296,6 +301,15 @@ def main():
     args = parser.parse_args()
     if args.cases < 4 or not (args.source / "testence/__init__.py").is_file():
         parser.error("need at least four cases and a Testence source tree")
+    if args.check_integrity:
+        if __package__:
+            from .loopback_integrity import check
+        else:
+            from loopback_integrity import check
+
+        status = check(args.channel or "chromium")
+        if status:
+            raise SystemExit(status)
     root = args.out.resolve()
     root.mkdir(exist_ok=False, parents=True)
     with LoopbackHTTPServer(("127.0.0.1", 0), TargetApp) as server:
