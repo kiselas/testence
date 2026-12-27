@@ -4,6 +4,7 @@ import json
 
 from playwright.sync_api import FrameLocator, Locator, Page
 
+from testence.engine.playwright_wait import page_selector
 from testence.engine.protocol import Target
 
 # json.dumps(..., ensure_ascii=False) constructs an encoder on every call.
@@ -216,6 +217,14 @@ def text_collection(
         target = target.within
     mode = "x" if exact else "s"
     finish = f"testence_rendered=f{mode}{_encode_text(text)}"
+    selector = page_selector(scope, candidates)
+    if type(selector) is str:
+        # Match both native or_ calls, including the second level of
+        # JSON quoting around the final rendered-text predicate.
+        add = json.dumps(f"{selector} >> testence_rendered=add")
+        return scope.locator(
+            f"testence_rendered=start >> internal:or={add} >> internal:or={json.dumps(finish)}"
+        )
     return (
         scope.locator("testence_rendered=start")
         .or_(candidates.locator("testence_rendered=add"))

@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-478 · Build grouped checks without copying growing selector prefixes
+
+[Selector comparison](../audits/2026-12-23/playwright-diagnostics/scan-arms.md) matched 4,850 collection checks and
+12 five-field groups. Native locator constructions per group fell
+from 53 to 11. The 31 new cases and live timing await execution.
+Next audit how reports distinguish simultaneous matches from fields
+seen in different observations.
+
 ## S8-477 · Construct the fingerprint query in one locator
 
 [Playwright 1.62.0 comparison](../audits/2026-12-23/playwright-diagnostics/fingerprint-scan.md) matched 12,032 selectors

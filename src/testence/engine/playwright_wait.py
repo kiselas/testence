@@ -1,10 +1,11 @@
 """Version checks for Playwright locator commands and diagnostic snapshots."""
 
+import json
 import re
 from inspect import signature
-from typing import Any
+from typing import Any, Literal, NamedTuple
 
-from playwright.sync_api import Locator, Page
+from playwright.sync_api import FrameLocator, Locator, Page
 
 try:
     from playwright._repo_version import version as _driver_version
@@ -94,7 +95,7 @@ def visible_only(locator: Locator) -> Locator:
     return locator.locator(":scope:visible")
 
 
-def page_selector(page: Page | None, locator: Locator) -> str | None:
+def page_selector(page: Page | FrameLocator | None, locator: Locator) -> str | None:
     """Only reuse the full selector with the page that owns its frame."""
     if _driver_version != "1.62.0" or type(locator) is not Locator or type(page) is not Page:
         return None
@@ -104,6 +105,39 @@ def page_selector(page: Page | None, locator: Locator) -> str | None:
     if frame is None or frame is not getattr(page.main_frame, "_impl_obj", None):
         return None
     return selector if isinstance(selector, str) and selector else None
+
+
+class ScanArm(NamedTuple):
+    locator: Locator
+    position: Literal["second", "first", "visible"]
+    marker: str
+
+
+def scan_arms(scope: Page | FrameLocator, arms: list[ScanArm]) -> Locator:
+    """Keep ordered scan markers and native frame checks in one live query."""
+    # Playwright 1.62 quotes each entire right operand of or_ as JSON.
+    # Join once instead of copying every prefix of a growing selector.
+    if _VISIBLE_FILTER and type(scope) is Page and _driver_version == "1.62.0":
+        parts = ["testence_scan=start"]
+        for locator, position, marker in arms:
+            selector = page_selector(scope, locator)
+            if type(selector) is not str:
+                break
+            if position == "visible":
+                selector += " >> visible=true"
+            index = 1 if position == "second" else 0
+            parts.append(json.dumps(f"{selector} >> nth={index} >> testence_scan={marker}"))
+        else:
+            return scope.locator(" >> internal:or=".join(parts))
+
+    # A single foreign or wrapped locator keeps the entire native chain.
+    scan = scope.locator("testence_scan=start")
+    for locator, position, marker in arms:
+        if position == "visible":
+            locator = visible_only(locator)
+        candidate = locator.nth(1) if position == "second" else locator.first
+        scan = scan.or_(candidate.locator(f"testence_scan={marker}"))
+    return scan
 
 
 def _locator_channel(locator: Locator) -> tuple[str, Any, Any, Any] | None:

@@ -13,10 +13,11 @@ from playwright.sync_api import FrameLocator, Locator, Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from testence.engine.playwright_wait import (
+    ScanArm,
     is_scan_css,
     page_selector,
+    scan_arms,
     simple_css_syntax,
-    visible_only,
 )
 from testence.engine.protocol import Target
 
@@ -108,13 +109,13 @@ def supports_outcome(target: Target) -> bool:
 def _arms(scope: Page | FrameLocator, locators: list[Locator]) -> Locator:
     # Keep both markers on the same live FrameLocator as each arm. Playwright
     # resolves their common frame path strictly, including after replacement.
-    scan = scope.locator("testence_scan=start")
+    arms = []
     for i, locator in enumerate(locators):
         # A second match is ambiguous even if both are hidden. Never
         # deduplicate by node identity: two labels can name the same node.
-        scan = scan.or_(locator.nth(1).locator(f"testence_scan=d{i}"))
-        scan = scan.or_(visible_only(locator).first.locator(f"testence_scan=v{i}"))
-    return scan
+        arms.append(ScanArm(locator, "second", f"d{i}"))
+        arms.append(ScanArm(locator, "visible", f"v{i}"))
+    return scan_arms(scope, arms)
 
 
 @dataclass(slots=True)

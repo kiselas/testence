@@ -9,7 +9,7 @@ from typing import Any
 from playwright.sync_api import FrameLocator, Locator, Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from .playwright_wait import text_candidate, visible_only
+from .playwright_wait import ScanArm, scan_arms, text_candidate
 from .protocol import RowCheck, Target
 from .rendered_text import rendered_text
 
@@ -31,11 +31,10 @@ def build_scan(
         and c.method == "expect_text"
         for c in checks
     )
-    scan = scope.locator("testence_scan=start")
-    for i, element in enumerate((row, *children.values())):
-        scan = scan.or_(element.nth(1).locator(f"testence_scan=d{i}"))
-    parent = row if headings else visible_only(row)
-    scan = scan.or_(parent.first.locator("testence_scan=row"))
+    arms = [
+        ScanArm(element, "second", f"d{i}") for i, element in enumerate((row, *children.values()))
+    ]
+    arms.append(ScanArm(row, "first" if headings else "visible", "row"))
     buttons = {c.target for c in checks if c.method in ("expect_enabled", "expect_disabled")}
     for i, check in enumerate(checks):
         candidate = children[check.target]
@@ -54,7 +53,8 @@ def build_scan(
             )
         elif check.method != "expect_count" or check.expected != "1":
             raise ValueError("unsupported row check")
-        scan = scan.or_(visible_only(candidate).first.locator(f"testence_scan=v{i}"))
+        arms.append(ScanArm(candidate, "visible", f"v{i}"))
+    scan = scan_arms(scope, arms)
     return scan.or_(scope.locator("testence_scan=end"))
 
 
