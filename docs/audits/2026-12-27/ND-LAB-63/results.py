@@ -55,7 +55,7 @@ def attempts(path):
         assert not rows
 
 
-def verify(rows, url):
+def verify(rows, url, *, inline=True):
     first = rows[0]
     number = NUMBERS[first["parameters"]["number"]]
     order = {"order": f"order-{number}"}
@@ -105,7 +105,10 @@ def verify(rows, url):
             target=FIELD, exact=True, visible=True, value_from_plan=True
         )
         assert check["actual"] == dict(target=FIELD, matched=True, visible=True)
-        assert end["fingerprint_source"] == "visible_value"
+        if inline:
+            assert end["fingerprint_source"] == "visible_value"
+        else:
+            assert "fingerprint_source" not in end
         assert end["fingerprint"]["testid"] == "receipt" and end["fingerprint"]["tag"] == "input"
     assert checks[2]["expected"] == dict(target="testid='message'", text="Saved", exact=True)
     assert checks[2]["actual"] == dict(target="testid='message'", matched=True)
@@ -180,7 +183,9 @@ def cell(root, name, rev):
     }
     url = read(path / "testence.json")["base_url"]
     runs = list(attempts(path / "runs" / data["run_id"]))
-    rows = sorted((verify(events, url) for events in runs), key=lambda r: r["number"])
+    rows = sorted(
+        (verify(events, url, inline=rev in REVS) for events in runs), key=lambda r: r["number"]
+    )
     assert [r["number"] for r in rows] == list(range(CASES))
     assert len({r["variant"] for r in rows}) == CASES
     assert len({r["worker"] for r in rows}) == 4
@@ -224,15 +229,15 @@ def describe(rows):
     )
 
 
-def report(root):
+def report(root, revisions=REVS, pairs=PAIRS):
     times = read(root / "times.json")
-    assert len(times) == 2 * PAIRS
+    assert len(times) == 2 * pairs
     baseline = None
-    all_rows = {rev: [] for rev in REVS}
+    all_rows = {rev: [] for rev in revisions}
     diffs = []
-    for i in range(PAIRS):
+    for i in range(pairs):
         metrics = []
-        for rev in REVS:
+        for rev in revisions:
             name = f"p{i}-{rev}"
             identity, data = cell(root, name, rev)
             if baseline is None:
@@ -262,9 +267,9 @@ def report(root):
     print("median differences", {k: round(median(d[k] for d in diffs), 3) for k in diffs[0]})
     for delay in (None, *DELAYS):
         groups = [
-            [r for r in all_rows[rev] if delay is None or r["delay"] == delay] for rev in REVS
+            [r for r in all_rows[rev] if delay is None or r["delay"] == delay] for rev in revisions
         ]
-        for rev, group in zip(REVS, groups, strict=True):
+        for rev, group in zip(revisions, groups, strict=True):
             print(delay, rev, describe(group))
         a, b = groups
         assert [(r["number"], r["variant"]) for r in a] == [(r["number"], r["variant"]) for r in b]
@@ -278,11 +283,11 @@ def report(root):
     )
 
 
-def negative(root):
+def negative(root, revisions=REVS):
     for fault, status in dict(
         hidden="hidden", replacement="hidden", getter="different", duplicate="ambiguous"
     ).items():
-        for rev in REVS:
+        for rev in revisions:
             path = root / f"{fault}-{rev}"
             receipt = read(path / "ci.json")
             assert not (path / "result.json").exists()
