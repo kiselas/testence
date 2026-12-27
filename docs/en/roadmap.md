@@ -1,5 +1,11 @@
 # Roadmap
 
+## [S8-424. Explain rejected comparisons](../audits/2026-12-23/collection-guard/missing-summaries.md)
+
+Both comparison commands identify missing summary fields by side and worker.
+Four archived CLI calls returned exit 2 with empty stdout. Next attribute
+the cost of writing evidence during execution, including JSON serialization.
+
 ## [S8-423. Ordering events for combined comparisons](../audits/2026-12-23/collection-guard/typed-order.md)
 
 Preparing two archived 1,000-case runs for reconciliation took 26 and 17 ms

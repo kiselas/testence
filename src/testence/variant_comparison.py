@@ -20,6 +20,8 @@ from .identity import EVIDENCE_SCHEMA, UNKNOWN_PROJECT_ID
 
 Doc = dict[str, Any]
 _WORKER = re.compile(r"controller|gw(?:0|[1-9][0-9]{0,5})")
+_END_FIELDS = ("collection_errors", "deselected", "reruns", "exit_code", "run_status")
+_COLLECTION_FIELDS = ("cases", "selected", "errors", "deselected", "nodeids")
 
 
 class _Key(NamedTuple):
@@ -52,7 +54,14 @@ def _key(row: Doc, project: str, scope: str) -> _Key:
     return _Key(scope, case, nodeid, variant)
 
 
+def _missing_fields(event: Doc, fields: tuple[str, ...]) -> str:
+    # Only emit names from the reader's schema, never keys supplied by a ledger.
+    return ", ".join(field for field in fields if field not in event)
+
+
 def _selection(event: Doc, project: str, mode: str | None, workers: int) -> list[_Key]:
+    if missing := _missing_fields(event, _COLLECTION_FIELDS):
+        raise ComparisonError(f"{event['worker']} collection.end missing fields: {missing}")
     cases = event["cases"]
     if (
         not isinstance(cases, list)
@@ -161,6 +170,14 @@ def _validated(events: list[Doc], *, chronological: bool = False) -> tuple[_Inve
     reference: list[_Key] = []
     for worker, shard in shards.items():
         first, last = shard[0], shard[-1]
+        if last["kind"] == "run.end" and (missing := _missing_fields(last, _END_FIELDS)):
+            # Older archives can lack both summaries. Inspect the collection
+            # only on this error path so one diagnostic explains both gaps.
+            message = f"{worker} run.end missing fields: {missing}"
+            collection = next((e for e in shard if e["kind"] == "collection.end"), None)
+            if collection and (missing := _missing_fields(collection, _COLLECTION_FIELDS)):
+                message += f" / collection.end missing fields: {missing}"
+            raise ComparisonError(message)
         if (
             first["kind"] != "run.start"
             or first.get("control") is not None

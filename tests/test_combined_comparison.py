@@ -119,6 +119,51 @@ def cli(before, after):
     return ["inspect", str(after), "--compare-all", str(before)]
 
 
+@pytest.mark.parametrize("side", ["baseline", "current"])
+@pytest.mark.parametrize("mode,worker", [(None, "controller"), ("load", "gw1")])
+@pytest.mark.parametrize(
+    "end,collection,expected",
+    [
+        (("reruns",), (), "run.end missing fields: reruns"),
+        ((), ("nodeids", "selected"), "collection.end missing fields: selected, nodeids"),
+        (
+            ("exit_code", "run_status"),
+            ("errors",),
+            "run.end missing fields: exit_code, run_status / collection.end missing fields: errors",
+        ),
+        (
+            ("reruns", "deselected", "collection_errors"),
+            ("deselected", "cases"),
+            "run.end missing fields: collection_errors, deselected, reruns / collection.end missing fields: cases, deselected",
+        ),
+    ],
+)
+def test_missing_summary_fields_are_actionable_and_private(
+    tmp_path, monkeypatch, capsys, side, mode, worker, end, collection, expected
+):
+    good = bound(tmp_path, "ok", mode=mode)
+    original = events.Event.to_json
+
+    def incomplete(event):
+        line = original(event)
+        if event.worker != worker or event.kind not in ("collection.end", "run.end"):
+            return line
+        row = json.loads(line)
+        for field in end if event.kind == "run.end" else collection:
+            del row[field]
+        row["private-key"] = "private-value"
+        return json.dumps(row, separators=(",", ":"))
+
+    monkeypatch.setattr(events.Event, "to_json", incomplete)
+    bad = bound(tmp_path, "private-folder", mode=mode)
+    a, b = (bad, good) if side == "baseline" else (good, bad)
+    for option in ("--compare-all", "--compare-variants"):
+        assert main(["inspect", str(b), option, str(a), "--json"]) == 2
+        out, err = capsys.readouterr()
+        assert not out and "private" not in err
+        assert f"{side}: {worker} {expected}" in err
+
+
 @pytest.mark.parametrize(
     "opts,reason",
     [
@@ -171,7 +216,7 @@ def test_passing_addition_also_requests_review(tmp_path, capsys):
 def test_one_physical_read_per_ledger_and_no_cached_success(tmp_path, monkeypatch, capsys):
     a = bound(tmp_path, "a")
     b = bound(tmp_path, "b", mode="load")
-    reads = Counter()
+    reads: Counter[Path] = Counter()
     original = Path.read_bytes
 
     def counted(path):
