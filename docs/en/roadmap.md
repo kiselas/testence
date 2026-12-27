@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-436 · Match the collected variants and expectations
+
+[Timing comparisons](../audits/2026-12-23/playwright-diagnostics/timing-bindings.md)
+check parameters and full declarations across inventories, starts and
+ends. All four archive pairs retained their previous reasons to withhold
+a percentage. The added check cost 54 ms per 1,000-case workload summary.
+Next reduce repeated encoding without losing type or snapshot checks.
+
 ## S8-435 · Waiting for a menu link
 
 Across [144 menu entries](../audits/2026-12-23/playwright-diagnostics/click-seek.md),

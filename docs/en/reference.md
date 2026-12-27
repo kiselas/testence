@@ -334,6 +334,16 @@ same. Rebuild older reports from their ledgers before comparing times.
 The comparison checks collection against starts, worker count and completion,
 variant identities, plan, test and policy digests, assertion declarations,
 recorded checks and the sequence of recorded DSL and API methods per variant.
+The `bindings` digest matches project, case, variant, parameters, claims,
+full assertion declarations (including recorded expectations), plan and
+policy digests by node ID. Each worker's collection must agree with the
+attempt starts and ends. Workers can execute in different orders. JSON
+object key order is immaterial, list order and value types matter.
+Direct writers may supply just the node IDs. The report distinguishes
+that coverage from a full inventory and withholds the percentage when
+current pytest attempts have lost their inventory. Rebuild older timing
+reports from the ledgers to obtain this digest.
+
 For each completed DSL step, `operations` includes the target recorded at
 step start in its digest. A switch to a different recorded locator can
 therefore withhold the percentage even if method counts match. An unpaired
@@ -342,8 +352,9 @@ When the engine emits `test.waits`, `operations` also compares per-variant
 counts of `expect_*`, clicks and fills, including the fast forms. This
 catches a switch from a count check to a URL check even when neither
 step carries a binding. Counts do not establish which method ran at each
-unbound step. Missing or identically masked targets, changed expected
-values and different elements behind the same locator can escape detection.
+unbound step. Missing or identically masked targets, changes to runtime
+expectations outside the recorded contract and different elements behind
+the same locator can escape detection.
 These comparisons give no credit toward required assertions.
 
 The `network` digest compares recorded browser writes in order per variant

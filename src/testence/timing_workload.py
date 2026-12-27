@@ -12,6 +12,8 @@ from statistics import median
 from typing import Any, NamedTuple
 
 from .evidence.events import is_count
+from .identity import EVIDENCE_SCHEMA
+from .timing_bindings import binding_digest
 from .timing_network import NetworkWorkload
 from .timing_polling import Polling
 
@@ -78,6 +80,7 @@ class ShardSummary:
         self.started: Counter[str] = Counter()
         self.ended: Counter[str] = Counter()
         self.collected: list[_Collection] = []
+        self.bindings: str | None = None
         self.workers: set[str] = set()
 
     def observe(self, event: Event) -> None:
@@ -117,6 +120,7 @@ class ShardSummary:
                 self.issues.update(("invalid_collection_counts", "collection_mismatch"))
             # Direct writers can omit cases. When supplied, the pytest inventory
             # must describe the same ordered list, including repeated names.
+            selected = ""
             if "cases" in event:
                 cases = event["cases"]
                 if (
@@ -128,6 +132,15 @@ class ShardSummary:
                     )
                 ):
                     self.issues.update(("invalid_collection_cases", "collection_mismatch"))
+                else:
+                    try:
+                        selected = binding_digest(cases)
+                    except (TypeError, ValueError, RecursionError):
+                        self.issues.add("invalid_collection_bindings")
+            if self.bindings is None:
+                self.bindings = selected
+            elif self.bindings != selected:
+                self.issues.add("collection_binding_mismatch")
             self.collected.append(_Collection(worker, tuple(names)))
         elif kind in ("collection.error", "collection.skip"):
             self.issues.add("incomplete_collection")
@@ -154,6 +167,8 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
     starts = []
     variants = []
     revisions = []
+    started_cases = []
+    completed_cases = []
     declarations = []
     observations = []
     operations = []
@@ -288,6 +303,18 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
             revision = _fields(e, "plan_digest", "test_digest", "policy_digest")
             key = identity + revision + _fields(e, "attempt_id", "worker")
             if kind == "test.start":
+                # Names alone are valid for direct writers. A current pytest
+                # start is identifiable even when every worker lost its cases.
+                if (
+                    not shards.bindings
+                    and e.get("v") == EVIDENCE_SCHEMA
+                    and not e.get("source_schema")
+                    and (
+                        ("file" in e and "code" in e and "nodeid" in e)
+                        or str(e.get("attempt_id")).startswith(f"attempt-{worker}-")
+                    )
+                ):
+                    issues.add("missing_collection_bindings")
                 scope = _step_scope(e)
                 if worker in active or any(
                     v is not _ABSENT and not isinstance(v, str) for v in scope
@@ -295,13 +322,20 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
                     issues.add("invalid_operations")
                 active[worker] = (scope, {})
                 starts.append(key)
-                for spec in e.get("assertions") or ():
+                started_cases.append(e)
+                specs = e.get("assertions", [])
+                if not isinstance(specs, list):
+                    issues.add("invalid_attempt_binding")
+                    continue
+                for spec in specs:
                     if isinstance(spec, dict):
                         declarations.append(
                             identity
                             + _fields(spec, "id", "claim_id", "oracle")
                             + (str(spec.get("required", True)),)
                         )
+                    else:
+                        issues.add("invalid_attempt_binding")
                 continue
             current = active.pop(worker, None)
             if current is None or current[1] or current[0] != _step_scope(e):
@@ -310,6 +344,7 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
                 issues.add("missing_attempt")
                 continue
             variants.append(key)
+            completed_cases.append(e)
             revisions.append(identity + revision)
             if not all(identity + revision) or not e.get("attempt_id"):
                 issues.add("missing_identity")
@@ -328,6 +363,15 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
                 issues.add("unbound_test")
     if active:
         issues.add("invalid_operations")
+    stamp = ""
+    try:
+        stamp = binding_digest(started_cases)
+        if stamp != binding_digest(completed_cases):
+            issues.add("attempt_binding_mismatch")
+        if shards.bindings and shards.bindings != stamp:
+            issues.add("collection_binding_mismatch")
+    except (TypeError, ValueError, RecursionError):
+        issues.add("invalid_attempt_binding")
     if any(p.invalid_polls or p.invalid_attempts for p in per_worker.values()):
         issues.add("invalid_polling")
     ids = [row[:4] for row in starts]
@@ -356,6 +400,7 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
         "page_p95_ms": _p95(pages),
         "variants": _digest(ids),
         "revisions": _digest(revisions),
+        "bindings": _digest([(bool(shards.bindings), stamp)]),
         "declarations": _digest(declarations),
         "observations": _digest(observations),
         "operations": _digest(operations),
@@ -377,6 +422,7 @@ def comparison(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
             "workers",
             "variants",
             "revisions",
+            "bindings",
             "declarations",
             "observations",
             "operations",
