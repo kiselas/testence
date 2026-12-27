@@ -601,6 +601,19 @@ and `complete` before comparing runs. The comparison keeps both summaries.
 This section is specific to saved-run timing, outside the live profile
 and anonymous aggregate.
 
+When an `expect_together` step fails, `testence timing RUN --top 5` and
+`testence inspect RUN --timing` show `failed_groups`. Locate each
+`step.end` by worker and sequence number. Compare both runs with
+`testence timing BEFORE AFTER --top 5`. Each leaf contributes its own
+duration once, including all fields and wait time. This overlaps
+phase totals. The limit affects examples only.
+
+`by_reason` distinguishes a mismatch, an ambiguous target and an
+unavailable observation. Ambiguity takes precedence over mismatch.
+`omitted` counts failed grouped steps lacking a usable binding or
+reference. A null report means timing could not be attributed reliably.
+There is no section when no failed group was recorded.
+
 In saved runs `testence timing RUN --top 5` also shows `repeated_steps`.
 It counts successful occurrences with the same sanitized intent, target and
 operation method across attempts and workers, even within a single test.

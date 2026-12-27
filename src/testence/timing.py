@@ -21,6 +21,7 @@ from .timing_browser import BrowserReads, browser_row, render_browser
 from .timing_deadlines import ranked as ranked_deadlines
 from .timing_fingerprints import FingerprintReads, render_fingerprints
 from .timing_fixtures import fixture_report, render_fixtures
+from .timing_groups import failed_groups, render_groups
 from .timing_navigation import RouterProbes, probe_row
 from .timing_polling import Polling, measured_ms, polling_row
 from .timing_waits import WaitOutcomes, render_waits, wait_row
@@ -99,6 +100,7 @@ def _from_reconciled(
     run_id = ""
     starts: Counter[str] = Counter()
     incomplete = ends["controller"] != 1
+    group_failures = 0
 
     def of(event: dict[str, Any]) -> TestTiming | None:
         name = event.get("nodeid") or event.get("test")
@@ -163,6 +165,10 @@ def _from_reconciled(
                 timing.attempts.observe(event)
                 timing.status = str(event.get("status") or "")
                 timing.polling.first = None
+        elif kind == "step.end" and event.get("status") == "fail":
+            op = event.get("operation")
+            if isinstance(op, dict) and op.get("method") == "expect_together":
+                group_failures += 1
     rows = sorted(tests.values(), key=lambda t: t.total_ms, reverse=True)
     complete = (
         not incomplete
@@ -173,6 +179,22 @@ def _from_reconciled(
     polling = polling_row([t.polling for t in rows], complete=complete)
     totals = {phase: round(sum(t.phases.get(phase, 0.0) for t in rows), 1) for phase in PHASES}
     profile = profiler.result()
+    groups = {}
+    if group_failures:
+        valid = (
+            complete
+            and not profile["unpaired_or_invalid"]
+            and not profile.get("id_collisions")
+            and not any(
+                e.get("synthetic")
+                or e.get("integrity_errors")
+                or e.get("run_status") == "incomplete"
+                for e in shard_ends
+            )
+        )
+        groups["failed_groups"] = (
+            failed_groups(events, max(1, profile_limit), group_failures, ends) if valid else None
+        )
     return {
         "schema": SCHEMA,
         "run_id": run_id,
@@ -194,6 +216,7 @@ def _from_reconciled(
         "wait_outcomes": wait_row((t.waits for t in rows), complete=complete),
         "profile": profile,
         "repeated_steps": repeated.result(max(1, profile_limit)),
+        **groups,
         "fingerprint_reads": fingerprints.result(
             complete=complete
             and not profile["unpaired_or_invalid"]
@@ -267,6 +290,7 @@ def compare(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
         "browser_reads",
         "router_probes",
         "repeated_steps",
+        "failed_groups",
         "fingerprint_reads",
     )
     return {
@@ -330,6 +354,8 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
             lines.extend(render_fingerprints(run.get("fingerprint_reads"), top, label))
         lines.extend(render_waits(before.get("wait_outcomes"), label="before operations"))
         lines.extend(render_waits(after.get("wait_outcomes"), label="after operations"))
+        lines.extend(render_groups(before, top, "before "))
+        lines.extend(render_groups(after, top, "after "))
         lines.append("largest changes:")
         for row in document["by_test"][:top]:
             delta = row["delta_ms"]
@@ -364,6 +390,7 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
     if browser := document.get("browser_reads"):
         lines.append(f"  browser   {render_browser(browser)}")
     lines.extend(render_waits(document.get("wait_outcomes")))
+    lines.extend(render_groups(document, top))
     lines.extend(render_fingerprints(document.get("fingerprint_reads"), top))
     if (document.get("wait_outcomes") or {}).get("deadlines"):
         lines.extend(ranked_deadlines(document["by_test"], top))

@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-480 · Rank failed grouped checks by exclusive duration
+
+[Saved-run timing](../audits/2026-12-23/playwright-diagnostics/failed-groups.md) found both CORE-463 failures and
+20.017 s in the latest capture. All prior fields matched across
+85 archives. The 30 new cases await execution. Next assess the
+cost of the conditional second pass on large ledgers.
+
 ## S8-479 · Identify split observations and reject contradictory group evidence
 
 [Archive review](../audits/2026-12-23/playwright-diagnostics/group-integrity.md) preserved 5,930 UI bindings across 85 runs.
