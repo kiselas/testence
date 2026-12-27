@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-474 · Count raw matches on the same Playwright path
+
+[Opt-in counted-list experiment](../audits/2026-12-23/playwright-diagnostics/row-count-scan.md) reduced projected selector bytes
+by 16.49% across 2,403 archived reads. Twelve Python builds took 3.36 ms
+vs 3.93 ms. Browser latency remains unmeasured. Keep the current engine
+pending 70 live controls and paired reads, including duplicate-heavy lists.
+
 ## S8-473 · Keep only candidate events for UI comparisons
 
 [Control indexing](../audits/2026-12-23/collection-guard/control-index.md) retained 44 of 11,000 events per large run.
