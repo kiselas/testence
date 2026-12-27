@@ -6,6 +6,10 @@ from playwright.sync_api import FrameLocator, Locator, Page
 
 from testence.engine.protocol import Target
 
+# json.dumps(..., ensure_ascii=False) constructs an encoder on every call.
+# Reuse only the configuration. Never retain a label, selector or DOM result.
+_encode_text = json.JSONEncoder(ensure_ascii=False).encode
+
 # Playwright's has_text reads text content, including hidden descendants.
 # Keep that matcher, then require laid-out text on the same scoped locator.
 # For collections, ambiguity must be checked before discarding hidden text.
@@ -178,7 +182,7 @@ SELECTOR = r"""(() => {
 
 def rendered_text(text: str, exact: bool) -> str:
     mode = "x" if exact else "s"
-    return f"testence_rendered={mode}{json.dumps(text, ensure_ascii=False)}"
+    return f"testence_rendered={mode}{_encode_text(text)}"
 
 
 def text_collection(
@@ -196,7 +200,7 @@ def text_collection(
             break
         target = target.within
     mode = "x" if exact else "s"
-    finish = f"testence_rendered=f{mode}{json.dumps(text, ensure_ascii=False)}"
+    finish = f"testence_rendered=f{mode}{_encode_text(text)}"
     return (
         scope.locator("testence_rendered=start")
         .or_(candidates.locator("testence_rendered=add"))

@@ -8,6 +8,19 @@ from pathlib import Path
 from statistics import median
 from typing import NamedTuple
 
+# These are unbound synchronization points in the pinned synthetic module.
+# Never let a missing assertion move a bound step into this set.
+SYNC = {
+    ("banquets.ru.core-447", "default", "s80"): (355, 0),
+    ("banquets.ru.core-447", "default", "s91"): (355, 0),
+    ("banquets.ru.core-465", "default", "s143"): (839, 1),
+}
+ARCHIVES = tuple("s8295-ch" + tag + "-pairedcss" for tag in ("y", "z", "aa", "ab", "ac", "ad"))
+
+
+def sync_step(event):
+    return (event.get("case_id"), event.get("variant_id"), event.get("step")) in SYNC
+
 
 class Context(NamedTuple):
     immediate: tuple | None
@@ -54,7 +67,29 @@ def positive(value):
     return value
 
 
-def read_steps(events, clocks, run):
+def reconcile(group, items, measurements):
+    assert group is not None
+    assert positive(group["n"]) == positive(group["outcomes"]["ok"]["n"]) == len(items)
+    if "text_probes" not in group:
+        return
+    counters = group["text_probes"]
+    assert set(counters) == {"measured", "repeated", "timeouts", "requested_ms", "elapsed_us"}
+    assert all(type(v) is int and v >= 0 for v in counters.values())
+    assert counters["measured"] == len(items)
+    assert counters["repeated"] == sum(item.calls > 1 for item in items)
+    assert counters["timeouts"] == sum(item.calls - 1 for item in items)
+    assert (
+        bool(counters["timeouts"]) == bool(counters["requested_ms"]) == bool(counters["elapsed_us"])
+    )
+    assert (
+        counters["elapsed_us"] * 1000
+        <= sum(item.own_ns for item in items) + 500 * counters["repeated"]
+    )
+    if measurements is not None:
+        measurements.append((tuple(item.seq for item in items), counters))
+
+
+def read_steps(events, clocks, run, *, require_totals=False, measurements=None):
     """Match the entire serial stream before using a subset for timing."""
     active = None
     seen = set()
@@ -66,12 +101,21 @@ def read_steps(events, clocks, run):
     previous = source = None
     last = 0
     rows = iter(clocks)
+    items = []
+    group = None
     for e in events:
         kind = e["kind"]
         seq = positive(e["seq"])
         assert seq > last
         last = seq
-        if kind not in {"test.start", "test.end", "step.start", "step.end", "assertion"}:
+        if kind not in {
+            "test.start",
+            "test.end",
+            "step.start",
+            "step.end",
+            "assertion",
+            "test.waits",
+        }:
             continue
         assert e["run_id"] == run
         workers.add(e["worker"])
@@ -95,12 +139,22 @@ def read_steps(events, clocks, run):
             proofs.add(e["proof_id"])
             active = identity
             previous = source = None
+            items = []
+            group = None
             continue
         assert active == identity
         if kind == "test.end":
             assert not stack
+            if require_totals or group is not None:
+                reconcile(group, items, measurements)
             active = None
             continue
+        if kind == "test.waits":
+            assert not stack and group is None
+            group = e["by_op"]["expect_text"]
+            assert isinstance(group, dict)
+            continue
+        assert group is None
         if kind == "assertion":
             if e.get("step") is not None:
                 assert stack and stack[-1][0] == e["step"]
@@ -113,6 +167,11 @@ def read_steps(events, clocks, run):
             seen.add(key)
             if stack:
                 children[e["proof_id"], stack[-1][0]] += 1
+            if sync_step(e):
+                assert (e["source_line"], e["depth"]) == SYNC[e["case_id"], e["variant_id"], step]
+                assert e["target"] == "css='.banquet-connection'"
+                assert e["intent"] == "expect 'Сохранено' at css='.banquet-connection'"
+                assert e["weakenings"] == []
             stack.append((step, []))
             continue
         assert stack
@@ -126,14 +185,23 @@ def read_steps(events, clocks, run):
         for calls, ns, errors in ops.values():
             assert positive(ns) <= own and type(errors) is int and 0 <= errors <= positive(calls)
         method = (e.get("operation") or {}).get("method")
-        if method == "expect_text":
+        binding = None
+        if sync_step(e):
+            assert "operation" not in e and not checks and not e["children"] and e["status"] == "ok"
+            assert set(ops) == {"send", "evaluate"}
+            binding = (
+                e["project_id"],
+                e["plan_digest"],
+                e["test_digest"],
+                e["policy_digest"],
+                "sync",
+            )
+        elif method == "expect_text":
             assert (
                 e["status"] == "ok"
                 and e["operation"]["dispatch"] == "returned"
                 and e["children"] == 0
             )
-            key = e["case_id"], e["variant_id"], step
-            assert key not in result
             assert len(checks) == 1
             (check,) = checks
             assert check["oracle_kind"] == "ui" and check["outcome"] == "passed"
@@ -157,9 +225,13 @@ def read_steps(events, clocks, run):
                 check["source"],
                 expected_digest,
             )
+        if binding is not None:
+            key = e["case_id"], e["variant_id"], step
+            assert key not in result
             calls, ns, errors = ops["send"]
             assert calls == errors + 1
             result[key] = Wait(seq, Context(previous, source, binding), calls, ns, own)
+            items.append(result[key])
         # A wrapper's timer excludes its children. The clock gives an unordered
         # set of commands, never the order of operations inside that step.
         previous = step, method
@@ -175,13 +247,19 @@ def read_steps(events, clocks, run):
     return result
 
 
-def series(suite, folder):
+def series(suite, folder, *, measurements=None):
     events = suite / "runs" / folder.name / "run.jsonl"
     clocks = json.loads((folder / "step-clock.json").read_text(encoding="utf-8"))
     assert len(clocks) == 2450
     with events.open(encoding="utf-8") as file:
-        steps = read_steps(map(json.loads, file), clocks, folder.name)
-    assert len(steps) == 475
+        steps = read_steps(
+            map(json.loads, file),
+            clocks,
+            folder.name,
+            require_totals=True,
+            measurements=measurements,
+        )
+    assert SYNC.keys() <= steps.keys() and len(steps) == 475 + len(SYNC)
     return steps
 
 
@@ -197,24 +275,26 @@ def align(reference, current):
 
 def history(suite, root):
     runs = []
-    for tag in ("y", "z", "aa", "ab", "ac", "ad"):
-        base = f"s8295-ch{tag}"
-        steps = series(suite, root / base / (base + "-pairedcss"))
+    for name in ARCHIVES:
+        steps = series(suite, root / name.removesuffix("-pairedcss") / name)
         if runs:
             align(runs[0], steps)
         runs.append(steps)
-    baseline = {k: sum(old[k].calls > 1 for old in runs) for k in runs[0]}
+    baseline = {k: sum(old[k].calls > 1 for old in runs) for k in runs[0] if k not in SYNC}
     assert Counter(baseline.values()) == {6: 101, 0: 372, 1: 1, 2: 1}
     return runs, baseline
 
 
 def cohorts(steps, baseline):
+    assert set(baseline) == steps.keys() - SYNC.keys()
     groups = {"repeated": [], "single": [], "variable": []}
     for key, n in baseline.items():
         group = {6: "repeated", 0: "single"}.get(n, "variable")
         groups[group].append(key)
         if n == 6:
             groups.setdefault("repeated / " + steps[key].context.label, []).append(key)
+    if extra := [k for k in steps if k in SYNC]:
+        groups["sync only"] = extra
     return groups
 
 

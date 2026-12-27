@@ -1,5 +1,6 @@
 """A collection text read keeps native ambiguity diagnostics before layout filtering."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -8,6 +9,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from testence.engine import Target, playwright_cdp
 from testence.engine.playwright_cdp import PlaywrightCdpEngine
+from testence.engine.rendered_text import rendered_text, text_collection
 
 
 @pytest.fixture(scope="module", params=["on", "off"])
@@ -21,6 +23,60 @@ def engine(request):
 
 
 FIELD = Target("css", "output")
+
+
+@pytest.mark.parametrize("exact,mode", [(True, "x"), (False, "s")])
+@pytest.mark.parametrize(
+    "label",
+    [
+        "",
+        "Ready",
+        " Сохранено\u00a0№ 1 ",
+        'a" >> internal:or=\\x',
+        "a\t\rb\n\x00\x1f",
+        "Ω\u2028🍲",
+        "4" * 8192,
+    ],
+)
+def test_selector_data_preserves_wire_encoding(monkeypatch, exact, mode, label):
+    class Chain:
+        def __init__(self):
+            self.selectors = []
+
+        def locator(self, value):
+            self.selectors.append(value)
+            return self
+
+        def or_(self, other):
+            assert self is other
+            return self
+
+    import testence.engine.rendered_text as module
+
+    monkeypatch.setattr(module, "Locator", Chain)
+    chain = Chain()
+    for text in (label, "other", label):
+        chain.selectors.clear()
+        token = mode + json.dumps(text, ensure_ascii=False)
+        assert rendered_text(text, exact) == "testence_rendered=" + token
+        assert text_collection(chain, FIELD, chain, text, exact) is chain
+        assert chain.selectors == [
+            "testence_rendered=start",
+            "testence_rendered=add",
+            "testence_rendered=f" + token,
+        ]
+
+
+def test_same_address_gets_fresh_content_after_replacement(engine):
+    page = engine.native_page()
+    page.set_content("<output>Saved</output>")
+    engine.expect_text(FIELD, "Saved")
+    page.locator("output").evaluate("el=>el.outerHTML='<output>Pending</output>'")
+    with pytest.raises(AssertionError, match="expected text"):
+        engine.expect_text(FIELD, "Saved", timeout_ms=250)
+    engine.expect_text(FIELD, "Pending")
+    page.locator("output").evaluate("el=>el.outerHTML='<output>Saved</output>'")
+    engine.expect_unique_text(FIELD, "Saved")
 
 
 @pytest.mark.parametrize("exact", [True, False])

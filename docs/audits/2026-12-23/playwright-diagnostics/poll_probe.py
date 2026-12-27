@@ -11,6 +11,7 @@ from uuid import uuid4
 from playwright._impl import _transport
 from playwright._impl._connection import Connection
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from poll_context import sync_step
 
 from testence.engine import playwright_cdp
 from testence.evidence import EvidenceWriter
@@ -84,7 +85,9 @@ def observe(folder, mode):
             errors.append(event.seq)
         else:
             _, calls = frames.pop()
-            if (data.get("operation") or {}).get("method") == "expect_text":
+            if (data.get("operation") or {}).get("method") == "expect_text" or (
+                "operation" not in data and sync_step(data)
+            ):
                 rows.append([event.seq, calls])
             elif calls:
                 errors.append(event.seq)

@@ -8,7 +8,7 @@ from math import ceil
 from pathlib import Path
 from statistics import median
 
-from poll_context import align, cohorts, history, series
+from poll_context import ARCHIVES, align, cohorts, history, series
 
 
 def load(path):
@@ -52,6 +52,9 @@ def join(host, driver, run, mode, expected):
             ]
             totals["calls"] += 1
             totals["errors"] += int(status != "ok")
+            if status == "timeout":
+                totals["expired_ms"] += budget
+                totals["expired_ns"] += integer(elapsed, 1)
             totals["host_ns"] += integer(elapsed, 1)
             totals["cpu_us"] += integer(row["cpuUs"])
             totals["polls"] += integer(row["polls"], 1)
@@ -77,9 +80,28 @@ def describe(label, rows):
     )
 
 
+def reconcile_host(measurements, records):
+    seen = set()
+    for seqs, probes in measurements:
+        calls = Counter()
+        for seq in seqs:
+            assert seq not in seen
+            seen.add(seq)
+            calls.update(records[seq])
+        assert calls["calls"] == probes["measured"] + probes["timeouts"]
+        assert calls["expired_ms"] == probes["requested_ms"]
+        # Prefix time includes Python between calls. It is rounded to the
+        # nearest microsecond once per repeated wait, not once per probe.
+        assert calls["expired_ns"] <= probes["elapsed_us"] * 1000 + 500 * probes["repeated"]
+    assert seen == records.keys()
+
+
 def field(suite, folder, mode):
     assert mode in ("plain", "split", "paced")
-    steps = series(suite, folder)
+    measurements = []
+    steps = series(suite, folder, measurements=measurements)
+    if measurements or mode != "plain" or folder.name not in ARCHIVES:
+        assert len(measurements) == 24
     runs, baseline = history(suite, folder.parent.parent)
     align(runs[0], steps)
     groups = cohorts(runs[0], baseline)
@@ -98,7 +120,9 @@ def field(suite, folder, mode):
             values = records[item.seq]
             assert item.calls == values["calls"] and item.calls - 1 == values["errors"]
             assert item.send_ns <= values["host_ns"] <= item.own_ns
-        describe("all", list(records.values()))
+        reconcile_host(measurements, records)
+        describe("all engine text waits", list(records.values()))
+        describe("bound UI", [records[steps[k].seq] for k in baseline])
     for label, keys in groups.items():
         rows = [steps[k] for k in keys]
         own = sorted(row.own_ns / 1e6 for row in rows)

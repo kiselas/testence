@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-394](../audits/2026-12-23/playwright-diagnostics/text-sync.md) · All six archives reconcile 475 bound text checks
+and three synchronization waits with 478 engine operations each. The selector
+now reuses its JSON encoder. The 41 new controls and a timing comparison
+are pending.
+
 [S8-393](../audits/2026-12-23/playwright-diagnostics/text-probes.md) · The timing report now counts native calls and
 intermediate timeouts in successful text checks. Each archive contains
 478 engine waits and 475 bound UI steps. The two counts stay separate.
