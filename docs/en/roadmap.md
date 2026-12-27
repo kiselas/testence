@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-400 · Ledger parsing and nested actions
+
+[Two ordered key caches](../audits/2026-12-23/collection-guard/ledger-pool.md) preserved all 96,988 archived rows.
+The second added 30 ms across two 1,000-test archives and saved 56 ms
+across six NextDish archives. The parser stays unchanged. Next, attribute
+time inside 667 steps without method labels after subtracting their children.
+The 28 new parser cases await execution.
+
 [S8-399](../audits/2026-12-23/collection-guard/plan-findings.md) · UI plan diagnostics identify the first
 recorded failure in each attempt and link dependent checks to earlier
 failures. Six archives matched 132 failed assertions and six links from
