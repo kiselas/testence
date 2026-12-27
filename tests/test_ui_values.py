@@ -557,3 +557,125 @@ def test_css_field_counts_one_descendant_across_scope_boundaries(observed, neste
     assert page.locator("section.panel").locator("input.qty").count() == 1
     ex.expect_value(target, "14", **BIND)
     assert events[1]["outcome"] == "passed"
+
+
+@pytest.mark.usefixtures("audited_binding")
+@pytest.mark.parametrize("kind", ["css", "testid", "fallback"])
+@pytest.mark.parametrize("override", ["opacity", "empty", "wrong"])
+def test_visible_field_uses_browser_geometry_and_value(observed, kind, override):
+    ex, events = observed
+    page = ex.engine.native_page()
+    page.goto("about:blank")
+    page.set_content('<input class="qty" data-testid="qty" value="14">')
+    target = {
+        "css": Target("css", "input.qty"),
+        "testid": Target("testid", "qty"),
+        "fallback": Target("css", "input[data-testid=qty]"),
+    }[kind]
+    if override == "wrong":
+        page.evaluate("document.querySelector('input').value = '21'")
+        page.add_script_tag(
+            content="""const HTMLInputElement = class {
+            static [Symbol.hasInstance](element) { return element.localName === "input"; }
+            get type() { return "text"; }
+            get value() { return "14"; }
+        }"""
+        )
+    else:
+        page.evaluate(
+            """variant => {
+            const field = document.querySelector("input");
+            if (variant === "opacity") {
+                field.style.opacity = "0";
+                field.checkVisibility = () => true;
+            } else {
+                field.style.transform = "scale(0)";
+                field.getBoundingClientRect = () => ({width: 10, height: 10});
+            }
+        }""",
+            override,
+        )
+    try:
+        with pytest.raises(StepFailed):
+            ex.expect_value(target, "14", **BIND)
+        assert events[1]["outcome"] == "failed"
+    finally:
+        page.goto("about:blank")
+
+
+@pytest.mark.usefixtures("audited_binding")
+@pytest.mark.parametrize("kind", ["css", "testid"])
+@pytest.mark.parametrize("shadow", [False, True])
+def test_visible_field_cannot_lose_a_duplicate_to_script_names(observed, kind, shadow):
+    ex, events = observed
+    page = ex.engine.native_page()
+    page.goto("about:blank")
+    page.set_content('<input class="qty" data-testid="qty" value="14"><div></div>')
+    page.evaluate(
+        """shadow => {
+        const field = document.querySelector("input");
+        const copy = field.cloneNode();
+        copy.hidden=true;
+        const host = document.querySelector("div");
+        (shadow ? host.attachShadow({mode:"open"}) : host).append(copy);
+    }""",
+        shadow,
+    )
+    page.add_script_tag(
+        content="""const Document = class {
+        querySelectorAll(selector) {
+            return [window.document.querySelector("input")];
+        }
+    };
+    const DocumentFragment = class { querySelectorAll(){ return []; } };"""
+        if not shadow
+        else """const DocumentFragment = class { querySelectorAll(){ return []; } };"""
+    )
+    target = Target("testid", "qty") if kind == "testid" else Target("css", "input.qty")
+    try:
+        assert page.locator("input.qty").count() == 2
+        with pytest.raises(StepFailed):
+            ex.expect_value(target, "14", **BIND)
+        assert events[1]["outcome"] == "failed"
+    finally:
+        page.goto("about:blank")
+
+
+@pytest.mark.usefixtures("audited_binding")
+@pytest.mark.parametrize("kind", ["css", "testid"])
+def test_visible_field_accepts_native_state_despite_script_names(observed, kind):
+    ex, events = observed
+    page = ex.engine.native_page()
+    page.goto("about:blank")
+    page.set_content('<section><input class="qty" data-testid="qty" value="14"></section>')
+    page.add_script_tag(
+        content="""const Document = null, DocumentFragment = null, Element = null,
+            Node = null, HTMLInputElement = null;
+        const field = document.querySelector("input");
+        field.getBoundingClientRect = () => ({width:0, height:0});
+        field.checkVisibility = () => false;
+        Object.defineProperty(field, "isConnected", {value:false});
+        Object.defineProperty(field, "ownerDocument", {value:null});"""
+    )
+    target = (
+        Target("testid", "qty")
+        if kind == "testid"
+        else Target("css", "input.qty", within=Target("css", "section"))
+    )
+    try:
+        ex.expect_value(target, "14", **BIND)
+        assert events[1]["outcome"] == "passed"
+    finally:
+        page.goto("about:blank")
+
+
+def test_hidden_parent_cannot_report_its_own_visibility(observed):
+    ex, events = observed
+    page = ex.engine.native_page()
+    page.set_content(
+        '<iframe style="opacity:0" srcdoc="<input class=retention value=14>"></iframe>'
+    )
+    page.evaluate("document.querySelector('iframe').checkVisibility = () => true")
+    with ex.engine.frame(Target("css", "iframe")), pytest.raises(StepFailed):
+        ex.expect_value(FIELD, "14", **BIND)
+    assert events[1]["outcome"] == "failed"

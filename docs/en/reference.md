@@ -69,6 +69,10 @@ three states, assert `aria-checked` explicitly to distinguish `false` from
 `mixed`. Verify the visible outcome separately.
 
 A bound `ex.expect_value` checks the native value of one visible control.
+The check uses the window's DOM interfaces for the field and the visibility
+of its enclosing frames. An element's own methods for reporting visibility
+or size cannot supply this proof. The check assumes the page has left the
+window's constructors and their prototypes intact.
 On the main page with Playwright 1.62.0, Testence resolves matches and checks
 the value in one browser evaluation for a direct, unescaped standard
 `data-testid` or simple CSS such as `input.qty`. CSS can have one simple

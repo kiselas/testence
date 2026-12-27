@@ -2125,13 +2125,23 @@ class PlaywrightCdpEngine(Engine):
     # crosses back into the diagnostics, never the contents of the field.
     _VISIBLE_VALUE = """(nodes, expected) => {
         if (nodes.length !== 1) return nodes.length ? "ambiguous" : "missing";
+        // Script-level declarations can shadow browser constructors. Use the
+        // window's interfaces, including for fields with own geometry methods.
+        const {Element, Node, Object, HTMLInputElement, HTMLTextAreaElement,
+               HTMLSelectElement} = window;
         const el = nodes[0];
+        const native = (node, proto, key) =>
+            Object.getOwnPropertyDescriptor(proto, key).get.call(node);
         const visible = node => {
-            const box = node.getBoundingClientRect();
-            return node.isConnected && box.width > 0 && box.height > 0 &&
-                node.checkVisibility({opacityProperty:true,visibilityProperty:true});
+            const box = Element.prototype.getBoundingClientRect.call(node);
+            return native(node, Node.prototype, "isConnected") &&
+                box.width > 0 && box.height > 0 &&
+                Element.prototype.checkVisibility.call(node, {
+                    opacityProperty:true, visibilityProperty:true
+                });
         };
-        if (el.ownerDocument !== document || !visible(el)) return "hidden";
+        if (native(el, Node.prototype, "ownerDocument") !== document || !visible(el))
+            return "hidden";
         for (let win = window; win !== win.top; win = win.parent) {
             const frame = win.frameElement;
             if (!frame) return "unknown frame";
@@ -2139,8 +2149,7 @@ class PlaywrightCdpEngine(Engine):
         }
         // A controlled component can install an own value getter. Inspect the
         // native control state rather than a view-model's shadow property.
-        const read = (proto, key) =>
-            Object.getOwnPropertyDescriptor(proto, key).get.call(el);
+        const read = (proto, key) => native(el, proto, key);
         let proto;
         if (el instanceof HTMLInputElement) {
             proto = HTMLInputElement.prototype;
@@ -2160,6 +2169,7 @@ class PlaywrightCdpEngine(Engine):
     # data-testid, resolve every open root and check the value in one browser task.
     # Neither the test ID nor the expected value is part of the script text.
     _VISIBLE_TEST_ID_VALUE = """([id, expected]) => {
+        const {Document, DocumentFragment, Element, Object} = window;
         const shadow = Object.getOwnPropertyDescriptor(Element.prototype, "shadowRoot").get;
         const roots = [document];
         const nodes = [];
@@ -2183,6 +2193,7 @@ class PlaywrightCdpEngine(Engine):
     # whole shadow tree eligible. Visit each root once even for nested
     # matching containers, as Playwright deduplicates their descendants.
     _VISIBLE_CSS_VALUE = """([selector, scope, expected]) => {
+        const {Document, DocumentFragment, Element, Node, Object} = window;
         const shadow = Object.getOwnPropertyDescriptor(Element.prototype, "shadowRoot").get;
         const parent = Object.getOwnPropertyDescriptor(Node.prototype, "parentElement").get;
         const inside = el => el && Element.prototype.closest.call(el, scope);
