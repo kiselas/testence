@@ -647,6 +647,7 @@ to three. [Access from MCP](mcp.md).
 | `testence explore PATH` | the page's ARIA, unique Targets and kit lines |
 | `testence watch -- CMD` | rerun a command on save |
 | `testence inspect RUN` | what a run did, its packs and the target's build |
+| `testence inspect RUN --timing [--json]` | [inspect and time a single run](reporting.md#inspection-with-timing) with one ledger read |
 | `testence inspect RUN --compare BASELINE [--json]` | [changes in bound assertions](reporting.md#comparing-assertions) from BASELINE to RUN |
 | `testence report RUN` | a self-contained HTML report |
 | `testence timing RUN [OTHER]` | setup, call, teardown, API calls and waits; a comparison |

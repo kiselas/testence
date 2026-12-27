@@ -252,7 +252,12 @@ def _script_json(value: object) -> str:
 
 
 def render_report(run_dir: Path, out: Path) -> Path:
-    return _render_redacted(redact_events(load_run(run_dir)), run_dir, out)
+    return _render_reconciled(load_run(run_dir), run_dir, out)
+
+
+def _render_reconciled(events: list[dict[str, Any]], run_dir: Path, out: Path) -> Path:
+    """Apply the same redaction to freshly loaded and shared logical ledgers."""
+    return _render_redacted(redact_events(events), run_dir, out)
 
 
 def _render_redacted(events: list[dict[str, Any]], run_dir: Path, out: Path) -> Path:

@@ -672,6 +672,7 @@ JSON хранит все измеренные группы, включая те,
 | `testence explore PATH` | ARIA страницы, уникальные Target и строки китов |
 | `testence watch -- CMD` | перезапуск команды по сохранению |
 | `testence inspect RUN` | что сделал прогон, его пакеты и сборка цели |
+| `testence inspect RUN --timing [--json]` | [итог прогона и затраты времени](reporting.md#итог-прогона-и-затраты-времени) за одно чтение журнала |
 | `testence inspect RUN --compare BASELINE [--json]` | [изменения проверок](reporting.md#сравнение-проверок) от BASELINE к RUN |
 | `testence report RUN` | самодостаточный отчёт HTML |
 | `testence timing RUN [OTHER]` | setup, call, teardown, вызовы API и ожидания; сравнение |

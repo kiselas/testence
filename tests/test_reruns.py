@@ -202,6 +202,8 @@ def test_exporters_show_one_result_per_test_and_every_attempt(outcome, project, 
 
 
 def test_inspect_and_ci_report_the_flaky_pass(outcome, project, tmp_path):
+    from functools import partial
+
     from testence.application import inspect_run
     from testence.ci import evaluate_ci
 
@@ -211,12 +213,17 @@ def test_inspect_and_ci_report_the_flaky_pass(outcome, project, tmp_path):
     assert inspected["reruns"] == 2
     assert inspected["flaky"] == ["test_flaky.py::test_flaky_once"]
     assert len(inspected["packs"]) == 3  # two failed attempts of one test, one of another
+    combined = inspect_run(run_dir, include_timing=True)
+    assert combined["reruns"] == 2 and combined["flaky"] == inspected["flaky"]
+    assert combined["packs"] == inspected["packs"]
 
-    kwargs = dict(run_dir=run_dir, run_id=run_dir.name, test_exit=0, quality_mode="execution")
-    warned = evaluate_ci(**kwargs)
+    evaluate = partial(
+        evaluate_ci, run_dir=run_dir, run_id=run_dir.name, test_exit=0, quality_mode="execution"
+    )
+    warned = evaluate()
     assert warned["quality"]["flaky"] == ["test_flaky.py::test_flaky_once"]
     assert not any(error.startswith("flaky: ") for error in warned["quality"]["errors"])
-    failed = evaluate_ci(**kwargs, flaky="fail")
+    failed = evaluate(flaky="fail")
     assert any(error.startswith("flaky: ") for error in failed["quality"]["errors"])
 
 

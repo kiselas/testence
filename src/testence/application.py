@@ -745,12 +745,36 @@ def platform_python() -> str:
     return f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
 
 
-def inspect_run(run_dir: Path | str) -> dict[str, Any]:
+def inspect_run(run_dir: Path | str, *, include_timing: bool = False) -> dict[str, Any]:
+    """Inspect one fresh snapshot, optionally including the single-run timing report."""
+    return _inspect_snapshot(Path(run_dir), include_timing=include_timing)[0]
+
+
+def _inspect_snapshot(
+    root: Path, *, include_timing: bool = False
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    from testence.evidence.reconcile import _reconcile
+    from testence.metrics import read_raw_run
     from testence.profiling import summarize
 
-    root = Path(run_dir)
+    timing = None
     try:
-        run = LoadedRun.from_directory(root)
+        events, ends = _reconcile(read_raw_run(root), copy_events=False)
+        run = LoadedRun._from_reconciled(events, root)
+        if include_timing:
+            from copy import deepcopy
+
+            from testence.timing import _from_reconciled
+
+            timing = _from_reconciled(root, events, ends)
+            # Inspection keeps its original top three. Keep the two JSON
+            # views independent without running the profiler a second time.
+            short = dict(timing["profile"])
+            for name in ("slow_steps", "operations", "wait_sites"):
+                short[name] = short[name][:3]
+            profile = deepcopy(short)
+        else:
+            profile = summarize(events, limit=3)
     except (OSError, ValueError) as exc:
         raise ApplicationError(f"cannot inspect run {root}: {exc}") from exc
     assurance: dict[str, int] = {}
@@ -780,7 +804,7 @@ def inspect_run(run_dir: Path | str) -> dict[str, Any]:
         "execution": execution,
         "assurance": assurance,
         "integrity_errors": run.integrity_errors,
-        "profile": summarize(run.events, limit=3),
+        "profile": profile,
         "packs": [
             attempt.pack_dir
             for test in run.tests
@@ -798,7 +822,8 @@ def inspect_run(run_dir: Path | str) -> dict[str, Any]:
         else None,
         "control": control.to_json() if control else None,
         **({"negative_proof": negative} if control else {}),
-    }
+        **({"timing": timing} if timing is not None else {}),
+    }, events
 
 
 #: What ``testence run`` and ``testence prove`` run when no test is named.
@@ -1004,7 +1029,7 @@ def prove(
 def run_demo(root: Path | str, *, run_prefix: str | None = None) -> dict[str, Any]:
     """Run the portable healthy/failure demo and render both local reports."""
     from testence.evidence import RUN_ID_ENV, new_run_id
-    from testence.report.html import render_report
+    from testence.report.html import _render_reconciled
 
     project = Path(root).resolve()
     initialized = init_project(project)
@@ -1077,8 +1102,9 @@ def run_demo(root: Path | str, *, run_prefix: str | None = None) -> dict[str, An
             check=False,
         )
         run_dir = project / "runs" / run_id
-        summary = inspect_run(run_dir)
-        report = render_report(run_dir, run_dir / "report.html")
+        summary, events = _inspect_snapshot(run_dir)
+        report = _render_reconciled(events, run_dir, run_dir / "report.html")
+        del events
         pack_indexes = sorted(run_dir.glob("*/pack/pack.json"))
         pack_dir = pack_indexes[0].parent if len(pack_indexes) == 1 else None
         pack_files = (

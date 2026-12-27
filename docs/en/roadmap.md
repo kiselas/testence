@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-449 · Inspection with timing
+
+[`testence inspect RUN --timing`](../audits/2026-12-23/playwright-diagnostics/inspect-timing.md)
+shares one ledger read and one profile. Producing both reports took
+44.64% less time on the four-worker scale archives and 47.59% less on
+NextDish. These measurements cover saved reports only.
+
 ## S8-448 · Chronological ledger reads
 
 [Already ordered single ledgers](../audits/2026-12-23/playwright-diagnostics/reader-order.md)

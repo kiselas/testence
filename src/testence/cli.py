@@ -653,6 +653,11 @@ def main(argv: list[str] | None = None) -> int:
     p_inspect.add_argument("run_dir", type=Path, help="run directory, for example runs/r-123")
     comparisons = p_inspect.add_mutually_exclusive_group()
     comparisons.add_argument(
+        "--timing",
+        action="store_true",
+        help="include the full single-run timing report from the same ledger read",
+    )
+    comparisons.add_argument(
         "--compare",
         type=Path,
         metavar="BASELINE",
@@ -791,6 +796,7 @@ def main(argv: list[str] | None = None) -> int:
         p_inspect: [
             "testence inspect runs/r-local",
             "testence inspect runs/r-local --json",
+            "testence inspect runs/r-local --timing --json",
             "testence inspect runs/r-after --compare runs/r-before",
             "testence inspect runs/r-after --compare-variants runs/r-before",
             "testence inspect runs/r-after --compare-all runs/r-before",
@@ -1069,7 +1075,7 @@ def main(argv: list[str] | None = None) -> int:
         from .application import ApplicationError, inspect_run
 
         try:
-            result = inspect_run(args.run_dir)
+            result = inspect_run(args.run_dir, include_timing=args.timing)
         except ApplicationError as exc:
             print(f"inspect failed: {exc}", file=sys.stderr)
             return 2
@@ -1111,6 +1117,10 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"    {claim}: {outcome}")
             for pack in result["packs"]:
                 print(f"  pack: {Path(args.run_dir) / pack}")
+            if args.timing:
+                from . import timing
+
+                print(timing.render(result["timing"]))
         return 0
 
     if args.command == "cases":

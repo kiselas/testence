@@ -285,6 +285,9 @@ def test_inspect_reports_a_negative_run_and_its_claims(runs, capsys):
     }
     green = inspect_run(runs["green"])
     assert green["control"] is None and "negative_proof" not in green
+    combined = inspect_run(runs["negative"], include_timing=True)
+    assert combined["negative_proof"] == negative["negative_proof"]
+    assert combined["control"] == negative["control"]
 
     assert main(["inspect", str(runs["negative"])]) == 0
     out = capsys.readouterr().out
@@ -339,7 +342,7 @@ def test_declared_controls_are_validated():
     assert control is not None and control.claims == tuple(CONTROLS["drop-save"]["claims"])
     assert resolve_control({"controls": CONTROLS}, None) is None
 
-    bad = [
+    bad: list[dict[str, object]] = [
         {"controls": []},
         {"controls": {"Drop": CONTROLS["drop-save"]}},
         {"controls": {"drop": {"description": "", "claims": ["a.b"]}}},

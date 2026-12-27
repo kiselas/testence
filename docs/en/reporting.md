@@ -11,6 +11,20 @@ records — so a call site cannot forget to report, and there is no second versi
 what happened. The reasoning, the alternatives and the tripwires are in
 [ADR-0013](adr/0013-reporting-as-export.md).
 
+## Inspection with timing
+
+Use `testence inspect runs/after --timing` to see the outcome, assurance,
+evidence pack locations and time breakdown together. The command validates
+the ledgers once and uses the same attempts for both reports. It reads
+the files again on the next invocation.
+
+Add `--json` for one document. The inspection fields stay at the top
+level, including the three highest ranked entries per limited profile
+list. The `timing` field contains the usual `testence timing runs/after
+--json` report with its default limit of 15. Use `timing` separately
+for custom limits, anonymous aggregates or a comparison. The inspection
+comparison options are mutually exclusive with `--timing`.
+
 ## Comparing variants and assertions together
 
 Run `testence inspect runs/after --compare-all runs/before --json` when
