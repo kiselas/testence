@@ -56,7 +56,7 @@ def customize(bench):
     )
 
 
-def compare(root):
+def compare(root, *, script=__file__):
     times = {}
     for i in range(PAIRS):
         for rev in list(REVS)[:: (-1 if i % 2 else 1)]:
@@ -67,7 +67,7 @@ def compare(root):
                     [
                         sys.executable,
                         "-B",
-                        __file__,
+                        script,
                         str(root),
                         rev,
                         name,
