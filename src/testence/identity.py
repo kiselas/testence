@@ -160,11 +160,23 @@ def _adapt_parsed_event(event: dict[str, Any], *, wire: bool = True) -> dict[str
         # /2 record cannot grant itself the legacy manifest exemption.
         if wire and "source_schema" in event:
             raise ValueError("source_schema is reserved for normalized legacy events")
-        if not (event.get("project_id") and event.get("run_id") and event.get("event_id")):
+        project_id = event.get("project_id")
+        run_id = event.get("run_id")
+        event_id = event.get("event_id")
+        if not (project_id and run_id and event_id):
             required = ("project_id", "run_id", "event_id")
             missing = [field for field in required if not event.get(field)]
             raise ValueError("invalid testence/2 event; missing " + ", ".join(missing))
-        event.setdefault("run", event["run_id"])
+        if wire:
+            if not isinstance(project_id, str):
+                raise ValueError("invalid testence/2 event; project_id must be a string")
+            if not isinstance(run_id, str):
+                raise ValueError("invalid testence/2 event; run_id must be a string")
+            if not isinstance(event_id, str):
+                raise ValueError("invalid testence/2 event; event_id must be a string")
+            if type(event.get("seq")) is not int:
+                raise ValueError("invalid testence/2 event; seq must be an integer")
+        event.setdefault("run", run_id)
         return event
     if not isinstance(schema, str):
         raise ValueError("unsupported schema version: expected a string")

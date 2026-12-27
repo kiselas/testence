@@ -1,5 +1,11 @@
 # Roadmap
 
+## [S8-411. Record identifiers and sequence numbers](../audits/2026-12-23/collection-guard/record-types.md)
+
+Reject malformed IDs and sequence fields before sorting. All ordered events
+matched across 136 archives. Review added 37 cases for 68 pending controls
+in total. Next run those controls and check for redundant report reads.
+
 ## [S8-410. Ledger provenance](../audits/2026-12-23/collection-guard/reader-provenance.md)
 
 Reserve legacy provenance for imported records. All 139,116 ordered events

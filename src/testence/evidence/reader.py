@@ -61,7 +61,10 @@ def _parse_complete_prefix(
                 path.name,
             )
         )
-    if not complete or complete.isspace():
+    if not complete:
+        return [], issues
+    if complete.isspace():
+        issues.append(IntegrityIssue("empty_ledger", "ledger has no records", path.name))
         return [], issues
     try:
         parsed = kernels.parse_ledger(complete)
@@ -191,13 +194,13 @@ def _event_issues(events: list[dict[str, Any]]) -> tuple[list[IntegrityIssue], _
     for event in events:
         # Both schemas normalize to nonempty IDs. Most runs have one pair.
         if event["run_id"] != last_run:
-            last_run = str(event["run_id"])
+            last_run = event["run_id"]
             run_ids.add(last_run)
         if event["project_id"] != last_project:
-            last_project = str(event["project_id"])
+            last_project = event["project_id"]
             project_ids.add(last_project)
         current_schema = current_schema or "source_schema" not in event
-        event_id = str(event["event_id"])
+        event_id = event["event_id"]
         if event_id in seen_event_ids:
             issues.append(IntegrityIssue("duplicate_event_id", f"duplicate event_id: {event_id}"))
         seen_event_ids.add(event_id)

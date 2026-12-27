@@ -53,6 +53,10 @@ retain their original per-worker checks.
 
 Each complete line must be a JSON object. Readers reject an array of
 key-value pairs even when the file matches the manifest.
+In physical `/2` records the reader checks for nonempty string project, run
+and event IDs and an integer `seq` before merging shards. Missing or invalid
+values fail at the source record. A complete prefix containing only whitespace
+counts as an empty ledger. A torn tail cannot establish the schema on its own.
 
 The controller also maintains `runs/<run>/manifest.json` with schema
 `testence/run-manifest/2`. It is replaced atomically after `run.start`,

@@ -124,3 +124,56 @@ def test_bad_version_or_origin_names_worker_and_record(tmp_path, bad):
     with pytest.raises(evidence.LedgerIntegrityError, match=r"run-gw0\.jsonl: event 2:") as exc:
         reader.read_pytest_shards(root)
     assert "private" not in str(exc.value)
+
+
+@pytest.mark.parametrize("key", ["project_id", "run_id", "event_id"])
+@pytest.mark.parametrize("value", [1, True, 2.5, ["private"], {"private": 1}])
+def test_id_is_not_coerced_or_exposed_in_diagnostics(tmp_path, key, value):
+    root = _write(tmp_path)
+    _revise(root, lambda rows: rows[1].update({key: value}))
+    for read in (evidence.read_run_ledgers, reader.read_pytest_shards, evidence.read_serial_ledger):
+        with pytest.raises(
+            evidence.LedgerIntegrityError, match=f"event 2: .*{key} must be a string"
+        ) as exc:
+            read(root)
+        assert "private" not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "encoded", [b'"x"', b'"2"', b"1e309", b"2.0", b"true", b"null", b"[1]", b'{"private":1}', None]
+)
+@pytest.mark.parametrize("remove_manifest", [False, True])
+def test_bad_current_seq_fails_at_its_record_before_sort_or_damage(
+    tmp_path, encoded, remove_manifest
+):
+    root = _write(tmp_path)
+    path = root / "run.jsonl"
+    lines = path.read_bytes().splitlines(keepends=True)
+    assert b'"seq":2,' in lines[1]
+    field = b'"seq":' + encoded + b"," if encoded is not None else b""
+    lines[1] = lines[1].replace(b'"seq":2,', field, 1)
+    path.write_bytes(b"".join(lines))
+    if remove_manifest:
+        (root / "manifest.json").unlink()
+    for read in (evidence.read_run_ledgers, reader.read_pytest_shards, LoadedRun.from_directory):
+        with pytest.raises(
+            evidence.LedgerIntegrityError, match=r"run\.jsonl: event 2: .*seq must be an integer"
+        ):
+            read(root)
+
+
+@pytest.mark.parametrize(
+    "data,expected",
+    [
+        (b"", ["empty_ledger"]),
+        (b" \r\n\t\n", ["empty_ledger"]),
+        (b'{"v":"testence/2"', ["torn_tail"]),
+        (b' \n{"private":', ["torn_tail", "empty_ledger"]),
+    ],
+)
+def test_no_complete_records_cannot_establish_a_schema(tmp_path, data, expected):
+    (tmp_path / "run.jsonl").write_bytes(data)
+    assert _damage(tmp_path) == expected
+    assert [row["integrity_code"] for row in reader.read_pytest_shards(tmp_path)] == expected
+    with pytest.raises(evidence.LedgerIntegrityError):
+        evidence.read_serial_ledger(tmp_path)
