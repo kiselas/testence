@@ -22,7 +22,7 @@ from testence.engine.protocol import Target
 # Playwright's pw:api preview includes attributes before Testence can redact.
 # Fingerprints fill the detached input from the second arm in the same query.
 SELECTOR = """(() => {
-    let events, count, sample;
+    let events, count, sample, parentNodeGetter;
     function queryAll(root, token) {
         if (token === 'sample') {
             sample = root.createElement("input");
@@ -33,9 +33,21 @@ SELECTOR = """(() => {
             sample.value = JSON.stringify((__CURRENT_FINGERPRINT__)(root, token === 'private'));
             return [];
         }
-        if (token === 'ancestors') {
+        if (token === 'ancestors' || token.startsWith('above:')) {
+            // Only cross a shadow boundary at a real ShadowRoot. Named form
+            // controls can shadow parentNode/matches and documents can expose
+            // a named element as "host".
+            parentNodeGetter ??= Object.getOwnPropertyDescriptor(Node.prototype, 'parentNode').get;
+            const container = token === 'ancestors' ? null : token.slice(6);
+            let above = container === null;
             const result = [];
-            for (let p = root; (p = p.parentElement || p.getRootNode().host);) result.push(p);
+            for (let node = root; ;) {
+                const next = parentNodeGetter.call(node);
+                node = next instanceof ShadowRoot ? next.host : next;
+                if (!(node instanceof Element)) break;
+                if (above) result.push(node);
+                else if (Element.prototype.matches.call(node, container)) above = true;
+            }
             return result;
         }
         if (token === 'start' || token === 'preview') {
@@ -144,12 +156,11 @@ def _rows(scope: Page, row: str, marker: str, container: str | None = None) -> L
     # Intersect every marker ancestor with the native row matches. In
     # Playwright 1.62 and_ filters the RIGHT operand. Put the native query
     # last to keep its order for nested rows and open shadow trees.
-    parents = scope.locator(marker).locator("testence_scan=ancestors")
-    if container is not None:
-        # :has(.source span:text-is(...)) requires .source to be strictly
-        # inside the row. A matching ancestor outside it (or the row itself)
-        # must not qualify. Ascend again only from matching containers.
-        parents = parents.and_(scope.locator(container)).locator("testence_scan=ancestors")
+    # The union of strict ancestors of all matching containers on one
+    # path is exactly the strict ancestors of the innermost matching one.
+    # Pass only the simple _ITEM captured by _OWNER, never marker text.
+    token = "ancestors" if container is None else f"above:{container}"
+    parents = scope.locator(marker).locator(f"testence_scan={token}")
     return parents.and_(scope.locator(row))
 
 

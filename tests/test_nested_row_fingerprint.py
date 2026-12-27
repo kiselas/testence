@@ -60,12 +60,14 @@ def test_unproven_owner_is_excluded(unsupported):
 def test_direct_css_does_not_use_the_scoped_rewrite():
     assert not outcome_snapshot._LIST.fullmatch(ROW)
     assert not outcome_snapshot._LIST.fullmatch(ROW + " button")
-    assert outcome_snapshot._OWNER.fullmatch(ROW).groups() == (
+    owner = outcome_snapshot._OWNER.fullmatch(ROW)
+    assert owner and owner.groups() == (
         ".row",
         ".source",
         'span:text-is("Item 1")',
     )
-    assert outcome_snapshot._LIST.fullmatch('.row:has(span:text-is("A B")) button').groups() == (
+    direct = outcome_snapshot._LIST.fullmatch('.row:has(span:text-is("A B")) button')
+    assert direct and direct.groups() == (
         ".row",
         'span:text-is("A B")',
         "button",
@@ -165,6 +167,109 @@ def test_open_shadow_root_and_outside_source(browser, page):
         MARK,
     )
     compare(browser, BUTTON, ["shadow"])
+
+
+@pytest.mark.parametrize("container", [".source", "#box", "aside", "ASIDE", ".part-2", "#_owner"])
+def test_container_lookup_uses_one_parent_walk_per_marker(browser, page, monkeypatch, container):
+    owner = Target("css", f'.row:has({container} span:text-is("Item 1"))')
+    target = replace(BUTTON, within=owner)
+    page.set_content(f"""
+        <aside id="unrelated" class="source part-2">{MARK}</aside>
+        <section class="row"><button id="outside">Save</button></section>
+        <section class="row">
+            <aside id="{container[1:] if container.startswith("#") else "box"}" class="source part-2">{MARK}{MARK}</aside>
+            <button id="real">Save</button>
+        </section>""")
+    queries = []
+    locate = page.locator
+
+    def track(selector, *args, **kwargs):
+        queries.append(selector)
+        return locate(selector, *args, **kwargs)
+
+    monkeypatch.setattr(page, "locator", track)
+    compare(browser, target, ["real"])
+    assert container not in queries
+    if playwright_wait._driver_version == "1.62.0":
+        assert ".row" in queries and 'span:text-is("Item 1")' in queries
+
+
+def test_container_can_itself_be_a_row_below_a_second_container(browser, page):
+    page.set_content(f"""
+        <article class="row"><button id="outside">Save</button>
+          <div class="row source"><button id="both">Save</button>
+            <div class="source" id="inner">{MARK}</div>
+          </div>
+        </article>""")
+    compare(browser, BUTTON, ["outside", "both"])
+    # The outer row still qualifies when the inner container loses its class.
+    # Its descendant buttons both belong to the outer row's result.
+    page.locator("#inner").evaluate("el => el.className = ''")
+    query = outcome_snapshot._rows(page, ".row", 'span:text-is("Item 1")', ".source")
+    assert query.evaluate_all("els => els.map(el => el.tagName)") == ["ARTICLE"]
+    compare(browser, BUTTON, ["outside", "both"])
+    page.locator("article").evaluate("el => el.className = ''")
+    compare(browser, BUTTON, [])
+
+
+@pytest.mark.parametrize("host_is_container", [True, False])
+def test_container_and_row_on_opposite_sides_of_shadow_boundary(browser, page, host_is_container):
+    page.set_content(
+        '<section class="row"><button id="save">Save</button><div id="host"></div></section>'
+    )
+    page.locator("#host").evaluate(
+        """(host,onHost) => {
+        host.className=onHost ? "source" : "";
+        const root=host.attachShadow({mode:"open"});
+        root.innerHTML=onHost ? '<span>Item 1</span>' : '<div class="source"><span>Item 1</span></div>';
+    }""",
+        host_is_container,
+    )
+    compare(browser, BUTTON, ["save"])
+    page.locator("#host").evaluate("""host => {
+        host.className='';
+        host.shadowRoot.innerHTML='<span>Item 1</span>';
+    }""")
+    compare(browser, BUTTON, [])
+
+
+@pytest.mark.parametrize("token", ["ancestors", "above:.source"])
+def test_parent_walk_does_not_follow_named_html_properties(page, token):
+    # Check the diagnostic primitive in isolation. Playwright's own ancestor
+    # search can encounter named properties too.
+    page.set_content(f"""<!doctype html><article id="outer">
+        <form id="box" name="host" class="source">
+            <input name="parentNode"><input name="parentElement"><input name="matches">
+            {MARK}
+        </form></article>""")
+    assert page.evaluate("""() => document.host === document.querySelector("form") &&
+        document.host.parentNode instanceof HTMLInputElement""")
+    query = page.locator("span").locator("testence_scan=" + token)
+    expected = ["outer", "BODY", "HTML"]
+    if token == "ancestors":
+        expected.insert(0, "box")
+    assert query.evaluate_all("els => els.map(el => el.id || el.tagName)") == expected
+
+
+def test_ancestor_filter_is_fresh_after_the_click_moves_the_marker(browser, page):
+    page.set_content(f"""
+        <section class="row"><div class="source" id="first">{MARK}</div>
+            <button id="before">Save</button></section>
+        <section class="row"><div class="source" id="last"></div>
+            <button id="after">Save</button></section>
+        <script>
+        window.clicks=[];
+        document.addEventListener("click", e => {{
+            window.clicks.push([e.target.id,e.isTrusted]);
+            document.querySelector("#last").append(document.querySelector("#first span"));
+        }});
+        </script>""")
+    compare(browser, BUTTON, ["before"])
+    browser.click(BUTTON)
+    assert page.locator("#last span").is_visible()
+    assert page.locator("#last span").inner_text() == "Item 1"
+    compare(browser, BUTTON, ["after"])
+    assert page.evaluate("window.clicks") == [["before", True]]
 
 
 @pytest.mark.parametrize("mode", ["ordinary", "trace", "version", "nth", "owner_position", "chain"])

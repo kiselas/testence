@@ -1,7 +1,8 @@
-"""S8-397. Compare fresh diagnostic reads on settled and just-modified lists."""
+"""S8-397/416. Compare fresh diagnostic reads on settled and just-modified lists."""
 
+import argparse
 import json
-import sys
+from contextlib import ExitStack
 from importlib.metadata import version
 from pathlib import Path
 from statistics import median, quantiles
@@ -36,7 +37,15 @@ def body(size):
     )
 
 
-def measure(engine, html, index, action, candidate):
+def two_pass(scope, row, marker, container):
+    """Prior selector plan, using the same parent primitive as the candidate."""
+    assert container == ".source"
+    parents = scope.locator(marker).locator("testence_scan=ancestors")
+    parents = parents.and_(scope.locator(container)).locator("testence_scan=ancestors")
+    return parents.and_(scope.locator(row))
+
+
+def measure(engine, html, index, action, candidate, *, container=False):
     page = engine.native_page()
     page.set_content(html)
     owner = Target("css", f'.row:has(.source span:text-is("Item {index}"))')
@@ -50,9 +59,18 @@ def measure(engine, html, index, action, candidate):
     assert outcome_snapshot._LIST.fullmatch(owner.value) is None
     grammar = outcome_snapshot._OWNER if candidate else outcome_snapshot._LIST
     expected = f"b{index}"
-    with patch.object(outcome_snapshot, "_OWNER", grammar):
+    with ExitStack() as stack:
+        if container:
+            rows = outcome_snapshot._rows if candidate else two_pass
+            stack.enter_context(patch.object(outcome_snapshot, "_rows", rows))
+        else:
+            stack.enter_context(patch.object(outcome_snapshot, "_OWNER", grammar))
         chosen = outcome_snapshot.scoped_row(page, original, target, engine._locate)
-        assert (chosen is not None) == bool(candidate)
+        assert (chosen is not None) == bool(candidate or container)
+        if chosen is not None:
+            selector = chosen._impl_obj._selector
+            assert ("testence_scan=above:.source" in selector) == bool(candidate)
+            assert selector.count("testence_scan=ancestors") == (0 if candidate else 2)
         start = perf_counter_ns()
         if action:
             engine.click(target)
@@ -68,7 +86,7 @@ def measure(engine, html, index, action, candidate):
     return {"read_ns": end - before, "total_ns": end - start}
 
 
-def run(root, reverse):
+def run(root, reverse, *, container=False):
     if not __debug__ or version("playwright") != "1.62.0":
         raise RuntimeError("Requires assertions and Playwright 1.62.0")
     root.mkdir(exist_ok=False)
@@ -83,12 +101,23 @@ def run(root, reverse):
                     first = (i + reverse) % 2
                     pair = {}
                     for arm in (first, 1 - first):
-                        pair[arm] = measure(engine, html, (size // 2 + i) % size, action, arm)
+                        pair[arm] = measure(
+                            engine, html, (size // 2 + i) % size, action, arm, container=container
+                        )
                     if i >= 0:
                         pairs.append(pair)
                 label = f"{size}-{'after' if action else 'settled'}"
                 (root / f"{label}.json").write_text(json.dumps(pairs), encoding="utf-8")
                 for metric in ("read_ns", "total_ns"):
+                    baseline, current = (sum(pair[arm][metric] for pair in pairs) for arm in (0, 1))
+                    print(
+                        label,
+                        metric,
+                        "saved_pct",
+                        100 * (1 - current / baseline),
+                        "wins",
+                        sum(pair[1][metric] < pair[0][metric] for pair in pairs),
+                    )
                     for arm in (0, 1):
                         ms = [pair[arm][metric] / 1e6 for pair in pairs]
                         print(
@@ -106,6 +135,11 @@ def run(root, reverse):
 
 
 if __name__ == "__main__":
-    if sys.argv[2:] not in ([], ["--reverse"]):
-        raise SystemExit("Supply an output directory and optional --reverse")
-    run(Path(sys.argv[1]), bool(sys.argv[2:]))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--reverse", action="store_true")
+    parser.add_argument(
+        "--container", action="store_true", help="compare two-pass and single-pass container lookup"
+    )
+    args = parser.parse_args()
+    run(args.output, args.reverse, container=args.container)

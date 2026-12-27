@@ -1,5 +1,12 @@
 # Roadmap
 
+## [S8-416. Find the container along the ancestor path](../audits/2026-12-23/playwright-diagnostics/row-ancestors.md)
+
+Nested row fingerprints no longer issue a document-wide container query.
+Run 12 new cases and paired reads on 10, 100 and 500 rows before and
+after a button replacement. Rotate three distinct markers to separate
+position effects from form updates. Speed impact remains open.
+
 ## [S8-415. Post-action read time](../audits/2026-12-23/playwright-diagnostics/fingerprint-timing.md)
 
 `testence timing` breaks down fresh fingerprint reads by method. Matched
