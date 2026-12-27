@@ -1,5 +1,12 @@
 # Roadmap
 
+## [S8-421. Reconcile independent worker histories once](../audits/2026-12-23/collection-guard/combined-merge.md)
+
+Median combined comparison time fell from 3.47 to 3.14 s on two archived
+1,000-test runs and from 816 to 790 ms on NextDish. Both directions
+preserved all 968 membership changes. Next revisit Playwright and separate
+first-row readiness from the cost of locating an available button.
+
 ## [S8-420. Collection counts and node IDs](../audits/2026-12-23/collection-guard/collection-counts.md)
 
 Timing withheld percentages for 756 archived mismatched pairs and preserved

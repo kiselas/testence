@@ -13,7 +13,7 @@ from . import comparison
 from .comparison import ComparisonError as ComparisonError
 from .evidence.events import is_count
 from .evidence.reader import order_run_events, read_pytest_shards
-from .evidence.reconcile import reconcile_events
+from .evidence.reconcile import _reconcile, reconcile_events
 from .evidence.sanitize import _clip
 from .identity import EVIDENCE_SCHEMA, UNKNOWN_PROJECT_ID
 
@@ -74,7 +74,38 @@ def _inventory(events: list[Doc]) -> _Inventory:
     return _validated(events)[0]
 
 
-def _validated(events: list[Doc]) -> tuple[_Inventory, list[Doc]]:
+def _worker_local_merge(ordered: list[Doc]) -> bool:
+    """Can this time merge only interleave independent worker histories?"""
+    last: dict[str, int] = {}
+    inventory = None
+    for event in ordered:
+        worker = event["worker"]
+        seq = event["seq"]
+        if seq != last.get(worker, 0) + 1:
+            return False
+        last[worker] = seq
+        if event["kind"] == "worker.handoff" or event.get("integrity_errors"):
+            return False
+        if event["kind"] == "collection.end":
+            # Selection keys have already passed the physical checks. Also
+            # exclude conflicting metadata whose last writer could change.
+            if inventory is not None and inventory != event["cases"]:
+                return False
+            inventory = event["cases"]
+        if event.get("test"):
+            attempt = event.get("attempt_id")
+            if (
+                not isinstance(attempt, str)
+                or not attempt.startswith(f"attempt-{worker}-")
+                or not event.get("case_id")
+                or not event.get("variant_id")
+            ):
+                return False
+    return True
+
+
+def _validated(events: list[Doc], *, chronological: bool = False) -> tuple[_Inventory, list[Doc]]:
+    """Consume freshly decoded events. Always check physical order before sorting."""
     project, run_id = events[0]["project_id"], events[0]["run_id"]
     if (
         not isinstance(project, str)
@@ -173,8 +204,18 @@ def _validated(events: list[Doc]) -> tuple[_Inventory, list[Doc]]:
             raise ComparisonError("missing worker collection")
     if selected != outcomes.keys():
         raise ComparisonError("selection and outcomes differ")
-    # Use the shared proof, attempt pairing, retry and ledger integrity rules.
-    normalized = reconcile_events(events)
+    # A pure interleaving leaves each worker's attempt keys, proof events and
+    # retry chain together in sequence. Reconcile once in assertion order.
+    # Otherwise validate the physical projection first, without changing it.
+    ordered = events
+    if chronological:
+        ordered = events.copy()
+        order_run_events(ordered)
+    separate = chronological and ordered != events and (each or not _worker_local_merge(ordered))
+    if separate:
+        normalized = reconcile_events(events)
+    else:
+        normalized = _reconcile(ordered, copy_events=False)[0]
     final = normalized[-1]
     failed = any(row["status"] in {"failed", "broken"} for row in outcomes.values())
     expected = "failed" if failed else "passed"
@@ -187,6 +228,9 @@ def _validated(events: list[Doc]) -> tuple[_Inventory, list[Doc]]:
         or final["reruns"]
     ):
         raise ComparisonError("inconsistent attempts or final status")
+    if separate:
+        del normalized
+        normalized = _reconcile(ordered, copy_events=False)[0]
     return _Inventory(project, each, outcomes), normalized
 
 
@@ -215,16 +259,7 @@ def _read(path: Path, side: str) -> _Inventory:
 
 def _read_both(path: Path, side: str) -> tuple[_Inventory, comparison._Replay]:
     with _checking(side):
-        raw = read_pytest_shards(path)
-        inventory, normalized = _validated(raw)
-        # Physical shard order is required for the inventory. Assertions use
-        # the ordinary time merge, including its tie breaker. Never reread
-        # files or keep two normalized ledgers when those orders differ.
-        ordered = raw.copy()
-        order_run_events(ordered)
-        if ordered != raw:
-            del normalized
-            normalized = reconcile_events(ordered)
+        inventory, normalized = _validated(read_pytest_shards(path), chronological=True)
         return inventory, comparison._snapshot(normalized)
 
 
