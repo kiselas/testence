@@ -15,7 +15,123 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+_CONTEXT = ("context.create", "page.create", "context.close")
+_EVIDENCE = {"step.start", "step.end", "api.request", "oracle", "assertion"}
+
+
+def check_attempt(events, order, state_url, reuse):
+    """Check the fixed scenario before accepting its timings."""
+    first, last = events[0], events[-1]
+    assert first["kind"] == "test.start" and last["kind"] == "test.end"
+    assert first["proof_id"] and all(
+        e["proof_id"] == first["proof_id"]
+        and e["variant_id"] == first["variant_id"]
+        and e["parameters"]["number"] == first["parameters"]["number"]
+        for e in events
+    )
+    lifecycle = [e for e in events if e.get("lifecycle_phase") in (*_CONTEXT, "context.fresh")]
+    assert all(e["ok"] is True for e in lifecycle)
+    assert [e["lifecycle_phase"] for e in lifecycle] == (
+        ["context.fresh"] * int(reuse) + list(_CONTEXT)
+    )
+    proof = [e for e in events if e["kind"] in _EVIDENCE]
+    assert [e["kind"] for e in proof] == [
+        "api.request",
+        *(["step.start", "step.end"] * 4),
+        "step.start",
+        "assertion",
+        "step.end",
+        "api.request",
+        "oracle",
+        "assertion",
+        "api.request",
+        "api.request",
+    ]
+    assert lifecycle[-2]["seq"] < proof[0]["seq"] < proof[-1]["seq"] < lifecycle[-1]["seq"]
+    starts = [e for e in proof if e["kind"] == "step.start"]
+    ends = [e for e in proof if e["kind"] == "step.end"]
+    assert [e["intent"] for e in starts] == [
+        "open /form",
+        "expect 'Pending' at testid='message'",
+        "fill role='textbox' name='Order'",
+        "click role='button' name='Save'",
+        "expect 'Saved' at testid='message'",
+    ]
+    for i, (start, end) in enumerate(zip(starts, ends, strict=True), 1):
+        assert start["step"] == end["step"] == f"s{i}"
+        assert start["weakenings"] == [] and end["status"] == "ok"
+    assert all(not e.get("operation") for e in starts[:2] + ends[:2])
+    for start, end, method in zip(
+        starts[2:], ends[2:], ("fill", "click", "expect_text"), strict=True
+    ):
+        for step in (start, end):
+            operation = step["operation"]
+            assert operation["method"] == method
+            assert operation["producer"] == f"testence.dsl.steps.Actions.{method}"
+            assert operation["engine_type"] == "testence.engine.playwright_cdp.PlaywrightCdpEngine"
+        assert end["operation"]["dispatch"] == "returned"
+    visible, stored = [e for e in proof if e["kind"] == "assertion"]
+    assert visible["step"] == "s5" and visible["oracle_kind"] == "ui"
+    assert stored["oracle_kind"] == "api"
+    requests = [e for e in proof if e["kind"] == "api.request"]
+    assert all(e["url"] == state_url for e in requests)
+    assert [(e["method"], e["status"]) for e in requests] == [
+        ("GET", 200),
+        ("GET", 200),
+        ("DELETE", 204),
+        ("GET", 200),
+    ]
+    before, saved, _, empty = requests
+    assert before["response"]["body"] == empty["response"]["body"] == {"order": None}
+    (oracle,) = [e for e in proof if e["kind"] == "oracle"]
+    assert oracle["ok"] is True and oracle["oracle_kind"] == "api"
+    assert oracle["observation"]["attempts"] == 1 and oracle["observation"]["outcome"] == "passed"
+    assert saved["response"]["body"] == oracle["actual"] == stored["actual"] == {"order": order}
+
+
+def checked_events(ledger, worker, orders, state_url, reuse, owner_pages):
+    """Keep only one active test in memory. Worker startup has no test of its own."""
+    owner = []
+    attempt = []
+    previous = 0
+    for line in ledger:
+        e = json.loads(line)
+        assert e["worker"] == worker and e["seq"] > previous
+        previous = e["seq"]
+        kind = e["kind"]
+        phase = e.get("lifecycle_phase")
+        if not e.get("test"):
+            assert kind not in _EVIDENCE and kind not in ("test.start", "test.end")
+            if phase in _CONTEXT:
+                assert reuse and e["ok"] is True
+                owner.append(phase)
+            continue
+        if kind == "test.start":
+            assert not attempt
+        else:
+            assert attempt
+        if (
+            kind in _EVIDENCE
+            or kind in ("test.start", "test.end")
+            or phase in (*_CONTEXT, "context.fresh")
+        ):
+            attempt.append(e)
+            if kind == "test.end":
+                check_attempt(attempt, orders[e["parameters"]["number"]], state_url, reuse)
+                attempt = []
+            yield e
+    assert not attempt and owner in ([], list(_CONTEXT))
+    owner_pages.append(int(bool(owner)))
+
+
+def check_totals(starts, n, owner_pages):
+    assert len(owner_pages) == 4 and len(set(owner_pages)) == 1
+    assert all(starts[phase] == n + sum(owner_pages) for phase in _CONTEXT)
+
+
 def inspect_run(root, n, *, reuse=True, channel=None):
+    if not __debug__:
+        raise RuntimeError("Enable assertions for the session audit")
     result = json.loads((root / "result.json").read_text(encoding="utf-8"))
     assert result.get("channel") == channel, "use --compare-channel for channel runs"
     report = result["timing"]
@@ -33,7 +149,6 @@ def inspect_run(root, n, *, reuse=True, channel=None):
     assert not any(w["repeated_attempts"] for w in workers)
     starts = {op["name"]: op["n"] for op in report["lifecycle"]}
     assert starts["browser.launch"] == starts["driver.start"] == (4 if reuse else n)
-    assert starts["context.close"] == starts["page.create"] == (4 + n if reuse else n)
     assert starts.get("context.fresh", 0) == (n if reuse else 0)
     orders = {digest(str(i)): f"order-{i}" for i in range(n)}
     variants = {}
@@ -42,15 +157,16 @@ def inspect_run(root, n, *, reuse=True, channel=None):
     starts_ms = {}
     pages = {}
     durations = {}
-    for path in (root / "runs" / result["run_id"]).glob("run-*.jsonl"):
+    folder = root / "runs" / result["run_id"]
+    state_url = (
+        json.loads((root / "testence.json").read_text(encoding="utf-8"))["base_url"] + "/state"
+    )
+    owner_pages = []
+    paths = sorted(folder.glob("run-*.jsonl"))
+    assert [p.name for p in paths] == [f"run-gw{i}.jsonl" for i in range(4)]
+    for i, path in enumerate(paths):
         with path.open(encoding="utf-8") as ledger:
-            for line in ledger:
-                if not any(
-                    token in line
-                    for token in ('"assertion"', '"test.start"', '"test.end"', '"page.create"')
-                ):
-                    continue
-                e = json.loads(line)
+            for e in checked_events(ledger, f"gw{i}", orders, state_url, reuse, owner_pages):
                 if e["kind"] == "test.end":
                     assert e["status"] == "passed" and e["variant_id"] not in durations
                     durations[e["variant_id"]] = e["duration_ms"]
@@ -79,6 +195,9 @@ def inspect_run(root, n, *, reuse=True, channel=None):
                 else:
                     assert e["expected"]["fields"] == e["actual"] == {"order": order}
                 seen[number, e["oracle_kind"], e["claim_id"], e["assertion_id"]] += 1
+    # Before lazy worker startup, each reused browser also opened one idle page.
+    # Require explicit records on all four workers before counting those pages.
+    check_totals(starts, n, owner_pages)
     assert seen == Counter(
         (number, oracle, claim, "a." + claim)
         for number in orders
