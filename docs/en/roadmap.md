@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-448 · Chronological ledger reads
+
+[Already ordered single ledgers](../audits/2026-12-23/playwright-diagnostics/reader-order.md)
+avoid a second pass for sorting. NextDish validation and ordering took
+22.41% less time across 72 paired blocks. Full report time was flat.
+The 1.53% aggregate saving on four workers varied between passes.
+
 ## S8-447 · Button identity and read cost
 
 [126 button checks](../audits/2026-12-23/playwright-diagnostics/button-sample.md)

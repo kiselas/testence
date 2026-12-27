@@ -103,16 +103,17 @@ def _read_shard(
 
 
 @dataclass(frozen=True)
-class _LedgerIds:
+class _LedgerSummary:
     runs: set[str]
     projects: set[str]
     current_schema: bool
+    in_order: bool
 
 
 def _manifest_issues(
     run_dir: Path,
     snapshots: dict[str, _Snapshot],
-    ids: _LedgerIds,
+    ids: _LedgerSummary,
 ) -> list[IntegrityIssue]:
     manifest_path = run_dir / "manifest.json"
     if not manifest_path.is_file():
@@ -183,7 +184,9 @@ def _manifest_issues(
     return issues
 
 
-def _event_issues(events: list[dict[str, Any]]) -> tuple[list[IntegrityIssue], _LedgerIds]:
+def _event_issues(
+    events: list[dict[str, Any]], *, check_order: bool = False
+) -> tuple[list[IntegrityIssue], _LedgerSummary]:
     issues: list[IntegrityIssue] = []
     run_ids: set[str] = set()
     project_ids: set[str] = set()
@@ -191,7 +194,25 @@ def _event_issues(events: list[dict[str, Any]]) -> tuple[list[IntegrityIssue], _
     seen_event_ids: set[str] = set()
     terminal_attempts: set[tuple[str, str, str, str]] = set()
     last_run = last_project = ""
+    in_order = check_order
+    previous_ts: str | None = None
+    previous_seq = 0
     for event in events:
+        # Check the physical stream while it is already being validated.
+        # Equal pairs keep their input order under the stable sort.
+        if in_order:
+            ts, seq = event.get("ts"), event.get("seq")
+            if (
+                type(ts) is not str
+                or type(seq) is not int
+                or (
+                    previous_ts is not None
+                    and (ts < previous_ts or (ts == previous_ts and seq < previous_seq))
+                )
+            ):
+                in_order = False
+            else:
+                previous_ts, previous_seq = ts, seq
         # Both schemas normalize to nonempty IDs. Most runs have one pair.
         if event["run_id"] != last_run:
             last_run = event["run_id"]
@@ -236,7 +257,7 @@ def _event_issues(events: list[dict[str, Any]]) -> tuple[list[IntegrityIssue], _
         )
     if len(run_ids) > 1:
         issues.insert(0, IntegrityIssue("mixed_run_ids", f"multiple run IDs: {sorted(run_ids)}"))
-    return issues, _LedgerIds(run_ids, project_ids, current_schema)
+    return issues, _LedgerSummary(run_ids, project_ids, current_schema, in_order)
 
 
 def _damage_events(
@@ -287,15 +308,20 @@ def _same_inventory(root: Path, paths: list[Path], snapshots: dict[str, _Snapsho
 def read_run_ledgers(run_dir: Path | str) -> list[dict[str, Any]]:
     """Read valid records and attach explicit damage events for recoverable faults."""
 
-    events = _read_ledgers(Path(run_dir), serial=False)
-    order_run_events(events)
-    return events
+    return _read_ledgers(Path(run_dir), serial=False, chronological=True)
+
+
+def _clock_key(event: dict[str, Any]) -> tuple[str, int]:
+    ts, seq = event.get("ts"), event.get("seq")
+    if type(ts) is str and type(seq) is int:
+        return ts, seq
+    return str(ts or ""), int(seq or 0)
 
 
 def order_run_events(events: list[dict[str, Any]]) -> None:
     """Merge a captured set of worker events in the standard reader order."""
     # ``seq`` restarts per process and is only a stable within-shard order.
-    events.sort(key=lambda document: (str(document.get("ts") or ""), int(document.get("seq") or 0)))
+    events.sort(key=_clock_key)
 
 
 def read_serial_ledger(run_dir: Path | str) -> list[dict[str, Any]]:
@@ -329,7 +355,9 @@ def read_pytest_shards(run_dir: Path) -> list[dict[str, Any]]:
     return _read_ledgers(run_dir, serial=False, pytest_shards=True)
 
 
-def _read_ledgers(root: Path, *, serial: bool, pytest_shards: bool = False) -> list[dict[str, Any]]:
+def _read_ledgers(
+    root: Path, *, serial: bool, pytest_shards: bool = False, chronological: bool = False
+) -> list[dict[str, Any]]:
     paths = ledger_paths(root)
     if serial and (len(paths) != 1 or paths[0].name != "run.jsonl"):
         raise LedgerIntegrityError("expected only the serial controller ledger run.jsonl")
@@ -355,7 +383,8 @@ def _read_ledgers(root: Path, *, serial: bool, pytest_shards: bool = False) -> l
             # The inventory was already captured. Preserve the remaining
             # shards for diagnosis and mark the run incomplete below.
             continue
-    event_issues, ids = _event_issues(events)
+    # Concurrent workers normally interleave, so keep the full merge there.
+    event_issues, ids = _event_issues(events, check_order=chronological and len(paths) == 1)
     issues.extend(event_issues)
     issues.extend(_manifest_issues(root, snapshots, ids))
     # Metadata is a concurrent-change guard only. It never replaces a digest.
@@ -372,4 +401,7 @@ def _read_ledgers(root: Path, *, serial: bool, pytest_shards: bool = False) -> l
     if serial and issues:
         raise LedgerIntegrityError("invalid serial ledger: " + ", ".join(i.code for i in issues))
     events.extend(_damage_events(events, root, issues))
+    # Damage events were appended after the scan, so their order is unknown.
+    if chronological and (issues or not ids.in_order):
+        order_run_events(events)
     return events
