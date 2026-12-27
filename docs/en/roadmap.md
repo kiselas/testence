@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-470 · Reject substituted negative evidence
+
+[Cross-run proof comparison](../audits/2026-12-23/collection-guard/negative-oracles.md).
+Both claim and variant proof check the project, plan, case and variant.
+A failed assertion must retain its claim, ID and oracle kind.
+A substituted API failure alone can no longer prove a UI assertion.
+Both archived control pairs retained their original reports.
+
 ## S8-469 · Reduce per-event work while a test is running
 
 [Comparison across 96,988 archived events](../audits/2026-12-23/collection-guard/writer-fields.md).

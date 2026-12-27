@@ -239,7 +239,12 @@ check with its negative runs.
 ### Negative proof by variant
 
 With negative runs the summary shows both claims and variant-claim bindings.
-The default `proven` gate still accepts one proof per claim. Add
+The default `proven` gate still accepts one proof per claim. Each pair
+must refer to the same test, project, plan, case and variant. A failure
+can count only if the assertion ID and oracle kind agree for that claim
+in both runs. Replacing a UI assertion with an API check alone produces
+`stale`, even when the recorded digests match. If several checks fail,
+only matching failures can contribute proof. Add
 `--require-variant-proof` to `ci evaluate` to require proof for each observed
 project, plan, case, variant and required claim. The matching test must fail
 a required assertion of that claim with the same assertion ID and unchanged

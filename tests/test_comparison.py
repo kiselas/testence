@@ -42,6 +42,7 @@ def attempt(
     mutation="",
     number="1",
     digest=DIGEST,
+    plan_id=None,
     order=None,
     pytest_node=None,
 ):
@@ -67,7 +68,7 @@ def attempt(
     w.bind_test(
         test,
         identity=identity,
-        plan={"digest": digest},
+        plan={"digest": digest, **({"id": plan_id} if plan_id else {})},
         claims=["save"],
         assertions=specs,
         plan_digest=digest,
@@ -293,7 +294,7 @@ def test_reject_ambiguous_proof(tmp_path, options):
 
 
 def test_incompatible_inputs_never_report_a_clean_comparison(tmp_path, capsys):
-    variants = [("x", {})]
+    variants: list[tuple[str, dict[str, str]]] = [("x", {})]
     a = replay(tmp_path, "a", variants)
     other = replay(tmp_path, "other", variants, project="other")
     control = replay(tmp_path, "control", variants, control={"name": "private-control"})

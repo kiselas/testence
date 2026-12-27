@@ -14,9 +14,10 @@ evaluates.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, NamedTuple
 
+from testence.assurance import ASSERTION_ORACLES
 from testence.contracts._validation import IDENTIFIER_RE
 from testence.identity import AttemptKey, attempt_coordinates
 from testence.variant_proof import Binding, VariantInventory
@@ -132,6 +133,7 @@ class ProofAttempt:
     variant_id: str
     required_ids: dict[str, set[str]]
     failed_ids: dict[str, set[str]]
+    oracles: dict[tuple[str, str], str] = field(default_factory=dict)
 
     def binding(self, claim: str) -> Binding:
         return Binding(self.project_id, self.plan_id, self.case_id, self.variant_id, claim)
@@ -176,11 +178,24 @@ def iter_proof_attempts(run: LoadedRun) -> Iterable[ProofAttempt]:
         key = _test_key(test)
         start = starts.get(key, {})
         required: dict[str, set[str]] = {}
+        oracles: dict[tuple[str, str], str] = {}
         for item in start.get("assertions") or ():
-            if isinstance(item, Mapping) and item.get("required", True) and item.get("claim_id"):
-                ids = required.setdefault(str(item["claim_id"]), set())
-                if item.get("id"):
-                    ids.add(str(item["id"]))
+            if not isinstance(item, Mapping) or not item.get("claim_id"):
+                continue
+            claim = str(item["claim_id"])
+            aid = item.get("id")
+            oracle = item.get("oracle")
+            if (
+                isinstance(aid, str)
+                and aid
+                and isinstance(oracle, str)
+                and oracle in ASSERTION_ORACLES
+            ):
+                oracles[claim, aid] = oracle
+            if item.get("required", True):
+                ids = required.setdefault(claim, set())
+                if aid:
+                    ids.add(str(aid))
         yield ProofAttempt(
             nodeid=test.nodeid,
             assurance=test.assurance,
@@ -195,6 +210,7 @@ def iter_proof_attempts(run: LoadedRun) -> Iterable[ProofAttempt]:
             variant_id=test.variant_id,
             required_ids=required,
             failed_ids=failed.get(key, {}),
+            oracles=oracles,
         )
 
 
@@ -202,24 +218,44 @@ def _repeated(test: Test) -> bool:
     return bool(test.reruns or test.flaky or test.rerun)
 
 
-def _pair_outcome(
-    claim: str, green: ProofAttempt, negative: ProofAttempt | None
-) -> tuple[str, str]:
+class _Pair(NamedTuple):
+    outcome: str
+    reason: str
+    required_failures: frozenset[str] = frozenset()
+
+
+def _pair_outcome(claim: str, green: ProofAttempt, negative: ProofAttempt | None) -> _Pair:
     """Outcome and a one-line reason for one test of ``G`` against one negative run."""
     if negative is None:
-        return "inconclusive", "the test did not run with the control"
+        return _Pair("inconclusive", "the test did not run with the control")
     if (negative.test_digest, negative.plan_digest) != (green.test_digest, green.plan_digest):
-        return "stale", "the test or its plan changed between the green and the negative run"
+        return _Pair("stale", "the test or its plan changed between the green and the negative run")
+    if negative.binding(claim) != green.binding(claim):
+        return _Pair("stale", "the project, plan, case or variant changed for this test")
     if negative.repeated:
-        return "inconclusive", "the test was repeated in the negative run"
+        return _Pair("inconclusive", "the test was repeated in the negative run")
     if negative.assurance == "violated":
         if claim in negative.failed_claims:
-            return "proven", "an assertion bound to the claim failed with the control active"
+            # Assurance checks the observed oracle against its own run's declaration.
+            # Equal digests cannot repair a disagreement between the two inventories.
+            matching = frozenset(
+                aid
+                for aid in negative.failed_ids[claim]
+                if (oracle := green.oracles.get((claim, aid))) is not None
+                and oracle == negative.oracles.get((claim, aid))
+            )
+            if not matching:
+                return _Pair("stale", "no failed assertion retained its claim, ID and oracle kind")
+            return _Pair(
+                "proven",
+                "an assertion bound to the claim failed with the control active",
+                matching & green.required_ids[claim] & negative.required_ids.get(claim, set()),
+            )
         failed = ", ".join(sorted(negative.failed_claims)) or "none"
-        return "wrong_reason", f"the test failed on other claims: {failed}"
+        return _Pair("wrong_reason", f"the test failed on other claims: {failed}")
     if negative.assurance == "verified":
-        return "stayed_green", "every assertion passed with the control active"
-    return "inconclusive", f"assurance in the negative run was {negative.assurance}"
+        return _Pair("stayed_green", "every assertion passed with the control active")
+    return _Pair("inconclusive", f"assurance in the negative run was {negative.assurance}")
 
 
 def collateral_report(run: LoadedRun, control: Control) -> dict[str, Any]:
@@ -262,7 +298,7 @@ def _best(observed: set[str]) -> str:
 
 
 def _variant_outcome(
-    claim: str, green: ProofAttempt, negative: ProofAttempt | None, outcome: str
+    claim: str, green: ProofAttempt, negative: ProofAttempt | None, pair: _Pair
 ) -> str:
     if (
         negative is None
@@ -271,15 +307,9 @@ def _variant_outcome(
         or not green.plan_digest
     ):
         return "inconclusive"
-    if negative.binding(claim) != green.binding(claim):
-        return "stale"
-    if outcome == "proven" and not (
-        green.required_ids[claim]
-        & negative.required_ids.get(claim, set())
-        & negative.failed_ids.get(claim, set())
-    ):
+    if pair.outcome == "proven" and not pair.required_failures:
         return "wrong_reason"
-    return outcome
+    return pair.outcome
 
 
 class _AttemptIndex:
@@ -327,23 +357,19 @@ def evaluate_negative_proof(
             evidence = claims.setdefault(claim, {"evidence": []})["evidence"]
             for run_id, active, attempts, targets in by_claim.get(claim, []):
                 negative = attempts.match(attempt, claim)
-                outcome, reason = _pair_outcome(claim, attempt, negative)
+                pair = _pair_outcome(claim, attempt, negative)
                 if allowed is not None and active.name not in allowed:
                     excluded.setdefault(key, set()).add(active.name)
                 else:
-                    result = _variant_outcome(claim, attempt, negative, outcome)
+                    result = _variant_outcome(claim, attempt, negative, pair)
                     outcomes.setdefault(key, set()).add(result)
-                    if negative and result == "proven":
-                        failed.setdefault(key, set()).update(
-                            negative.failed_ids[claim]
-                            & attempt.required_ids[claim]
-                            & negative.required_ids[claim]
-                        )
+                    if result == "proven":
+                        failed.setdefault(key, set()).update(pair.required_failures)
                 collateral = sorted(negative.failed_claims - targets) if negative else []
                 evidence.append(
                     {
-                        "outcome": outcome,
-                        "reason": reason,
+                        "outcome": pair.outcome,
+                        "reason": pair.reason,
                         "test": attempt.nodeid,
                         "run_id": run_id,
                         "control": active.name,
