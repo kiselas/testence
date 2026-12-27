@@ -562,6 +562,23 @@ the first 4,096 distinct keys of up to 1,024 characters combined.
 `omitted_steps` counts excluded successful observations including malformed
 labels, mismatched bindings and new keys after the cap.
 
+`testence timing BEFORE AFTER --top 5` also ranks `step_changes` by absolute
+change in exclusive milliseconds. A positive delta means a slower step in
+AFTER. Direct child time is subtracted before ranking, even when neither
+step made its run's top list. Use the source line and both worker/sequence
+pairs to locate the corresponding `step.end` records. The Python entry
+point is `timing.compare_runs(before, after, profile_limit=5)`.
+
+`matched` includes ties. Compare it to `before_ok` and `after_ok` for
+coverage. Only unique successful positions with the same project, test,
+case, variant, step, revisions, source line, nesting depth, child count,
+sanitized labels and operation identity qualify. Labels longer than 1,024
+characters combined, recorded weakenings and missing details can exclude
+positions. Ambiguous attempts, broken pairing or more than 250,000
+positions per run withhold the section. These are local diagnostics.
+Matching positions in a failed run do not establish equal work or a
+speedup. Check the separate workload verdict.
+
 `profile.preparation` groups browser timings by `scope` (`test` or `worker`),
 `phase` and `nested_in`. For example, `page.create`, `page.emulation`,
 `motion.script`, `page.observers` and `trace.start` are already included in

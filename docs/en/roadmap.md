@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-434 · Changes in individual step time
+
+[Run comparison](../audits/2026-12-23/playwright-diagnostics/step-changes.md) in `testence timing A B`
+ranks changes before trimming. Verified all 20 top results in four
+archived pairs. Next separate application readiness and selector
+resolution on CORE-460 s10. 95.47% of click time preceded the first
+attempt across six runs.
+
 ## S8-433 · Brief states after a click
 
 [Transient controls](../audits/2026-12-23/playwright-diagnostics/pulse.md) compare the current schedule

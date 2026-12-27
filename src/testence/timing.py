@@ -48,7 +48,11 @@ class TestTiming:
 
 
 def load(
-    run_dir: Path | str, *, profile_limit: int = 15, include_workload: bool = False
+    run_dir: Path | str,
+    *,
+    profile_limit: int = 15,
+    include_workload: bool = False,
+    _repeated: RepeatedSteps | None = None,
 ) -> dict[str, Any]:
     """Load one run. Request workload checks on both sides of a comparison."""
     from testence.evidence.reconcile import _reconcile
@@ -87,7 +91,7 @@ def load(
             tests[key] = TestTiming(key)
         return tests[key]
 
-    repeated = RepeatedSteps()
+    repeated = _repeated if _repeated is not None else RepeatedSteps()
     fingerprints = FingerprintReads()
     profiler = Profiler(profile_limit, repeated=repeated, fingerprints=fingerprints)
     for event in events:
@@ -197,6 +201,21 @@ def load(
     }
 
 
+def compare_runs(
+    first: Path | str, second: Path | str, *, profile_limit: int = 15
+) -> dict[str, Any]:
+    """Compare two saved runs without exporting the intermediate step identities."""
+    from .timing_changes import ComparedSteps, changes
+
+    before, after = ComparedSteps(), ComparedSteps()
+    document = compare(
+        load(first, profile_limit=profile_limit, include_workload=True, _repeated=before),
+        load(second, profile_limit=profile_limit, include_workload=True, _repeated=after),
+    )
+    document["step_changes"] = changes(before, after, document, profile_limit)
+    return document
+
+
 def compare(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
     """Test by test, what the second run took compared with the first."""
     from testence.timing_workload import comparison
@@ -304,6 +323,10 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
             lines.append(
                 f"  {shown:>9}  {_s(row['before_ms'])} -> {_s(row['after_ms'])}  {row['test']}"
             )
+        if step_changes := document.get("step_changes"):
+            from .timing_changes import render_changes
+
+            lines.extend(render_changes(step_changes, top))
         if current := document.get("profiles", {}).get("after"):
             lines.extend(render_profile(current, top=top))
         lines.extend(render_repeats(after.get("repeated_steps", {}), top))

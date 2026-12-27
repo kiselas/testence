@@ -849,13 +849,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(load_aggregate(args.run_dir), separators=(",", ":")))
                 return 0
             limit = max(1, args.top)
-            document = timing.load(
-                args.run_dir, profile_limit=limit, include_workload=args.other is not None
+            document = (
+                timing.compare_runs(args.run_dir, args.other, profile_limit=limit)
+                if args.other is not None
+                else timing.load(args.run_dir, profile_limit=limit)
             )
-            if args.other is not None:
-                document = timing.compare(
-                    document, timing.load(args.other, profile_limit=limit, include_workload=True)
-                )
         except (OSError, ValueError) as exc:
             print(f"timing failed: {exc}", file=sys.stderr)
             return 2
