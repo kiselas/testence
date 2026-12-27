@@ -183,7 +183,7 @@ On a successful step, `step.end.fingerprint_read_us` records whole
 microseconds in a separate `engine.element_fingerprint` call, including an
 empty or failed diagnostic returned by the adapter. The clock stops before
 the store update. It excludes the action itself. The field is absent for
-a stored baseline, a table snapshot supplied by the assertion, steps
+a stored baseline, a table or field snapshot supplied by the assertion, steps
 without a target, failed actions and older events. A measured zero is valid.
 This diagnostic never changes the verdict.
 
@@ -193,6 +193,14 @@ the built-in Playwright fingerprint skips reading the element's
 edited content and option labels from that field. The DSL also clears
 it for adapters. Value comparisons and rendered cell checks still read
 the data they require. Use a bound value check for the form result.
+
+With `every-green`, a bound Playwright `expect_value` can collect a private
+fingerprint in the same browser evaluation that confirms a single visible
+field with the exact expected value. This diagnostic describes that field
+even if the UI replaces it while the assertion event is written. A failed
+diagnostic does not trigger a second lookup. The comparison and delivery
+of the result share the existing deadline. Tracing, a custom fingerprint
+hook and `once` retain the separate read policy.
 
 An unbound `expect_value` now omits the expected value from the generated
 intent and wait detail. Its own failure event omits the driver preview.

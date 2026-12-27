@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-445 · Same-sample visible field diagnostics
+
+[612 bound checks](../audits/2026-12-23/playwright-diagnostics/field-sample.md)
+spent 1.869 s of 10.108 s on separate fingerprint commands. Playwright
+can return the fingerprint of the confirmed field during the successful
+poll. Timeouts and pending polls remain. Live latency checks are pending.
+
 ## S8-444 · Focused case reference
 
 [Case inventory](../audits/2026-12-23/playwright-diagnostics/inventory-case.md)

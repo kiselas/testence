@@ -29,7 +29,12 @@ from testence.engine import (
     require_capabilities,
     secondary_waits,
 )
-from testence.engine._fingerprint import FingerprintFailure, private_target
+from testence.engine._fingerprint import (
+    FieldSample,
+    FingerprintFailure,
+    field_sample,
+    private_target,
+)
 from testence.engine.conditions import validate_network_wait
 from testence.engine.protocol import NetworkCaptureError, network_incomplete
 from testence.evidence import EvidenceWriter
@@ -135,7 +140,7 @@ class _EngineOperation:
     ticks: int | str | None = None
     preset: bool | None = None
     by: str | None = None
-    # A table supplies its text-free fingerprint in the exact same sample.
+    # A table or visible field can supply its fingerprint in the exact same sample.
     # Never carry it to another step or serialize it as operation metadata.
     snapshot: dict[str, Any] | None = None
 
@@ -830,6 +835,15 @@ class Actions:
                 actual["unique"] = True
 
             def observe() -> None:
+                if method == "expect_value" and self.fingerprints == "every-green":
+                    sample = FieldSample(self.engine, target)
+                    token = field_sample.set(sample)
+                    try:
+                        check()
+                    finally:
+                        field_sample.reset(token)
+                    operation.snapshot = sample.snapshot
+                    return
                 button_state = method in ("expect_enabled", "expect_disabled")
                 if button_state:
                     self.engine.expect_visible(target)

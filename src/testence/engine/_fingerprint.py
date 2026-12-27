@@ -1,11 +1,24 @@
 """Pass a diagnostic failure to the DSL without retaining browser data."""
 
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any, Literal
 
 # Preserve the one-argument Engine contract, including wrappers forwarding
 # the current target. A nested diagnostic for another target is independent.
 private_target: ContextVar[object | None] = ContextVar("private_fingerprint_target", default=None)
+
+
+@dataclass(slots=True)
+class FieldSample:
+    """Destination for one bound check, never shared with a subsequent step."""
+
+    engine: object
+    target: object
+    snapshot: dict[str, Any] | None = None
+
+
+field_sample: ContextVar[FieldSample | None] = ContextVar("field_sample", default=None)
 
 
 class CandidateScanFailure(list[dict[str, Any]]):

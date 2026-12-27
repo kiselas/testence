@@ -57,7 +57,7 @@ from testence.engine.playwright_wait import (
 )
 from testence.engine.rendered_text import SELECTOR, rendered_text, text_collection
 
-from ._fingerprint import CandidateScanFailure, FingerprintFailure, private_target
+from ._fingerprint import CandidateScanFailure, FingerprintFailure, field_sample, private_target
 from .capabilities import Capability
 from .conditions import validate_network_wait
 from .native_routes import NativeRoutes
@@ -2294,7 +2294,7 @@ class PlaywrightCdpEngine(Engine):
 
     # One snapshot per poll. A separate visibility check can refer to an earlier
     # field and allow a hidden replacement to supply the value. Only a verdict
-    # crosses back into the diagnostics, never the contents of the field.
+    # and optionally a text-free fingerprint cross back, never the field contents.
     _VISIBLE_VALUE = """(nodes, expected) => {
         if (nodes.length !== 1) return nodes.length ? "ambiguous" : "missing";
         const el = nodes[0];
@@ -2332,6 +2332,20 @@ class PlaywrightCdpEngine(Engine):
     ) -> None:
         """Check exact value and visibility together, preserving strict locator semantics."""
         timeout = timeout_ms or self.timeout_ms
+        sample = field_sample.get()
+        if (
+            sample is not None
+            and sample.engine is self
+            and sample.target is target
+            and not self._tracing
+            # Preserve custom diagnostics and adapters that wrap the hook.
+            and getattr(self.element_fingerprint, "__func__", None)
+            is PlaywrightCdpEngine.element_fingerprint
+        ):
+            script = self._VISIBLE_VALUE_SAMPLE
+        else:
+            sample = None
+            script = self._VISIBLE_VALUE
 
         def check(deadline: float) -> None:
             locator = self._locate(target)
@@ -2342,9 +2356,28 @@ class PlaywrightCdpEngine(Engine):
                 # after lookup or the previous browser pause consumed the budget.
                 if timeout > 0 and time.monotonic() >= deadline:
                     raise AssertionError(f"visible field value not confirmed ({status})")
-                status = locator.evaluate_all(self._VISIBLE_VALUE, value)
-                if status == "matched":
+                result = locator.evaluate_all(script, value)
+                if (
+                    sample is not None
+                    and isinstance(result, list)
+                    and len(result) == 2
+                    and result[0] == "matched"
+                ):
+                    sample.snapshot = self._field_fingerprint(result[1], locator, target)
                     return
+                if result == "matched" and sample is None:
+                    return
+                if result not in (
+                    "ambiguous",
+                    "unsupported",
+                    "unknown frame",
+                    "hidden frame",
+                    "hidden",
+                    "missing",
+                    "different",
+                ):
+                    raise RuntimeError("invalid visible field observation")
+                status = result
                 if status == "ambiguous":
                     raise AssertionError("multiple controls match the target")
                 if status == "unsupported":
@@ -2359,6 +2392,25 @@ class PlaywrightCdpEngine(Engine):
                 index += 1
 
         self._assert_state("expect_value", target.describe(), timeout, check)
+
+    def _field_fingerprint(self, value: Any, locator: Locator, target: Target) -> dict[str, Any]:
+        if value is False:
+            return FingerprintFailure()
+        if value is None:
+            return {}
+        if (
+            not isinstance(value, dict)
+            or not self._valid_fingerprint(value)
+            or value["text"] != ""
+            or value["tag"] not in ("input", "select", "textarea")
+            or (
+                target.kind == "testid"
+                and is_default_test_id(locator, target.value)
+                and value["testid"] != target.value
+            )
+        ):
+            return FingerprintFailure(invalid=True)
+        return value
 
     def input_value(self, target: Target) -> str:
         with self._timed("input_value", target.describe()):
@@ -3521,6 +3573,34 @@ class PlaywrightCdpEngine(Engine):
         const snapshot = (__FINGERPRINT__)(el, omitText);
         return el.isConnected && el.ownerDocument === document ? snapshot : null;
     }""".replace("__FINGERPRINT__", _FINGERPRINT_FN)
+    # Only a successful visible-value comparison needs a diagnostic. Inspect
+    # the exact node before yielding back to the page. A failed diagnostic
+    # never triggers a second lookup that could describe a replacement.
+    # evaluate_all runs in the page world. Keep instance getters (including
+    # ones that mirror private field data) out of the diagnostic attributes.
+    _VISIBLE_VALUE_SAMPLE = """(nodes, expected) => {
+        const status = (__CHECK__)(nodes, expected);
+        if (status !== "matched") return status;
+        try {
+            const el = nodes[0];
+            const read = (proto, key) =>
+                Object.getOwnPropertyDescriptor(proto, key).get.call(el);
+            const attr = key => Element.prototype.getAttribute.call(el, key);
+            const input = el instanceof HTMLInputElement;
+            const snapshot = (__FINGERPRINT__)({
+                tagName: read(Element.prototype, 'tagName'),
+                type: input ? read(HTMLInputElement.prototype, 'type') : undefined,
+                get list() { return read(HTMLInputElement.prototype, 'list'); },
+                getAttribute: attr,
+                id: attr('id'),
+                classList: read(Element.prototype, 'classList'),
+            }, true);
+            const current = el.isConnected && el.ownerDocument === document;
+            return [status, current ? snapshot : null];
+        } catch {
+            return [status, false];
+        }
+    }""".replace("__CHECK__", _VISIBLE_VALUE).replace("__FINGERPRINT__", _FINGERPRINT_FN)
     _FIRST_FINGERPRINT = (
         f"elements => elements.length ? ({_CURRENT_FINGERPRINT})(elements[0]) : null"
     )
