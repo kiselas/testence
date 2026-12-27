@@ -21,6 +21,19 @@ _SIMPLE_CSS = re.compile(
 )
 
 
+def is_field_css(locator: Locator, selector: str, scope: str | None) -> bool:
+    """One native compound, optionally under one native compound locator."""
+    if _driver_version != "1.62.0" or type(locator) is not Locator:
+        return False
+    if not re.fullmatch(_COMPOUND, selector):
+        return False
+    if scope is not None:
+        if not re.fullmatch(_COMPOUND, scope):
+            return False
+        selector = f"{scope} >> {selector}"
+    return getattr(getattr(locator, "_impl_obj", None), "_selector", None) == selector
+
+
 def is_simple_css(locator: Locator, value: str) -> bool:
     """A native compound with at most one exact attribute and one class or ID ancestor."""
     return (

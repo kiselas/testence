@@ -207,3 +207,35 @@ def test_live_visibility_filter_matches_scope_in_shadow_and_excludes_hidden_ance
         assert filtered.count() == 0
     finally:
         engine.stop()
+
+
+@pytest.mark.parametrize(
+    ("selector", "scope", "allowed"),
+    [
+        ("input.qty", None, True),
+        ("#qty", "section.panel", True),
+        (".n.amount", "form#order.ready", True),
+        ("input[type=text]", None, False),
+        ('input[type="text"]', None, False),
+        ("input:visible", None, False),
+        ("input", ":scope", False),
+        ("input", ".row .cell", False),
+        ("input", "", False),
+        ("input,textarea", None, False),
+        ("input", "a >> b", False),
+        ("input >> nth=1", None, False),
+        ("#row input", None, False),
+        ("css=input", None, False),
+    ],
+)
+def test_atomic_field_needs_the_exact_native_compound(
+    candidate, monkeypatch, selector, scope, allowed
+):
+    path = selector if scope is None else f"{scope} >> {selector}"
+    candidate._impl_obj._selector = path
+    assert playwright_wait.is_field_css(candidate, selector, scope) is allowed
+    candidate._impl_obj._selector = path + " >> nth=0"
+    assert not playwright_wait.is_field_css(candidate, selector, scope)
+    candidate._impl_obj._selector = path
+    monkeypatch.setattr(playwright_wait, "_driver_version", "other")
+    assert not playwright_wait.is_field_css(candidate, selector, scope)

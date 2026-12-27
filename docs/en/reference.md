@@ -69,13 +69,16 @@ three states, assert `aria-checked` explicitly to distinguish `false` from
 `mixed`. Verify the visible outcome separately.
 
 A bound `ex.expect_value` checks the native value of one visible control.
-For a direct `Target("testid", "receipt")` on the main page with a standard,
-unescaped `data-testid`, Playwright 1.62.0 resolves matches and checks the
-value in one browser evaluation. A second match, even hidden or inside an
-open shadow root, makes the target ambiguous. Other versions, frames,
-custom attributes, `within`, `nth` and other locator kinds retain Playwright
-selection followed by a separate callback. A DOM update between those two
-operations can invalidate the selection. No single read proves stability.
+On the main page with Playwright 1.62.0, Testence resolves matches and checks
+the value in one browser evaluation for a direct, unescaped standard
+`data-testid` or simple CSS such as `input.qty`. CSS can have one simple
+`within` scope, as in `Target("css", "input.qty", within=Target("css", "section.panel"))`.
+These selectors use only a tag, ID or classes with simple ASCII identifiers.
+A second match in scope, even hidden or inside an open shadow root, makes
+the target ambiguous. Other versions, frames, custom attributes, `nth` and
+other locators retain Playwright selection followed by a separate callback.
+A DOM update between the two can invalidate the selection. No single read
+proves stability.
 
 `ex.expect_enabled` and `ex.expect_disabled` use strict native state
 reads with shorter intervals at the start of the state wait. The native

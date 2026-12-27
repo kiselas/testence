@@ -48,6 +48,7 @@ from testence.engine import outcome_snapshot
 from testence.engine.playwright_wait import (
     has_fixed_visibility_backoff,
     is_default_test_id,
+    is_field_css,
     is_scan_css,
     is_simple_css,
     visible_only,
@@ -2178,6 +2179,31 @@ class PlaywrightCdpEngine(Engine):
         return (__CHECK__)(nodes, expected);
     }""".replace("__CHECK__", _VISIBLE_VALUE)
 
+    # A CSS scope is a strict ancestor. A host in that scope makes the
+    # whole shadow tree eligible. Visit each root once even for nested
+    # matching containers, as Playwright deduplicates their descendants.
+    _VISIBLE_CSS_VALUE = """([selector, scope, expected]) => {
+        const shadow = Object.getOwnPropertyDescriptor(Element.prototype, "shadowRoot").get;
+        const parent = Object.getOwnPropertyDescriptor(Node.prototype, "parentElement").get;
+        const inside = el => el && Element.prototype.closest.call(el, scope);
+        const roots = [[document, !scope]];
+        const nodes = [];
+        while (roots.length) {
+            const [root, scoped] = roots.pop();
+            const api = root === document ? Document.prototype : DocumentFragment.prototype;
+            for (const el of api.querySelectorAll.call(root, selector)) {
+                if (!scoped && !inside(parent.call(el))) continue;
+                if (nodes.length) return "ambiguous";
+                nodes.push(el);
+            }
+            for (const el of api.querySelectorAll.call(root, "*")) {
+                const child = shadow.call(el);
+                if (child) roots.push([child, scoped || !!inside(el)]);
+            }
+        }
+        return (__CHECK__)(nodes, expected);
+    }""".replace("__CHECK__", _VISIBLE_VALUE)
+
     def expect_visible_value(
         self, target: Target, value: str, timeout_ms: int | None = None
     ) -> None:
@@ -2187,18 +2213,33 @@ class PlaywrightCdpEngine(Engine):
         def check() -> None:
             deadline = time.monotonic() + timeout / 1000
             locator = self._locate(target)
+            main = self._scope is self._page and target.nth is None
+            scope = target.within
             direct = (
-                target.kind == "testid"
-                and target.within is None
-                and target.nth is None
-                and self._scope is self._page
+                main
+                and target.kind == "testid"
+                and scope is None
                 and is_default_test_id(locator, target.value)
+            )
+            css = (
+                main
+                and target.kind == "css"
+                and (
+                    scope is None
+                    or (scope.kind == "css" and scope.nth is None and scope.within is None)
+                )
+                and is_field_css(locator, target.value, scope.value if scope else None)
             )
             index = 0
             while True:
                 if direct:
                     status = self._require_page().evaluate(
                         self._VISIBLE_TEST_ID_VALUE, [target.value, value]
+                    )
+                elif css:
+                    status = self._require_page().evaluate(
+                        self._VISIBLE_CSS_VALUE,
+                        [target.value, scope.value if scope else None, value],
                     )
                 else:
                     status = locator.evaluate_all(self._VISIBLE_VALUE, value)

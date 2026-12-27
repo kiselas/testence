@@ -302,6 +302,7 @@ def test_late_answer_is_not_a_pass(observed, monkeypatch):
         return "matched"
 
     monkeypatch.setattr(cls, "evaluate_all", late)
+    monkeypatch.setattr(page, "evaluate", late)
     monkeypatch.setattr(ex.engine, "timeout_ms", 80)
     with pytest.raises(StepFailed):
         ex.expect_value(FIELD, "14", **BIND)
@@ -469,3 +470,90 @@ def test_visible_test_id_transport_failure_cannot_trigger_a_second_read(observed
     with pytest.raises(StepFailed):
         ex.expect_value(Target("testid", "receipt"), "filed", **BIND)
     assert calls == ["read"] and events[1]["outcome"] == "inconclusive"
+
+
+@pytest.mark.usefixtures("audited_binding")
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("change", ["duplicate", "renamed", "shadow"])
+def test_css_field_checks_the_current_match_set(observed, monkeypatch, scoped, change):
+    ex, events = observed
+    page = ex.engine.native_page()
+    page.set_content(
+        '<section class="panel"><input class="qty" value="draft"><div></div></section>'
+    )
+    scope = Target("css", "section.panel") if scoped else None
+    target = Target("css", "input.qty", within=scope)
+    cls = type(page.locator("input"))
+    original = cls.evaluate_all
+    evaluate = page.evaluate
+    updates = []
+
+    def change_field():
+        if updates:
+            return
+        updates.append(change)
+        evaluate(
+            """change => {
+            const field = document.querySelector("input");
+            if (change==="renamed") field.className="away";
+            else {
+                const other=field.cloneNode();
+                other.hidden=true;
+                if(change==="duplicate") field.after(other);
+                else document.querySelector("div").attachShadow({mode:"open"}).append(other);
+            }
+            field.value="filed";
+        }""",
+            change,
+        )
+
+    def split(locator, script, arg=None):
+        if script != ex.engine._VISIBLE_VALUE:
+            return original(locator, script, arg)
+        nodes = page.evaluate_handle(
+            "Array.from(document.querySelectorAll('section.panel input.qty'))"
+        )
+        try:
+            change_field()
+            return nodes.evaluate(script, arg)
+        finally:
+            nodes.dispose()
+
+    def atomic(script, arg=None):
+        if arg == ["input.qty", "section.panel" if scoped else None, "filed"]:
+            change_field()
+        return evaluate(script, arg)
+
+    monkeypatch.setattr(cls, "evaluate_all", split)
+    monkeypatch.setattr(page, "evaluate", atomic)
+    with pytest.raises(StepFailed):
+        ex.expect_value(target, "filed", **BIND)
+    assert updates == [change] and events[1]["outcome"] == "failed"
+
+
+@pytest.mark.usefixtures("audited_binding")
+@pytest.mark.parametrize("nested", [False, True])
+def test_css_field_counts_one_descendant_across_scope_boundaries(observed, nested):
+    ex, events = observed
+    page = ex.engine.native_page()
+    page.set_content(
+        '<input class="qty" value="other"><section class="panel"><section class="panel"></section></section>'
+    )
+    page.evaluate(
+        """nested=>{
+        const host=document.querySelector("section section");
+        let parent=host;
+        if(nested){
+            parent=host.attachShadow({mode:"open"});
+            parent.innerHTML='<div></div>';
+            parent=parent.firstChild.attachShadow({mode:"open"});
+        }
+        parent.innerHTML='<input class="qty" value="14">';
+        Object.defineProperty(parent.firstChild,"parentElement",{get:()=>null});
+    }""",
+        nested,
+    )
+    target = Target("css", "input.qty", within=Target("css", "section.panel"))
+    assert page.locator("section.panel").locator("input.qty").count() == 1
+    ex.expect_value(target, "14", **BIND)
+    assert events[1]["outcome"] == "passed"
