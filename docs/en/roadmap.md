@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-442 · Clock call identity
+
+[Clock review](../audits/2026-12-23/playwright-diagnostics/clock-scope.md)
+rejects changes in attempt type and explicit null identity fields.
+Seven archived CORE-341 attempts retained all 35 calls across two
+contexts per attempt. Execution of 29 controls remains pending.
+
 ## S8-441 · Assurance evaluation
 
 [Comparing 2,144 attempts](../audits/2026-12-23/playwright-diagnostics/verdict-cost.md)

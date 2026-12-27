@@ -63,7 +63,6 @@ _DIGEST_FIELDS = (
 )
 _STRING_IDENTITY = (*_ATTEMPT_IDENTITY, *_DIGEST_FIELDS)
 _IDENTITY = (*_STRING_IDENTITY, "parameters")
-_UI_IDENTITY = ("step", "attempt", *_IDENTITY)
 _identity_values = itemgetter(*_IDENTITY)
 _MISSING = object()
 
@@ -111,6 +110,7 @@ def clock_steps(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     completed: list[dict[str, Any]] = []
     pending = None
+    scope = None
     seen: set[str] = set()
     for event in events:
         op = event.get("operation")
@@ -136,16 +136,19 @@ def clock_steps(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if kind == "step.start":
             if step in seen:
                 raise ValueError("Duplicate clock step")
-            if completed and any(
-                completed[0].get(k) != event.get(k) for k in _UI_IDENTITY if k != "step"
-            ):
+            if scope is None:
+                if error := _scope_error(event):
+                    raise ValueError(error)
+                scope = attempt_scope(event)
+            elif attempt_scope(event) != scope:
                 raise ValueError("Mixed clock attempts")
             pending = event
             seen.add(step)
             continue
         if (
             pending is None
-            or any(pending.get(k) != event.get(k) for k in _UI_IDENTITY)
+            or pending.get("step") != step
+            or attempt_scope(event) != scope
             or pending.get("operation") != {**op, "dispatch": "not_called"}
             or op.get("dispatch") != "returned"
             or event.get("status") != "ok"

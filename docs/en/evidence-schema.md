@@ -344,8 +344,12 @@ in milliseconds or a short duration string), `clock_resume`,
 `clock_pause_at` and `clock_set_fixed_time`. Absolute dates are omitted from
 the operation object. Use a custom intent to keep dates out of step titles.
 `testence.assurance.clock_steps(events)` checks both ends of each call in
-one attempt and returns its starts in order. A failed or partial call raises
-`ValueError`. An empty result cannot establish that the app used real time.
+one attempt and returns its starts in order. All clock boundaries must share
+the same attempt identity. An attempt number is an integer or a string.
+Booleans and floats are invalid. Parameter keys and values must be strings.
+Consistently omitted legacy fields are allowed. Explicit nulls are invalid.
+A failed, partial or mismatched call raises `ValueError`. An empty result
+cannot establish that the app used real time.
 
 The opaque `browser_context` identifies an engine instance within one
 `Actions` object. It is recorded for clock calls, WebSocket gate events and
