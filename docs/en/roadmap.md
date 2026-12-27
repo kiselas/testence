@@ -1,5 +1,10 @@
 # Roadmap
 
+[S8-398](../audits/2026-12-23/collection-guard/visual-observation.md) · Screenshot assurance checks the pixel verdict,
+baseline binding and artifact references. Read 240 archived comparisons.
+Each of six NextDish runs has 22 failed assertions and one unmet
+prerequisite under current plan review. The 84 new cases await execution.
+
 [S8-397](../audits/2026-12-23/playwright-diagnostics/nested-fingerprint.md) · Button diagnostics in 414 of 3,708 click
 steps accounted for 23.7% of the time spent on post-click reads. The
 new query follows the marker through a matching container to its row.

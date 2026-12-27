@@ -320,6 +320,16 @@ claim/oracle bindings match, and plan/test/policy SHA-256 digests are current. A
 `violated`. This projection never rewrites immutable pytest status. Optional assertions
 do not increase the required denominator.
 
+For a completed `expect_screenshot`, the assertion needs a
+`testence/visual-comparison/1` result for the baseline digest in
+`expected`. The recorded outcome must agree with the changed pixel count
+and allowance. The reader checks the profile dimensions, bounds on the
+difference rectangle and references to expected, actual, stability and
+diff PNGs from one comparison. Inconsistent results are `unverified`.
+A raised capture error with an inconclusive observation remains
+`inconclusive`. This check never opens ledger paths. Verifying file bytes
+against the pack manifest and reviewing the baseline are separate steps.
+
 Expected-state observations record their classification, reason, read count and elapsed
 time. A bound operation records method/path, correlation or GraphQL identity, response
 status and matching request count. Reconciliation consumes the emitted assertion

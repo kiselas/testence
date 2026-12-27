@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from pathlib import Path
 from typing import Any
@@ -119,11 +120,102 @@ def capture_baseline(
     return digest(manifest)
 
 
-def _limits(channel: Any, pixels: Any) -> None:
+def _limits(channel: Any, pixels: Any) -> int:
+    """Validate both thresholds and return the permitted changed-pixel count."""
     if type(channel) is not int or not 0 <= channel < 255:
         raise ValueError("channel_tolerance must be an integer in 0..254")
     if type(pixels) is not int or not 0 <= pixels < MAX_PIXELS:
         raise ValueError("max_changed_pixels must be an integer below 8 million")
+    return pixels
+
+
+def _digest_field(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch("sha256:[0-9a-f]{64}", value) is not None
+
+
+def _artifacts_valid(artifacts: Any, changed: int) -> bool:
+    names = ("expected", "actual", "stability", "diff")
+    if not isinstance(artifacts, dict) or artifacts.keys() != set(names):
+        return False
+    prefix = None
+    for name in names:
+        entry = artifacts[name]
+        if not isinstance(entry, dict) or not _digest_field(entry.get("digest")):
+            return False
+        path = entry.get("path")
+        if not isinstance(path, str) or not re.fullmatch(
+            rf"visual-[0-9a-f]{{32}}-{name}\.png", path
+        ):
+            return False
+        current = path.removesuffix(f"-{name}.png")
+        if prefix is not None and current != prefix:
+            return False
+        prefix = current
+    # Equal PNG bytes imply equal pixels. Different encodings need not
+    # have equal bytes even when their decoded pixels are identical.
+    return not changed or all(
+        artifacts[name]["digest"] != artifacts["expected"]["digest"]
+        for name in ("actual", "stability")
+    )
+
+
+def _bbox_valid(box: Any, changed: int, total: int) -> bool:
+    if not changed:
+        return box is None
+    if not isinstance(box, (list, tuple)) or len(box) != 4 or any(type(n) is not int for n in box):
+        return False
+    left, top, right, bottom = box
+    if not (0 <= left < right <= total and 0 <= top < bottom <= total):
+        return False
+    area = (right - left) * (bottom - top)
+    return right * bottom <= total and changed <= area and (changed != 1 or area == 1)
+
+
+def observation_error(expected: Any, actual: Any, outcome: str) -> str | None:
+    """Validate a comparison receipt without opening a path from the ledger."""
+    if outcome == "inconclusive":
+        if (
+            isinstance(actual, dict)
+            and actual.keys() == {"error"}
+            and isinstance(actual["error"], str)
+        ):
+            return None
+        return "missing screenshot error observation"
+    if (
+        not isinstance(expected, dict)
+        or expected.keys() != {"baseline_digest"}
+        or not _digest_field(expected["baseline_digest"])
+        or not isinstance(actual, dict)
+        or actual.get("schema") != "testence/visual-comparison/1"
+        or actual.get("baseline_digest") != expected["baseline_digest"]
+        or actual.get("outcome") != outcome
+        or "error" in actual
+    ):
+        return "missing or conflicting screenshot comparison"
+    profile = actual.get("profile")
+    if not isinstance(profile, dict) or any(
+        type(profile.get(k)) is not int or profile[k] <= 0 for k in ("width", "height")
+    ):
+        return "invalid screenshot profile"
+    changed = actual.get("changed_pixels")
+    total = actual.get("total_pixels")
+    try:
+        limit = _limits(actual.get("channel_tolerance"), actual.get("max_changed_pixels"))
+    except ValueError:
+        return "invalid screenshot limits"
+    if (
+        type(total) is not int
+        or type(changed) is not int
+        or not 0 <= changed <= total <= MAX_PIXELS
+        or limit >= total
+        or outcome != ("passed" if changed <= limit else "failed")
+        or "changed_bbox" not in actual
+        or not _bbox_valid(actual["changed_bbox"], changed, total)
+    ):
+        return "inconsistent screenshot pixel result"
+    if not _artifacts_valid(actual.get("artifacts"), changed):
+        return "invalid screenshot artifact references"
+    return None
 
 
 def compare_baseline(
@@ -151,7 +243,7 @@ def compare_baseline(
     baseline_bytes = _bytes(baseline / "baseline.png")
     if "sha256:" + hashlib.sha256(baseline_bytes).hexdigest() != document.get("image_digest"):
         raise VisualUnavailable("baseline image digest mismatch")
-    _limits(document.get("channel_tolerance"), document.get("max_changed_pixels"))
+    limit = _limits(document.get("channel_tolerance"), document.get("max_changed_pixels"))
     output.mkdir(parents=True, exist_ok=True)
     prefix = "visual-" + uuid.uuid4().hex
     paths = {
@@ -165,7 +257,7 @@ def compare_baseline(
     expected, actual = _image(paths["expected"]), _image(paths["actual"])
     if expected.size != actual.size:
         raise VisualUnavailable("screenshot dimensions differ within the same declared profile")
-    if document["max_changed_pixels"] >= expected.width * expected.height:
+    if limit >= expected.width * expected.height:
         raise VisualUnavailable("pixel allowance would ignore the entire viewport")
     channels = ImageChops.difference(expected, actual).split()
     maximum = channels[0]
@@ -179,11 +271,11 @@ def compare_baseline(
     overlay.save(paths["diff"])
     result = {
         "schema": "testence/visual-comparison/1",
-        "outcome": "passed" if changed <= document["max_changed_pixels"] else "failed",
+        "outcome": "passed" if changed <= limit else "failed",
         "baseline_digest": baseline_digest,
         "profile": profile,
         "channel_tolerance": tolerance,
-        "max_changed_pixels": document["max_changed_pixels"],
+        "max_changed_pixels": limit,
         "changed_pixels": changed,
         "total_pixels": expected.width * expected.height,
         "changed_bbox": mask.getbbox(),

@@ -300,6 +300,15 @@ digests плана, теста и policy актуальны. Обычный `pas
 `inconclusive`, failed assertion — `violated`. Эта проекция не меняет неизменяемый
 pytest status. Optional assertions не увеличивают required denominator.
 
+Для завершённой проверки `expect_screenshot` нужен результат
+`testence/visual-comparison/1` с тем же идентификатором эталона,
+что и в `expected`. Исход должен соответствовать числу изменённых
+пикселей и допуску. При чтении проверяются размеры в профиле, границы
+области различий и ссылки на четыре PNG одного сравнения. Противоречия
+дают `unverified`. Если получить снимок не удалось и записана ошибка,
+исход остаётся `inconclusive`. Проверка не открывает пути из журнала.
+Сверка файлов с манифестом пакета и приёмка эталона выполняются отдельно.
+
 Expected-state observation записывает classification, причину, число reads и elapsed
 time. Связанная operation содержит method/path, correlation или GraphQL identity,
 response status и число совпавших requests. Reconciliation использует outcome

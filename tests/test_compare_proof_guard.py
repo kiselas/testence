@@ -10,6 +10,7 @@ from testence.evidence import EvidenceWriter
 from testence.together import expected_ui, observed_ui
 from testence.variant_comparison import compare_all, compare_variants
 from tests.test_combined_comparison import bound, cli
+from tests.test_visual_observations import receipt
 
 
 def replay(tmp_path, monkeypatch, name, variants, *, mode=None):
@@ -75,9 +76,9 @@ def replay(tmp_path, monkeypatch, name, variants, *, mode=None):
                 if kind == "step.start":
                     data["target"] = None
                 if kind == "assertion":
-                    data["expected"] = {
-                        "baseline_digest": "private-digest-" + str(change == "shot-changed")
-                    }
+                    pin = "sha256:" + ("a" if change == "shot-changed" else "b") * 64
+                    data["expected"] = {"baseline_digest": pin}
+                    data["actual"] = receipt(pin=pin)
             if change == "message":
                 if kind == "step.start":
                     data["target"] = "private-result"

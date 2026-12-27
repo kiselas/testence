@@ -488,7 +488,11 @@ def _ui_steps(
                         continue
                 elif declared:
                     continue
-            if method != "expect_screenshot":
+            if method == "expect_screenshot":
+                from .visual import observation_error
+
+                reason = observation_error(expected, check.get("actual"), outcome)
+            else:
                 if (
                     not isinstance(start.get("target"), str)
                     or not start["target"]
@@ -499,12 +503,12 @@ def _ui_steps(
                 reason = _result_error(
                     method, expected, check.get("actual"), outcome == "passed", planned=planned
                 )
-                if reason:
-                    if rejected is not None:
-                        rejected[aid] = reason
-                    if destination is interrupted:
-                        destination[aid] = start
-                    continue
+            if reason:
+                if rejected is not None:
+                    rejected[aid] = reason
+                if destination is interrupted:
+                    destination[aid] = start
+                continue
             destination[aid] = start
     return steps
 

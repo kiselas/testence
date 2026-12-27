@@ -4,7 +4,13 @@ import pytest
 
 from testence.dsl.steps import Actions, StepFailed
 from testence.evidence import EvidenceWriter
-from testence.visual import VisualUnavailable, capture_baseline, compare_baseline, digest
+from testence.visual import (
+    VisualUnavailable,
+    capture_baseline,
+    compare_baseline,
+    digest,
+    observation_error,
+)
 
 Image = pytest.importorskip("PIL.Image")
 
@@ -41,6 +47,7 @@ def test_visual_detects_local_defect_and_restoration_without_changing_baseline(t
     result = compare_baseline(engine, baseline, tmp_path / "red", baseline_digest=pinned)
     assert result["outcome"] == "failed"
     assert result["changed_pixels"] == 1
+    assert observation_error({"baseline_digest": pinned}, result, "failed") is None
     assert result["changed_bbox"] == (12, 9, 13, 10)
     for artifact in result["artifacts"].values():
         assert digest(tmp_path / "red" / artifact["path"]) == artifact["digest"]
@@ -168,6 +175,8 @@ def test_live_viewport_survives_session_reset_and_detects_css_only_defect(tmp_pa
                 )
             rows = [json.loads(line) for line in writer.path.read_text().splitlines()]
             assert next(row for row in rows if row["kind"] == "assertion")["outcome"] == "failed"
+            check = next(row for row in rows if row["kind"] == "assertion")
+            assert observation_error(check["expected"], check["actual"], check["outcome"]) is None
     finally:
         engine.stop()
 
