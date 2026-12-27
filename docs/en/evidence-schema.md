@@ -507,6 +507,13 @@ artifact before a patch can be treated as reviewable.
 
 ## `/1` compatibility
 
+Only a physical `testence/1` record acquires `source_schema` during import.
+A top-level `source_schema` in a `testence/2` record is invalid, even if null.
+Nested payloads may use that name. A run with any current record requires
+a manifest. Its run and project IDs must be strings and each ledger's
+`bytes` must be a JSON integer matching the file size. A size written as
+`42.0` fails even if the digest matches.
+
 Readers accept `testence/1`, normalize legacy status spellings and retain unknown
 fields. Missing identity and proof are marked `legacy`/`unknown` and assurance remains
 `unverified`; the adapter never invents successful proof. Writers emit only `/2`.

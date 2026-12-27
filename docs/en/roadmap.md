@@ -1,5 +1,12 @@
 # Roadmap
 
+## [S8-410. Ledger provenance](../audits/2026-12-23/collection-guard/reader-provenance.md)
+
+Reserve legacy provenance for imported records. All 139,116 ordered events
+matched across 136 archives. Validation took 12.63 ms less while total read
+time grew by 40.41 ms in one pass. Run 31 controls and check for redundant
+decoding when generating multiple reports from a run.
+
 ## [S8-409. Step pairing and workload comparison](../audits/2026-12-23/collection-guard/step-pairs.md)
 
 Distinguish nested operations from adjacent operations with identical

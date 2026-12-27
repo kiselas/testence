@@ -113,6 +113,8 @@ class Event:
             self.ts = _utc_now_iso()
 
     def to_json(self) -> str:
+        if "source_schema" in self.payload:
+            raise ValueError("source_schema is reserved for normalized legacy events")
         doc: dict[str, Any] = dict(self.payload)
         doc.update(
             {

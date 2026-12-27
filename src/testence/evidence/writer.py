@@ -420,9 +420,9 @@ class EvidenceWriter:
                 test=safe_test,
                 payload=merged,
             )
-            self._seq += 1
-            event.stamp(self._seq)
+            event.stamp(self._seq + 1)
             line = event.to_json() + "\n"
+            self._seq = event.seq
             if self._fh is not None:
                 self._append(line, sync=self.durability == "step" or _records_failure(kind, merged))
                 if not self.worker and kind in _MANIFEST_CHECKPOINTS:

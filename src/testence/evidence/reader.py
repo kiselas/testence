@@ -87,7 +87,7 @@ def _read_shard(
     for index, document in enumerate(parsed, start=1):
         try:
             event = _adapt_parsed_event(document)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise LedgerIntegrityError(f"{path.name}: event {index}: {exc}") from exc
         if worker_shard and event.get("kind") in ("worker.handoff", "worker.crash"):
             issues.append(
@@ -137,9 +137,11 @@ def _manifest_issues(
     if status != "complete":
         issues.append(IntegrityIssue("run_not_complete", f"manifest status is {status!r}"))
 
-    if ids.runs and document.get("run_id") not in ids.runs:
+    run_id = document.get("run_id")
+    project_id = document.get("project_id")
+    if ids.runs and (not isinstance(run_id, str) or run_id not in ids.runs):
         issues.append(IntegrityIssue("manifest_run_id", "manifest run_id does not match ledgers"))
-    if ids.projects and document.get("project_id") not in ids.projects:
+    if ids.projects and (not isinstance(project_id, str) or project_id not in ids.projects):
         issues.append(
             IntegrityIssue("manifest_project_id", "manifest project_id does not match ledgers")
         )
@@ -169,7 +171,11 @@ def _manifest_issues(
     for name in sorted(expected.keys() & snapshots.keys()):
         snapshot = snapshots[name]
         entry = expected[name]
-        if entry.get("bytes") != snapshot.size or entry.get("sha256") != snapshot.digest:
+        if (
+            type(entry.get("bytes")) is not int
+            or entry["bytes"] != snapshot.size
+            or entry.get("sha256") != snapshot.digest
+        ):
             issues.append(IntegrityIssue("manifest_digest", "ledger size or digest mismatch", name))
     return issues
 
@@ -181,23 +187,29 @@ def _event_issues(events: list[dict[str, Any]]) -> tuple[list[IntegrityIssue], _
     current_schema = False
     seen_event_ids: set[str] = set()
     terminal_attempts: set[tuple[str, str, str, str]] = set()
+    last_run = last_project = ""
     for event in events:
-        # Both supported schemas have these fields after normalization.
-        run_ids.add(str(event["run_id"]))
-        project_ids.add(str(event["project_id"]))
-        current_schema = current_schema or event.get("source_schema") is None
+        # Both schemas normalize to nonempty IDs. Most runs have one pair.
+        if event["run_id"] != last_run:
+            last_run = str(event["run_id"])
+            run_ids.add(last_run)
+        if event["project_id"] != last_project:
+            last_project = str(event["project_id"])
+            project_ids.add(last_project)
+        current_schema = current_schema or "source_schema" not in event
         event_id = str(event["event_id"])
         if event_id in seen_event_ids:
             issues.append(IntegrityIssue("duplicate_event_id", f"duplicate event_id: {event_id}"))
         seen_event_ids.add(event_id)
-        if event.get("kind") == "assertion" and (errors := assertion_errors(event)):
+        kind = event.get("kind")
+        if kind == "assertion" and (errors := assertion_errors(event)):
             issues.append(
                 IntegrityIssue(
                     "invalid_assertion",
                     "assertion has invalid field(s): " + ", ".join(errors),
                 )
             )
-        if event.get("kind") != "test.end":
+        if kind != "test.end":
             continue
         identity = (
             str(event.get("project_id") or ""),
