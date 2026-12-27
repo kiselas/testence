@@ -2154,6 +2154,30 @@ class PlaywrightCdpEngine(Engine):
         return read(proto,"value") === expected ? "matched" : "different";
     }"""
 
+    # evaluate_all resolves its array before invoking the callback. A still-connected
+    # input can gain a duplicate or lose its selector in between. For an exact
+    # data-testid, resolve every open root and check the value in one browser task.
+    # Neither the test ID nor the expected value is part of the script text.
+    _VISIBLE_TEST_ID_VALUE = """([id, expected]) => {
+        const shadow = Object.getOwnPropertyDescriptor(Element.prototype, "shadowRoot").get;
+        const roots = [document];
+        const nodes = [];
+        while (roots.length) {
+            const root = roots.pop();
+            const api = root === document ? Document.prototype : DocumentFragment.prototype;
+            for (const el of api.querySelectorAll.call(root, "[data-testid]")) {
+                if (Element.prototype.getAttribute.call(el, "data-testid") !== id) continue;
+                if (nodes.length) return "ambiguous";
+                nodes.push(el);
+            }
+            for (const el of api.querySelectorAll.call(root, "*")) {
+                const child = shadow.call(el);
+                if (child) roots.push(child);
+            }
+        }
+        return (__CHECK__)(nodes, expected);
+    }""".replace("__CHECK__", _VISIBLE_VALUE)
+
     def expect_visible_value(
         self, target: Target, value: str, timeout_ms: int | None = None
     ) -> None:
@@ -2163,9 +2187,21 @@ class PlaywrightCdpEngine(Engine):
         def check() -> None:
             deadline = time.monotonic() + timeout / 1000
             locator = self._locate(target)
+            direct = (
+                target.kind == "testid"
+                and target.within is None
+                and target.nth is None
+                and self._scope is self._page
+                and is_default_test_id(locator, target.value)
+            )
             index = 0
             while True:
-                status = locator.evaluate_all(self._VISIBLE_VALUE, value)
+                if direct:
+                    status = self._require_page().evaluate(
+                        self._VISIBLE_TEST_ID_VALUE, [target.value, value]
+                    )
+                else:
+                    status = locator.evaluate_all(self._VISIBLE_VALUE, value)
                 if status == "matched":
                     return
                 if status == "ambiguous":

@@ -313,3 +313,159 @@ def test_same_value_transition_refused():
     doc["assertions"][1]["expected"] = "21"
     with pytest.raises(ContractError, match="distinct"):
         PlanSpec.from_dict(doc)
+
+
+@pytest.fixture
+def audited_binding(monkeypatch):
+    # Exercise the version-gated path even when testing other supported bindings.
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+
+
+@pytest.mark.usefixtures("audited_binding")
+@pytest.mark.parametrize("change", ["duplicate", "renamed", "shadow"])
+def test_value_never_uses_an_old_test_id_match_array(observed, monkeypatch, change):
+    """Schedule an update just before the callback, keeping the old field connected."""
+    ex, events = observed
+    page = ex.engine.native_page()
+    page.set_content('<input data-testid="receipt" value="draft"><div></div>')
+    target = Target("testid", "receipt")
+    locator_cls = type(page.get_by_test_id("receipt"))
+    locator_call = locator_cls.evaluate_all
+    page_call = page.evaluate
+    calls = []
+
+    def update():
+        calls.append(change)
+        page_call(
+            """change => {
+            const field = document.querySelector("input");
+            if (change === "duplicate") field.after(field.cloneNode());
+            if (change === "renamed") field.dataset.testid = "elsewhere";
+            if (change === "shadow") {
+                const host = document.querySelector("div");
+                const root = host.attachShadow({mode:"open"});
+                root.append(field.cloneNode());
+                Object.defineProperty(host,"shadowRoot",{get:()=>null});
+            }
+            field.value = "filed";
+        }""",
+            change,
+        )
+
+    def evaluate_all(locator, script, arg=None):
+        if script != ex.engine._VISIBLE_VALUE:
+            return locator_call(locator, script, arg)
+        # Reproduce Playwright's two phases with an explicit barrier.
+        nodes = page.evaluate_handle("Array.from(document.querySelectorAll('[data-testid]'))")
+        try:
+            if not calls:
+                update()
+            return nodes.evaluate(script, arg)
+        finally:
+            nodes.dispose()
+
+    def evaluate(script, arg=None):
+        if arg == ["receipt", "filed"] and not calls:
+            update()
+        return page_call(script, arg)
+
+    monkeypatch.setattr(locator_cls, "evaluate_all", evaluate_all)
+    monkeypatch.setattr(page, "evaluate", evaluate)
+    with pytest.raises(StepFailed):
+        ex.expect_value(target, "filed", **BIND)
+    assert calls == [change]
+    assert events[1]["outcome"] == "failed"
+
+
+@pytest.mark.usefixtures("audited_binding")
+def test_test_id_value_finds_nested_shadow_and_ignores_instance_getters(observed):
+    ex, events = observed
+    page = ex.engine.native_page()
+    page.set_content("<section></section>")
+    page.evaluate("""() => {
+        let parent=document.querySelector("section");
+        for (let i=0; i<2; ++i) {
+            const child=document.createElement("section");
+            parent.attachShadow({mode:"open"}).append(child);
+            parent=child;
+        }
+        parent.innerHTML='<input data-testid="quantity" value="14">';
+        const input = parent.firstChild;
+        Object.defineProperty(input, "value", {get:()=>"other"});
+        input.getAttribute=()=>"different";
+    }""")
+    ex.expect_value(Target("testid", "quantity"), "14", **BIND)
+    assert events[1]["outcome"] == "passed"
+
+
+def test_explicit_test_id_scope_and_position_are_preserved(observed):
+    ex, events = observed
+    page = ex.engine.native_page()
+    page.set_content("""<input data-testid="n" value="first">
+        <section><input data-testid="n" value="second"></section>""")
+    ex.expect_value(Target("testid", "n", nth=1), "second", **BIND)
+    scoped = Target("testid", "n", within=Target("css", "section"))
+    ex.expect_value(scoped, "second", assertion_id="second", claim_id="retention")
+    assert [e["outcome"] for e in events if e["kind"] == "assertion"] == ["passed", "passed"]
+
+
+@pytest.mark.usefixtures("audited_binding")
+def test_visible_test_id_value_must_arrive_on_time(observed, monkeypatch):
+    ex, events = observed
+    page = ex.engine.native_page()
+    page.set_content('<input data-testid="n" value="14">')
+    original = page.evaluate
+
+    def late(script, arg=None):
+        result = original(script, arg)
+        if arg == ["n", "14"]:
+            page.wait_for_timeout(125)
+        return result
+
+    monkeypatch.setattr(page, "evaluate", late)
+    monkeypatch.setattr(ex.engine, "timeout_ms", 80)
+    with pytest.raises(StepFailed):
+        ex.expect_value(Target("testid", "n"), "14", **BIND)
+    assert events[1]["outcome"] == "failed"
+
+
+def test_unknown_binding_retains_locator(observed, monkeypatch):
+    from testence.engine import playwright_wait
+
+    ex, events = observed
+    page = ex.engine.native_page()
+    page.set_content('<input data-testid="n" value="14">')
+    cls = type(page.get_by_test_id("n"))
+    evaluate = cls.evaluate_all
+    calls = []
+
+    def snapshot(locator, script, arg=None):
+        calls.append(script)
+        return evaluate(locator, script, arg)
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "untested")
+    monkeypatch.setattr(cls, "evaluate_all", snapshot)
+    ex.expect_value(Target("testid", "n"), "14", **BIND)
+    assert events[1]["outcome"] == "passed" and calls[0] == ex.engine._VISIBLE_VALUE
+
+
+@pytest.mark.usefixtures("audited_binding")
+def test_visible_test_id_transport_failure_cannot_trigger_a_second_read(observed, monkeypatch):
+    ex, events = observed
+    page = ex.engine.native_page()
+    page.set_content('<input data-testid="receipt" value="filed">')
+    original = page.evaluate
+    calls = []
+
+    def broken(script, arg=None):
+        if script == ex.engine._VISIBLE_TEST_ID_VALUE:
+            calls.append("read")
+            raise RuntimeError("interrupted field sample")
+        return original(script, arg)
+
+    monkeypatch.setattr(page, "evaluate", broken)
+    with pytest.raises(StepFailed):
+        ex.expect_value(Target("testid", "receipt"), "filed", **BIND)
+    assert calls == ["read"] and events[1]["outcome"] == "inconclusive"

@@ -60,13 +60,22 @@ unchecked, attribute and URL require confirmation within the state timeout.
 A blocked page may delay the return of a native call. A late match fails
 the assertion even if the expected state is present when the page responds.
 
-`ex.expect_value`, `ex.expect_attribute` and `ex.expect_checked` use shorter
+Unbound `ex.expect_value`, `ex.expect_attribute` and `ex.expect_checked` use shorter
 intervals between strict reads early in the wait. The native expectation
 gets the remaining time. Tracing or a timeout below 500 ms keeps a single
 native expectation. A missing attribute cannot match an empty string, and
 a missing checkbox cannot satisfy `checked=False`. For an ARIA control with
 three states, assert `aria-checked` explicitly to distinguish `false` from
 `mixed`. Verify the visible outcome separately.
+
+A bound `ex.expect_value` checks the native value of one visible control.
+For a direct `Target("testid", "receipt")` on the main page with a standard,
+unescaped `data-testid`, Playwright 1.62.0 resolves matches and checks the
+value in one browser evaluation. A second match, even hidden or inside an
+open shadow root, makes the target ambiguous. Other versions, frames,
+custom attributes, `within`, `nth` and other locator kinds retain Playwright
+selection followed by a separate callback. A DOM update between those two
+operations can invalidate the selection. No single read proves stability.
 
 `ex.expect_enabled` and `ex.expect_disabled` use strict native state
 reads with shorter intervals at the start of the state wait. The native
