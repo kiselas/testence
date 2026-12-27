@@ -349,10 +349,13 @@ class LoadedRun:
     @classmethod
     def from_directory(cls, run_dir: Path | str) -> LoadedRun:
         """Validate all shards, then reconcile attempts and assurance exactly once."""
-        from testence.metrics import read_raw_run
+        from testence.metrics import load_run, read_raw_run
 
         root = Path(run_dir)
-        return cls.from_events(read_raw_run(root), root)
+        if cls is not LoadedRun:
+            # Subclasses may override from_events to process the raw rows.
+            return cls.from_events(read_raw_run(root), root)
+        return cls._from_reconciled(load_run(root), root)
 
     @classmethod
     def from_events(cls, events: list[dict[str, Any]], run_dir: Path | str = "") -> LoadedRun:

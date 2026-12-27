@@ -311,7 +311,7 @@ def _reconcile(
     copy_events: bool,
     observe: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Only readers owning freshly decoded rows may normalize them in place."""
+    """Only exclusive owners of fresh decoded or redacted rows may normalize in place."""
     if not events:
         return [], []
 

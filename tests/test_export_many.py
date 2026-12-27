@@ -43,7 +43,7 @@ def test_single_read_and_mask_per_request_and_no_reuse_across_requests(tmp_path,
     read_bytes = Path.read_bytes
     module = importlib.import_module("testence.evidence.sanitize")
     reconciliation = importlib.import_module("testence.evidence.reconcile")
-    reconcile = reconciliation.reconcile_events
+    reconcile = reconciliation._reconcile
     cleaned = []
     checked = []
     redact = module.redact_events
@@ -59,14 +59,15 @@ def test_single_read_and_mask_per_request_and_no_reuse_across_requests(tmp_path,
         cleaned.append(result)
         return result
 
-    def track_checked(events):
+    def track_checked(events, **kwargs):
         if cleaned and events is cleaned[0]:
+            assert kwargs["copy_events"] is False
             checked.append(events)
-        return reconcile(events)
+        return reconcile(events, **kwargs)
 
     monkeypatch.setattr(Path, "read_bytes", track_read)
     monkeypatch.setattr(module, "redact_events", track_mask)
-    monkeypatch.setattr(reconciliation, "reconcile_events", track_checked)
+    monkeypatch.setattr(reconciliation, "_reconcile", track_checked)
     export_many(run, FORMATS, tmp_path / "one", html=True)
     assert counts == {"read": 1, "redact": 1}
     assert len(checked) == 1

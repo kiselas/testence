@@ -216,7 +216,7 @@ def _copy_json(value: Any) -> Any:
 def _export_targets(
     root: Path, targets: list[tuple[str, Path]], attachments: str, report: Path | None
 ) -> list[Path]:
-    from testence.evidence.reconcile import reconcile_events
+    from testence.evidence.reconcile import _reconcile
     from testence.evidence.sanitize import recorded_policy, redact_events
     from testence.metrics import load_run
 
@@ -236,8 +236,8 @@ def _export_targets(
         report.parent.mkdir(parents=True, exist_ok=True)
         files.append(_render_redacted(clean, root, report))
     # Apply the same post-redaction reconciliation as LoadedRun.from_events
-    # once, before copying. Do not retain both sets of envelopes per plugin.
-    reconciled = reconcile_events(clean)
+    # once. Redaction created fresh rows and HTML has finished reading them.
+    reconciled = _reconcile(clean, copy_events=False)[0]
     del clean
     for index, (exporter, target) in enumerate(outputs, 1):
         # A plugin may retain or mutate even nested fields. Transfer ownership

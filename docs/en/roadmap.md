@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-467 · Avoid copying private event records during export
+
+[Both projections matched on 85 archives](../audits/2026-12-23/playwright-diagnostics/export-rows.md).
+On 1,000-case inputs the second reconciliation after redaction
+used 1.38 MB of additional peak allocations, down from 23.87 MB.
+Mean time for this step fell from 335 to 215 ms. Measure plugin
+output separately before estimating full export performance.
+
 ## S8-466 · Reduce allocations during inspection
 
 [Measurements and parity checks on 85 archives](../audits/2026-12-23/playwright-diagnostics/inspect-allocation.md).
