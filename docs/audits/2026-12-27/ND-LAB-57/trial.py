@@ -116,7 +116,7 @@ def cases(pairs):
             yield i, size, CSS[i % 3 :] + CSS[: i % 3]
 
 
-def execute(root, label):
+def execute(root, label, *, port=None):
     mode = label.split("-")[0]
     assert mode in MODES
     pairs = 1 if mode in ("spin", "queue") else int(sys.argv[3])
@@ -130,8 +130,15 @@ def execute(root, label):
             engine.start()
             page = engine.native_page()
             for i, size, keys in cases(pairs):
-                uri = (root / f"{size}.html").as_uri() + f"?i={i}"
-                page.goto(uri)
+                base = (
+                    (root / f"{size}.html").as_uri()
+                    if port is None
+                    else f"http://127.0.0.1:{port}/{size}.html"
+                )
+                uri = base + f"?i={i}"
+                response = page.goto(uri)
+                if port is not None:
+                    assert response.status == 200
                 assert page.url == uri
                 pulse(page, mode != "raw")
                 wanted = expected("choice", str(size))

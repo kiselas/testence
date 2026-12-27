@@ -55,7 +55,7 @@ class Trace:
                     )
                 )
 
-    def pulse(self, page, active):
+    def begin(self, page):
         if self.session is None:
             self.session = page.context.browser.new_browser_cdp_session()
             self.session.on("Tracing.dataCollected", self.collect)
@@ -64,6 +64,9 @@ class Trace:
                 "Tracing.start", dict(categories=CATEGORIES, transferMode="ReportEvents")
             )
             self.recording = True
+
+    def pulse(self, page, active):
+        self.begin(page)
         observe(page, active)
         page.evaluate(
             """label=>{
@@ -123,6 +126,7 @@ def review(root, label):
     docs = [json.loads(line) for line in (root / (label + ".jsonl")).read_text().splitlines()]
     rows = json.loads((root / (label + "-analysis.json")).read_bytes())
     assert len(raw["marks"]) == 2 * len(docs)
+    results = []
     for i, doc in enumerate(docs):
         state = doc["state"]
         ((pid, tid, a),) = raw["marks"][f"{PREFIX}{i}-a"]
@@ -153,9 +157,11 @@ def review(root, label):
                             round(cpu, 2) if cpu >= 0 else None,
                         )
                     )
+            results.append((r, spans))
             print("spans", r["key"], round(r["wire"], 2), sorted(spans, reverse=True)[:8])
             if label.startswith(("spin", "queue")) and r["index"] == 10:
                 assert spans and max(t[0] for t in spans) > 95
+    return results
 
 
 if __name__ == "__main__":
