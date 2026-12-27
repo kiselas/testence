@@ -1,5 +1,14 @@
 # Roadmap
 
+## S8-456 · Export model construction
+
+[Reuse a projection](../audits/2026-12-23/playwright-diagnostics/attempt-projection.md)
+when the worker's most recent project, case, variant and attempt
+strings all match by identity. Model construction took 8.91% less
+time across two 1,000-case archives and 10.44% less on NextDish.
+Full inspection timing remains inconclusive. Include input and output
+costs in the next idle-host comparison.
+
 ## S8-455 · Playwright field polling
 
 [Visible value checks](../audits/2026-12-23/playwright-diagnostics/field-pacing.md)

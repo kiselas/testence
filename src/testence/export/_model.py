@@ -363,6 +363,7 @@ class LoadedRun:
         """Build one consumer's model from the output of reconcile_events."""
         run = cls(events=events, run_dir=Path(run_dir))
         projections: dict[AttemptKey, _Attempt] = {}
+        recent: dict[str, _Attempt] = {}
 
         for doc in events:
             kind = doc.get("kind")
@@ -411,24 +412,42 @@ class LoadedRun:
             raw_test_id = doc.get("test")
             if not raw_test_id:
                 continue
-            identity_key = attempt_coordinates(doc)
-            # Reconciliation has already resolved any unambiguous aliases.
-            # A second name lookup here would undo worker isolation.
-            test_id: AttemptKey = identity_key or str(doc.get("nodeid") or raw_test_id)
-            current = projections.get(test_id)
-            if current is None:
-                test = Test(name=str(doc.get("display_name") or raw_test_id))
-                current = projections[test_id] = _Attempt(test)
+            # Interleaved shards often reuse all four immutable strings from
+            # test.start. The worker only suggests a candidate. Equal but
+            # separately decoded strings still take the normal lookup.
+            worker = doc.get("worker")
+            current = recent.get(worker) if type(worker) is str else None
+            if not (
+                current is not None
+                and doc.get("attempt_id") is current.test.attempt_id
+                and doc.get("case_id") is current.test.case_id
+                and doc.get("variant_id") is current.test.variant_id
+                and doc.get("project_id") is current.test.project_id
+            ):
+                identity_key = attempt_coordinates(doc)
+                # Only reconciliation may resolve aliases between workers.
+                test_id: AttemptKey = identity_key or str(doc.get("nodeid") or raw_test_id)
+                current = projections.get(test_id)
+                if current is None:
+                    test = Test(name=str(doc.get("display_name") or raw_test_id))
+                    current = projections[test_id] = _Attempt(test)
+                    if identity_key is not None:
+                        test.project_id, test.case_id, test.variant_id, test.attempt_id = (
+                            identity_key
+                        )
+                if identity_key is None:
+                    # Legacy name-based projections can accumulate partial metadata.
+                    test = current.test
+                    test.project_id = str(doc.get("project_id") or test.project_id)
+                    test.case_id = str(doc.get("case_id") or test.case_id)
+                    test.variant_id = str(doc.get("variant_id") or test.variant_id)
+                    test.attempt_id = str(doc.get("attempt_id") or test.attempt_id)
+                elif type(worker) is str and all(identity_key):
+                    if len(recent) >= 64:
+                        recent.clear()
+                    recent[worker] = current
             test = current.test
             stack = current.stack
-            if identity_key is not None:
-                # attempt_coordinates already converted all four fields to strings.
-                test.project_id, test.case_id, test.variant_id, test.attempt_id = identity_key
-            else:
-                test.project_id = str(doc.get("project_id") or test.project_id)
-                test.case_id = str(doc.get("case_id") or test.case_id)
-                test.variant_id = str(doc.get("variant_id") or test.variant_id)
-                test.attempt_id = str(doc.get("attempt_id") or test.attempt_id)
             if proof := doc.get("proof_id"):
                 test.proof_id = str(proof)
             if isinstance(parameters := doc.get("parameters"), dict):
