@@ -236,6 +236,128 @@ def test_single_signal_does_not_choose_the_result(ex, scoped, monkeypatch):
     assert samples == ["v0", "v1"]
 
 
+def test_build_once_per_wait_and_resolve_every_read(ex, scoped, monkeypatch):
+    from testence.engine import outcome_snapshot
+
+    doc, outcomes = scoped
+    arms = outcome_snapshot._arms
+    attribute = Locator.get_attribute
+    builds = []
+    reads = []
+
+    def build(scope, locators):
+        builds.append(len(locators))
+        return arms(scope, locators)
+
+    def read(self, name, **kwargs):
+        value = attribute(self, name, **kwargs)
+        if name in {"data-wake", "data-scan"}:
+            reads.append((name, value))
+        return value
+
+    monkeypatch.setattr(outcome_snapshot, "_arms", build)
+    monkeypatch.setattr(Locator, "get_attribute", read)
+    doc.evaluate("show(['saved'])")
+    assert ex.engine.wait_for_outcome(outcomes, 2000) == "saved"
+    doc.evaluate("show(['error'])")
+    assert ex.engine.wait_for_outcome(outcomes, 2000) == "error"
+    assert builds == [3, 3]
+    assert reads == [
+        ("data-wake", "v0"),
+        ("data-scan", "v0"),
+        ("data-wake", "v1"),
+        ("data-scan", "v1"),
+    ]
+
+
+@pytest.mark.parametrize("outcomes", [OUTCOMES, CSS_OUTCOMES])
+def test_replace_frame_between_wake_and_confirmation(ex, outcomes, monkeypatch):
+    page = ex.engine._require_page()
+    page.set_content(
+        '<iframe data-testid="checkout"></iframe><span data-testid="saved">Outside</span>'
+    )
+    attribute = Locator.get_attribute
+    samples = []
+
+    def swap(self, name, **kwargs):
+        value = attribute(self, name, **kwargs)
+        if name in {"data-wake", "data-scan"}:
+            samples.append(value)
+        if name == "data-wake":
+            page.locator("iframe").evaluate("el => el.replaceWith(el.cloneNode())")
+            page.frames[1].set_content('<div data-testid="rejected">Rejected</div>')
+        return value
+
+    with ex.engine.frame(Target("testid", "checkout")):
+        page.frames[1].set_content('<div data-testid="saved">Saved</div>')
+        monkeypatch.setattr(Locator, "get_attribute", swap)
+        assert ex.engine.wait_for_outcome(outcomes, 2000) == "rejected"
+    assert samples == ["v0", "v2"]
+
+
+@pytest.mark.parametrize("when", ["data-wake", "data-scan", "late", "timeout"])
+@pytest.mark.parametrize("change", ["order", "target", "scope"])
+def test_do_not_relabel_results_after_a_callback(ex, monkeypatch, when, change):
+    from testence.engine import playwright_cdp
+
+    page = ex.engine._require_page()
+    page.evaluate("show(['saved'])")
+    outcomes = dict(OUTCOMES)
+    attribute = Locator.get_attribute
+    clock = SimpleNamespace(now=0.0)
+    if when in {"late", "timeout"}:
+        monkeypatch.setattr(playwright_cdp, "time", SimpleNamespace(monotonic=lambda: clock.now))
+
+    def change_binding(self, name, **kwargs):
+        value = attribute(self, name, **kwargs)
+        if name == when or (when in {"late", "timeout"} and name == "data-wake"):
+            if change == "order":
+                outcomes["saved"] = outcomes.pop("saved")
+            elif change == "target":
+                outcomes["saved"] = Target("testid", "other")
+            else:
+                monkeypatch.setattr(ex.engine, "_scope", page.frame_locator("iframe"))
+            if when in {"late", "timeout"}:
+                clock.now = 2.001
+                if when == "timeout":
+                    raise PlaywrightTimeoutError("expired during wake")
+        return value
+
+    monkeypatch.setattr(Locator, "get_attribute", change_binding)
+    with pytest.raises(AssertionError, match="outcome scope or declaration changed"):
+        ex.engine.wait_for_outcome(outcomes, 2000)
+
+
+def test_traced_poll_reuses_only_selectors_after_empty_read(ex, monkeypatch):
+    from testence.engine import outcome_snapshot
+
+    page = ex.engine._require_page()
+    arms = outcome_snapshot._arms
+    attribute = Locator.get_attribute
+    builds = []
+    reads = []
+
+    def build(scope, locators):
+        builds.append(len(locators))
+        return arms(scope, locators)
+
+    def read(self, name, **kwargs):
+        assert name != "data-wake"
+        value = attribute(self, name, **kwargs)
+        if name == "data-scan":
+            reads.append(value)
+            if len(reads) == 1:
+                page.evaluate("show(['error'])")
+        return value
+
+    monkeypatch.setattr(outcome_snapshot, "_arms", build)
+    monkeypatch.setattr(Locator, "get_attribute", read)
+    monkeypatch.setattr(ex.engine, "_tracing", True)
+    assert ex.engine.wait_for_outcome(OUTCOMES, 2000) == "error"
+    assert reads == ["", "v1"]
+    assert builds == [3]
+
+
 def test_empty_confirmation_needs_another_live_signal(ex, monkeypatch):
     page = ex.engine._require_page()
     page.evaluate("window.response = ['saved']")

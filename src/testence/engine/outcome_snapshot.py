@@ -100,7 +100,7 @@ def supports_outcome(target: Target) -> bool:
     return target.within is None and target.nth is None and simple_css_syntax(target.value)
 
 
-def _query(scope: Page | FrameLocator, locators: list[Locator], end: str) -> Locator:
+def _arms(scope: Page | FrameLocator, locators: list[Locator]) -> Locator:
     # Keep both markers on the same live FrameLocator as each arm. Playwright
     # resolves their common frame path strictly, including after replacement.
     scan = scope.locator("testence_scan=start")
@@ -109,7 +109,7 @@ def _query(scope: Page | FrameLocator, locators: list[Locator], end: str) -> Loc
         # deduplicate by node identity: two labels can name the same node.
         scan = scan.or_(locator.nth(1).locator(f"testence_scan=d{i}"))
         scan = scan.or_(visible_only(locator).first.locator(f"testence_scan=v{i}"))
-    return scan.or_(scope.locator(f"testence_scan={end}"))
+    return scan
 
 
 @dataclass(slots=True)
@@ -135,20 +135,45 @@ class Wake:
             )
 
 
-def wake(scope: Page | FrameLocator, locators: list[Locator]) -> Wake:
-    return Wake(_query(scope, locators, "wake"))
+@dataclass(frozen=True, slots=True)
+class Query:
+    """Live selectors for one wait. No elements, flags or confirmation results."""
+
+    scope: Page | FrameLocator
+    bindings: tuple[tuple[str, Target], ...]
+    confirmation: Locator
+    signal: Locator | None
+
+    def validate(self, scope: Page | FrameLocator | None, outcomes: dict[str, Target]) -> None:
+        if scope is not self.scope or tuple(outcomes.items()) != self.bindings:
+            raise AssertionError("outcome scope or declaration changed during observation")
 
 
-def snapshot(
-    scope: Page | FrameLocator, locators: list[Locator], timeout_ms: int, deadline: float | None
-) -> tuple[list[int], int | None]:
+def prepare(
+    scope: Page | FrameLocator,
+    outcomes: dict[str, Target],
+    locate: Callable[[Target], Locator],
+    *,
+    signal: bool,
+) -> Query:
+    bindings = tuple(outcomes.items())
+    arms = _arms(scope, [locate(target) for _, target in bindings])
+    return Query(
+        scope,
+        bindings,
+        arms.or_(scope.locator("testence_scan=end")),
+        arms.or_(scope.locator("testence_scan=wake")) if signal else None,
+    )
+
+
+def snapshot(query: Query, timeout_ms: int, deadline: float | None) -> tuple[list[int], int | None]:
     """Return visible positions and the first ambiguous position in declaration order."""
-    scan = _query(scope, locators, "end")
     if deadline is not None:
         timeout_ms = math.ceil((deadline - time.monotonic()) * 1000)
         if timeout_ms <= 0:
             raise PlaywrightTimeoutError("no time left for outcome scan")
-    return _decode(scan.get_attribute("data-scan", timeout=timeout_ms), len(locators))
+    flags = query.confirmation.get_attribute("data-scan", timeout=timeout_ms)
+    return _decode(flags, len(query.bindings))
 
 
 def _decode(flags: str | None, size: int) -> tuple[list[int], int | None]:

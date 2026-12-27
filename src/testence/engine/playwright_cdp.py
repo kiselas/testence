@@ -2352,17 +2352,25 @@ class PlaywrightCdpEngine(Engine):
         return None
 
     def visible_outcomes(
-        self, outcomes: dict[str, Target], *, deadline: float | None = None
+        self,
+        outcomes: dict[str, Target],
+        *,
+        deadline: float | None = None,
+        _query: outcome_snapshot.Query | None = None,
     ) -> list[str]:
-        scope = self._outcome_scope(outcomes)
-        if scope is not None:
+        if _query is None:
+            scope = self._outcome_scope(outcomes)
+            if scope is not None:
+                _query = outcome_snapshot.prepare(scope, outcomes, self._locate, signal=False)
+        if _query is not None:
+            # A reused locator must still honor deferred rendering and stay
+            # on its declared scope, even across a synchronous callback.
+            if self._render_due:
+                self.flush_render_probe()
+            _query.validate(self._scope, outcomes)
             names = list(outcomes)
-            visible, duplicate = outcome_snapshot.snapshot(
-                scope,
-                [self._locate(t) for t in outcomes.values()],
-                self.timeout_ms,
-                deadline,
-            )
+            visible, duplicate = outcome_snapshot.snapshot(_query, self.timeout_ms, deadline)
+            _query.validate(self._scope, outcomes)
             if duplicate is not None:
                 name = names[duplicate]
                 raise AssertionError(
@@ -2406,14 +2414,17 @@ class PlaywrightCdpEngine(Engine):
             if not outcomes:
                 raise ValueError("at least one outcome is required")
             signal: Locator | outcome_snapshot.Wake | None = None
-            if not self._tracing:
-                scope = self._outcome_scope(outcomes)
-                if scope is None:
-                    signal = self._outcome_probe(outcomes)
-                else:
-                    signal = outcome_snapshot.wake(
-                        scope, [self._locate(t) for t in outcomes.values()]
-                    )
+            query = None
+            scope = self._outcome_scope(outcomes)
+            if scope is not None:
+                query = outcome_snapshot.prepare(
+                    scope, outcomes, self._locate, signal=not self._tracing
+                )
+                query.validate(self._scope, outcomes)
+                if query.signal is not None:
+                    signal = outcome_snapshot.Wake(query.signal)
+            elif not self._tracing:
+                signal = self._outcome_probe(outcomes)
             while (remaining := deadline - time.monotonic()) > 0:
                 if signal is not None:
                     # Stay inside the short windows of _wait_for_visibility
@@ -2422,16 +2433,25 @@ class PlaywrightCdpEngine(Engine):
                     try:
                         self._wait_for_visibility(signal, window, "attached", outcome=True)
                     except PlaywrightTimeoutError:
+                        if query is not None:
+                            query.validate(self._scope, outcomes)
                         continue
                     if time.monotonic() > deadline:
+                        if query is not None:
+                            query.validate(self._scope, outcomes)
                         if isinstance(signal, outcome_snapshot.Wake):
                             signal.check(list(outcomes))
                         break
                 # A signal can disappear. Recheck every declared result
                 # strictly, including different names for the same node.
                 try:
-                    found = self.visible_outcomes(outcomes, deadline=deadline)
+                    if query is None:
+                        found = self.visible_outcomes(outcomes, deadline=deadline)
+                    else:
+                        found = self.visible_outcomes(outcomes, deadline=deadline, _query=query)
                 except PlaywrightError as exc:
+                    if query is not None:
+                        query.validate(self._scope, outcomes)
                     if isinstance(signal, outcome_snapshot.Wake):
                         try:
                             signal.check(list(outcomes))

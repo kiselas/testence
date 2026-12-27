@@ -1,5 +1,11 @@
 # Roadmap
 
+## [S8-429. Preparing Playwright outcome queries](../audits/2026-12-23/playwright-diagnostics/outcome-query.md)
+
+Share live selector construction within a wait. Two archived shapes saved
+0.092 ms per pair in Python. Measure full Chromium waits and profile
+frequent NextDish operations next.
+
 ## [S8-428. Transient outcome conflicts](../audits/2026-12-23/playwright-diagnostics/wake-conflict.md)
 
 Keep conflicts and duplicates seen at wake. A fresh confirmation remains
