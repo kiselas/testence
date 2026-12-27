@@ -299,6 +299,7 @@ def evaluate_ci(
     # Discover reviewed errors before resolving any addresses. Keep their
     # messages after the local errors in the receipt, as before.
     reviewed = None
+    approved = None
     plan_diagnostics: list[dict[str, Any]] = []
     plan_errors: list[str] = []
     if ui_plan is not None:
@@ -357,7 +358,9 @@ def evaluate_ci(
             )
         except (OSError, ValueError) as exc:
             raise CIError(f"invalid variant inventory: {exc}") from exc
-        negative_proof = evaluate_negative_proof(run, negatives, inventory=inventory)
+        negative_proof = evaluate_negative_proof(
+            run, negatives, inventory=inventory, ui_plan=approved
+        )
         variants = negative_proof["variants"]
         variants["required"] = require_variant_proof
         if require_variant_proof:

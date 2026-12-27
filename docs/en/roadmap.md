@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-472 · Enforce approved actions in negative controls
+
+[Plan review](../audits/2026-12-23/collection-guard/negative-actions.md) excluded an archived mismatch without its required
+selection and kept all eight eligible failures across two 1,000-case runs.
+Ordinary diagnostics matched on 11 runs. The 39 new cases await pytest.
+Next measure repeated event indexing for action and result comparisons.
+
 ## S8-471 · Match UI failures across runs
 
 [Negative proof](../audits/2026-12-23/collection-guard/negative-ui.md) now compares the operation, engine type, target

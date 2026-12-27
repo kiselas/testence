@@ -19,7 +19,7 @@ from .contracts._validation import known_fields, mapping, text
 from .contracts.plan import AssertionSpec, PlanSpec, Scenario
 from .engine import BUILTIN_ENGINE_TYPES
 from .export import LoadedRun, Test
-from .identity import PYTEST_PROOF_ERROR, invalid_pytest_proof
+from .identity import PYTEST_PROOF_ERROR, AttemptKey, attempt_coordinates, invalid_pytest_proof
 from .persistence import persistence_errors, persistence_rules
 from .table import declaration as table_declaration
 from .table import validate as validate_table
@@ -656,7 +656,20 @@ def _unstarted(
     return issues, not orphan_writes.issubset(bindings)
 
 
-def _plan_issues(run: LoadedRun, plans: Sequence[PlanSpec]) -> list[list[_Issue]]:
+def reviewed_ui_failures(run: LoadedRun, plan: PlanSpec) -> set[tuple[AttemptKey, str]]:
+    """Only credit bound mismatches that followed the approved UI actions."""
+    eligible: set[tuple[AttemptKey, str]] = set()
+    if not run.integrity_errors:
+        _plan_issues(run, [plan], eligible=eligible)
+    return eligible
+
+
+def _plan_issues(
+    run: LoadedRun,
+    plans: Sequence[PlanSpec],
+    *,
+    eligible: set[tuple[AttemptKey, str]] | None = None,
+) -> list[list[_Issue]]:
     """Release the full event index before resolving diagnostic addresses."""
     by_proof: dict[str, list[dict[str, Any]]] = defaultdict(list)
     by_case: dict[tuple[str, str], list[Test]] = defaultdict(list)
@@ -723,6 +736,7 @@ def _plan_issues(run: LoadedRun, plans: Sequence[PlanSpec]) -> list[list[_Issue]
             bool(collections),
             misbound_writes,
             late,
+            eligible=eligible,
         )
         for plan in plans
     ]
@@ -732,6 +746,8 @@ def _plan_issues(run: LoadedRun, plans: Sequence[PlanSpec]) -> list[list[_Issue]
             issues.extend(missing.get((plan.id, plan.digest), []))
             if unattributed:
                 issues.append("run contains a test API write with no verifiable collection binding")
+                if eligible is not None:
+                    eligible.clear()
     return results
 
 
@@ -761,6 +777,8 @@ def _review_plan(
     collected: bool,
     misbound_writes: set[str],
     late: set[str],
+    *,
+    eligible: set[tuple[AttemptKey, str]] | None = None,
 ) -> list[_Issue]:
     rules = ui_rules(plan)
     persistence = persistence_rules(plan)
@@ -798,6 +816,8 @@ def _review_plan(
         if recorded.get((plan.id, case.id), set()) - covered:
             errors.append(f"{case.id}: missing recorded UI attempt in report")
         for test in tests:
+            if eligible is not None and test.assurance != "violated":
+                continue
             before_attempt = len(errors)
             events = by_proof.get(test.proof_id, [])
             starts = [e for e in events if e["kind"] == "test.start"]
@@ -836,6 +856,14 @@ def _review_plan(
             bound_attempt = (
                 len(errors) == before_attempt and not duplicate_proof and test.proof_id not in late
             )
+            if eligible is not None:
+                # A negative may stop on the intended mismatch. Later, unrelated
+                # assertions need not run, but every prerequisite must hold.
+                if bound_attempt:
+                    key = attempt_coordinates(start) or test.nodeid
+                    failures = _control_failures(specs, rules, declared, seen, steps, events)
+                    eligible.update((key, aid) for aid in failures)
+                continue
             if persistence:
                 complete = {
                     a.id: persistence[a.id].declaration() for a in specs if a.id in persistence
@@ -929,27 +957,8 @@ def _review_plan(
                     errors.append((test, f" / {spec.id}: {binding}"))
                     if "together" in rule:
                         continue
-                if rule["check"] == "expect_text":
-                    expected = observation["expected"]
-                    if expected.get("exact") is not True or (
-                        spec.expected is not None and expected.get("text") != spec.expected
-                    ):
-                        errors.append((test, f" / {spec.id}: expected exact plan text"))
-                    if rule.get("unique") and expected.get("unique") is not True:
-                        errors.append((test, f" / {spec.id}: missing unique text proof"))
-                if rule["check"] == "expect_value":
-                    if (
-                        observation["expected"].get("value_from_plan") is not True
-                        or item.get("expected") != spec.expected
-                    ):
-                        errors.append((test, f" / {spec.id}: expected exact plan value"))
-                if not failed and rule["check"] in ("expect_enabled", "expect_disabled"):
-                    enabled = rule["check"] == "expect_enabled"
-                    if (
-                        observation["expected"].get("enabled") is not enabled
-                        or observation.get("actual") != observation["expected"]
-                    ):
-                        errors.append((test, f" / {spec.id}: missing matching enabled state"))
+                for reason in _expectation_errors(rule, spec, item, observation):
+                    errors.append((test, f" / {spec.id}: {reason}"))
                 if index and (rule.get("actions") or "context_from" in rule):
                     error = _action_error(
                         rule,
@@ -976,3 +985,74 @@ def _review_plan(
                     elif error:
                         errors.append((test, f" / {spec.id}: {error}"))
     return errors
+
+
+def _expectation_errors(
+    rule: dict[str, Any],
+    spec: AssertionSpec,
+    item: dict[str, Any],
+    observation: dict[str, Any],
+) -> tuple[str, ...]:
+    errors: tuple[str, ...] = ()
+    check = rule["check"]
+    expected = observation["expected"]
+    if check == "expect_text":
+        if expected.get("exact") is not True or (
+            spec.expected is not None and expected.get("text") != spec.expected
+        ):
+            errors = ("expected exact plan text",)
+        if rule.get("unique") and expected.get("unique") is not True:
+            errors += ("missing unique text proof",)
+    elif check == "expect_value":
+        if expected.get("value_from_plan") is not True or item.get("expected") != spec.expected:
+            errors = ("expected exact plan value",)
+    elif observation.get("outcome") != "failed" and check in ("expect_enabled", "expect_disabled"):
+        enabled = check == "expect_enabled"
+        if expected.get("enabled") is not enabled or observation.get("actual") != expected:
+            errors = ("missing matching enabled state",)
+    return errors
+
+
+def _control_failures(
+    specs: list[AssertionSpec],
+    rules: dict[str, dict[str, Any]],
+    declared: dict[str, dict[str, Any]],
+    seen: dict[str, dict[str, Any]],
+    steps: dict[str, dict[str, Any]],
+    events: list[dict[str, Any]],
+) -> Iterator[str]:
+    # Process in observation order, not declaration order. Passing a missing
+    # or substituted prerequisite must not unlock a later failed result.
+    required = {a.id: a for a in specs if a.oracle == "ui"}
+    passed: dict[str, dict[str, Any]] = {}
+    writes: list[_RequestPosition] = []
+    index = None
+    for aid, observation in seen.items():
+        spec = required.get(aid)
+        item = declared.get(aid, {})
+        if (
+            spec is None
+            or item.get("required", True) is not True
+            or item.get("claim_id") != spec.claim_id
+            or item.get("oracle") != "ui"
+            or observation.get("claim_id") != spec.claim_id
+            or observation.get("oracle_kind") != "ui"
+            or observation.get("outcome") not in ("passed", "failed")
+            or not _failure_matches(spec, observation, steps, rules)
+        ):
+            continue
+        step = steps[aid]
+        rule = rules.get(aid, {})
+        if rule and _expectation_errors(rule, spec, item, observation):
+            continue
+        if rule.get("actions") or "context_from" in rule:
+            if index is None:
+                index = _action_index(events, writes=writes, single_attempt=True)
+            # Unlike diagnostic review, a missing earlier state or context
+            # must reject credit even if the result itself failed.
+            if _action_error(rule, step, passed, seen, *index, events, writes=writes):
+                continue
+        if observation["outcome"] == "passed":
+            passed[aid] = step
+        else:
+            yield aid

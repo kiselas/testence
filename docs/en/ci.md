@@ -253,11 +253,18 @@ while standalone text can vary with the seed. Value checks retain their
 plan source flag. Tables retain their declared count and digest, simultaneous
 checks retain every field in order, and screenshots retain the baseline
 digest, viewport dimensions and comparison limits. If no eligible failure
-remains, the evidence is `stale`. The comparison does not certify the
-preceding user actions. Keep the reviewed UI plan.
+remains, the evidence is `stale`.
 
-Add
-`--require-variant-proof` to `ci evaluate` to require proof for each observed
+Pass `--ui-plan` to `ci evaluate` to enforce the reviewed actions in
+negative evidence too. For that plan, only a required UI check matching
+its declaration and approved expectations can supply UI credit. Ordered
+actions, selection mode, earlier states and browser ownership must hold
+in the control itself. Failed prerequisites cannot establish later results.
+A test-client write in a reviewed action window invalidates that chain.
+An independent eligible failure can still count. Without a pinned plan
+the comparison does not infer required actions from the green run.
+
+Add `--require-variant-proof` to `ci evaluate` to require proof for each observed
 project, plan, case, variant and required claim. The matching test must fail
 a required assertion of that claim with the same assertion ID and unchanged
 test and plan digests. A single failure can prove a binding with multiple

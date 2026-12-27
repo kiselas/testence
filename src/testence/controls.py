@@ -24,6 +24,7 @@ from testence.identity import AttemptKey, attempt_coordinates
 from testence.variant_proof import Binding, VariantInventory
 
 if TYPE_CHECKING:
+    from testence.contracts import PlanSpec
     from testence.export._model import LoadedRun, Test
 
 #: Per-claim outcomes, most informative first after ``proven``. ``proven`` wins over every
@@ -228,8 +229,10 @@ def _obscured(value: Any) -> bool:
 class _UIIndex:
     """Build only for a failed UI pair. Keep targets private to this comparison."""
 
-    def __init__(self, run: LoadedRun) -> None:
+    def __init__(self, run: LoadedRun, plan: PlanSpec | None = None) -> None:
         self.run = run
+        self.plan = plan
+        self._eligible: set[tuple[AttemptKey, str]] | None = None
         self._groups: dict[AttemptKey, list[dict[str, Any]]] | None = None
         self._checks: dict[AttemptKey, dict[str, tuple[Any, ...]]] = {}
 
@@ -331,6 +334,15 @@ class _UIIndex:
         self._checks[key] = checks
         return checks
 
+    def approved(self, attempt: ProofAttempt, aid: str) -> bool:
+        if self.plan is None or attempt.plan_id != self.plan.id:
+            return True
+        if self._eligible is None:
+            from testence.ui_policy import reviewed_ui_failures
+
+            self._eligible = reviewed_ui_failures(self.run, self.plan)
+        return (_test_key(attempt), aid) in self._eligible
+
     def matches(
         self, green: ProofAttempt, other: _UIIndex, negative: ProofAttempt, aid: str
     ) -> bool:
@@ -382,6 +394,16 @@ def _pair_outcome(
                 return _Pair(
                     "stale", "no failed UI assertion retained the same bound check and target"
                 )
+            if negative_ui.plan is not None:
+                matching = frozenset(
+                    aid
+                    for aid in matching
+                    if green.oracles[claim, aid] != "ui" or negative_ui.approved(negative, aid)
+                )
+                if not matching:
+                    return _Pair(
+                        "stale", "no failed UI assertion followed the approved plan and actions"
+                    )
             return _Pair(
                 "proven",
                 "an assertion bound to the claim failed with the control active",
@@ -449,8 +471,8 @@ def _variant_outcome(
 
 
 class _AttemptIndex:
-    def __init__(self, run: LoadedRun) -> None:
-        self.ui = _UIIndex(run)
+    def __init__(self, run: LoadedRun, plan: PlanSpec | None = None) -> None:
+        self.ui = _UIIndex(run, plan)
         self.rows = list(iter_proof_attempts(run))
         self.by_node: dict[str, list[ProofAttempt]] = {}
         for row in self.rows:
@@ -467,10 +489,14 @@ class _AttemptIndex:
 
 
 def evaluate_negative_proof(
-    green: LoadedRun, negatives: Iterable[LoadedRun], *, inventory: VariantInventory | None = None
+    green: LoadedRun,
+    negatives: Iterable[LoadedRun],
+    *,
+    inventory: VariantInventory | None = None,
+    ui_plan: PlanSpec | None = None,
 ) -> dict[str, Any]:
     """Per required claim of ``green``: its negative-proof outcome and the evidence."""
-    runs = [(run, run_control(run), _AttemptIndex(run)) for run in negatives]
+    runs = [(run, run_control(run), _AttemptIndex(run, ui_plan)) for run in negatives]
     green_ui = _UIIndex(green)
     # A single injected defect may target thousands of claims. Index them
     # once, preserving the order of the supplied evidence for each claim.
