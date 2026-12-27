@@ -17,7 +17,7 @@ SCOPE = " within=(css='section.panel')"
 FIELD = "css='input.receipt'"
 
 
-def run(root, rev, name, n, clocks, fault):
+def run(root, rev, name, n, clocks, fault, *, customize=None):
     original = trial.prepare
 
     def prepare(bench, fault):
@@ -65,6 +65,8 @@ def run(root, rev, name, n, clocks, fault):
             """,
             )
         assert "event.target.replaceWith(button)" in bench.FORM
+        if customize is not None:
+            customize(bench)
         if clocks:
             bench.START_PROBE += "\n" + (HERE / "probe.py").read_text(encoding="utf-8")
         measure = bench.measure

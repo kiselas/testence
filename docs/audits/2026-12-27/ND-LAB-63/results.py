@@ -174,7 +174,7 @@ def verify(rows, url, *, inline=True, remounted=False):
     )
 
 
-def cell(root, name, rev, *, remounted=False):
+def cell(root, name, rev, *, remounted=False, separate=False):
     path = root / name
     data = read(path / "result.json")
     assert data["channel"] == CHANNEL and data["run_id"] == "session-" + name
@@ -193,7 +193,9 @@ def cell(root, name, rev, *, remounted=False):
     runs = list(attempts(path / "runs" / data["run_id"]))
     rows = sorted(
         (
-            verify(events, url, inline=remounted or rev in REVS, remounted=remounted)
+            verify(
+                events, url, inline=(remounted and not separate) or rev in REVS, remounted=remounted
+            )
             for events in runs
         ),
         key=lambda r: r["number"],
@@ -207,7 +209,7 @@ def cell(root, name, rev, *, remounted=False):
     wait = stats["wait_outcomes"]
     assert wait["by_op"]["expect_value"]["ok"]["n"] == 2 * CASES
     fields = wait.get("state_probes", {}).get("expect_value")
-    if remounted or rev == REVS[1]:
+    if (remounted and not separate) or rev == REVS[1]:
         assert fields["visible_fields"] == fields["measured"] == 2 * CASES
         assert fields["unmeasured"] == fields["timeouts"] == fields["native"] == 0
         assert fields["mismatches"] == sum(r["reads"] - 1 for r in rows)
