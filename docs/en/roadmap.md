@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-476 · Format evidence addresses without a temporary list
+
+[Archive comparison](../audits/2026-12-23/playwright-diagnostics/target-description.md) matched 17,512 addresses. The saving
+was 0.12–0.18 ms per thousand Python descriptions. Eleven cases
+await execution. Next examine the 3.38 s spent in secondary calls
+on 414 scoped role clicks. Keep fresh post-action observation.
+
 ## S8-475 · Build exact text filters without redundant Python regex work
 
 [Playwright selector comparison](../audits/2026-12-23/playwright-diagnostics/text-candidate.md) matched 4,898 archived

@@ -56,16 +56,16 @@ class Target:
         return self.kind != "text"
 
     def describe(self) -> str:
-        parts = [f"{self.kind}={self.value!r}"]
+        description = f"{self.kind}={self.value!r}"
         if self.name:
-            parts.append(f"name={self.name!r}")
+            description += f" name={self.name!r}"
         if self.nth is not None:
-            parts.append(f"nth={self.nth}")
+            description += f" nth={self.nth}"
         if not self.matches_exactly():
-            parts.append("substring")
+            description += " substring"
         if self.within is not None:
-            parts.append(f"within=({self.within.describe()})")
-        return " ".join(parts)
+            description += f" within=({self.within.describe()})"
+        return description
 
 
 @dataclass(frozen=True)
