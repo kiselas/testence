@@ -19,7 +19,13 @@ from testence.contracts import PlanSpec, load_plan
 from testence.contracts._validation import ContractError
 from testence.export import LoadedRun
 from testence.metrics import load_run
-from testence.persistence import PersistenceTracker, ReadGuard, Rule, persistence_rules
+from testence.persistence import (
+    PersistenceTracker,
+    ReadGuard,
+    Rule,
+    _read_digest,
+    persistence_rules,
+)
 from testence.ui_policy import ui_plan_errors
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,6 +94,76 @@ def test_one_api_event_or_two_even_when_polling(successful):
         assert link["calls"] == calls[-1].get("attempts", 1)
         if len(calls) == 2:
             assert link["calls"] >= 3
+
+
+@pytest.mark.parametrize("variant", ["delayed", "stable"])
+@pytest.mark.parametrize(
+    "damage", ["write", "other-url", "folded", "no-result", "both", "bad-status", "no-body"]
+)
+def test_a_matching_final_get_cannot_cover_a_broken_first_poll(successful, variant, damage):
+    _, events = successful
+    rows = _events(events, variant)
+    assert evaluate_attempt(rows, rows[-1])["assurance"] == "verified"
+    first, last = [e for e in rows if e["kind"] == "api.request"]
+    assert first["write_id"] == last["write_id"]
+    if damage == "write":
+        first["method"] = "POST"
+    elif damage == "other-url":
+        first["url"] += "/other"
+    elif damage == "folded":
+        first["attempts"] = 2
+    elif damage == "no-result":
+        del first["status"], first["response"]
+    elif damage == "both":
+        first["error"] = "unavailable"
+    elif damage == "bad-status":
+        first["status"] = 200.0
+    elif damage == "no-body":
+        del first["response"]["body"]
+    result = evaluate_attempt(rows, rows[-1])
+    assert result["assurance"] == "unverified"
+    assert result["observed_required_assertions"] == 1
+    assert (
+        "unverified persistence a.stored: invalid initial fresh read" in result["assurance_reasons"]
+    )
+
+
+@pytest.mark.parametrize("fault", ["timeout", "unavailable"])
+def test_a_later_fresh_read_can_resolve_a_transient_error(successful, fault):
+    _, events = successful
+    rows = _events(events, "delayed")
+    first, last = [e for e in rows if e["kind"] == "api.request"]
+    assert first["url"] == last["url"]
+    if fault == "timeout":
+        del first["status"], first["response"]
+        first["error"] = "TimeoutError: initial read"
+    else:
+        first["status"] = 503
+    assert evaluate_attempt(rows, rows[-1])["assurance"] == "verified"
+
+
+@pytest.mark.parametrize("damage", ["single-count", "no-url", "no-body", "bad-status", "no-status"])
+def test_a_matching_digest_does_not_make_a_malformed_single_read_valid(successful, damage):
+    _, events = successful
+    rows = _events(events)
+    (read,) = [e for e in rows if e["kind"] == "api.request"]
+    if damage == "single-count":
+        read["attempts"] = 1
+    elif damage == "no-url":
+        del read["url"]
+    elif damage == "no-body":
+        del read["response"]["body"]
+    elif damage == "bad-status":
+        read["status"] = True
+    elif damage == "no-status":
+        del read["status"]
+    for event in rows:
+        if event["kind"] in {"oracle", "assertion"} and "persistence" in event:
+            event["persistence"]["read_digest"] = _read_digest(read)
+    result = evaluate_attempt(rows, rows[-1])
+    assert result["assurance"] == "unverified"
+    assert result["observed_required_assertions"] == 1
+    assert any("unverified persistence a.stored" in r for r in result["assurance_reasons"])
 
 
 def test_declared_events_match_public_schema(successful):

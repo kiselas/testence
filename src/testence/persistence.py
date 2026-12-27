@@ -536,6 +536,25 @@ def _collection_error(
     return ""
 
 
+def _recorded_reply(read: dict[str, Any]) -> bool:
+    """A poll may fail transiently. A response and an error are exclusive."""
+    if "error" in read:
+        return (
+            "response" not in read
+            and "status" not in read
+            and isinstance(read["error"], str)
+            and bool(read["error"])
+        )
+    status = read.get("status")
+    response = read.get("response")
+    return (
+        type(status) is int
+        and 100 <= status <= 599
+        and isinstance(response, dict)
+        and "body" in response
+    )
+
+
 def persistence_errors(
     events: list[dict[str, Any]],
     rules: dict[str, dict[str, Any]],
@@ -617,9 +636,12 @@ def persistence_errors(
             return "missing matching browser mutation"
         calls = link.get("calls")
         ids = reads.get(write_id, [])
+        url = read.get("url")
         if (
             read.get("kind") != "api.request"
             or read.get("method") != "GET"
+            or not isinstance(url, str)
+            or not url
             or read.get("write_id") != write_id
             or _read_digest(read) != link.get("read_digest")
             or type(calls) is not int
@@ -630,8 +652,18 @@ def persistence_errors(
             or ids[-1] != read_id
         ):
             return "missing or changed final fresh read"
-        if observation.get("outcome") != "inconclusive" and (
-            "error" in read or "response" not in read
+        # api.polling emits the first GET unchanged. Only the last of two
+        # or more calls carries the total, including any folded middle reads.
+        first = by_id[ids[0]]
+        if (
+            "attempts" in first
+            or first.get("method") != "GET"
+            or first.get("url") != url
+            or (calls > 1 and not _recorded_reply(first))
+        ):
+            return "invalid initial fresh read"
+        if not _recorded_reply(read) or (
+            observation.get("outcome") != "inconclusive" and "error" in read
         ):
             return "missing authoritative response"
         step = write.get("step")
@@ -684,7 +716,7 @@ def persistence_errors(
             < positions[id(click)]
             < positions[id(end)]
             < positions[id(write)]
-            < positions[id(by_id[ids[0]])]
+            < positions[id(first)]
             <= positions[id(read)]
             < positions[id(oracle)]
             < at

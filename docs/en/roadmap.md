@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-458 · First read after a mutation
+
+[Require both retained GETs](../audits/2026-12-23/collection-guard/persistence-polls.md)
+to agree on the endpoint. Allow a transient error before a usable response.
+All 126 archived observations with multiple reads kept their verdicts.
+Run the 21 new controls, then check minimum sampling for stability windows.
+
 ## S8-457 · Confirming persisted state
 
 [Replay](../audits/2026-12-23/collection-guard/persistence-oracle.md)
