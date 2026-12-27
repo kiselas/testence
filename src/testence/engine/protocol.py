@@ -487,7 +487,9 @@ class Engine(Protocol):
     def net_mark(self) -> int:
         """Position marker in the capture buffer, for scoping response waits.
 
-        Take a mark *before* the action, pass it to ``wait_for_response`` as
+        Use a non-negative position up to the current log length. A mark is
+        local to one capture and expires at reset. Take it *before* the
+        action, pass it to ``wait_for_response`` as
         ``since`` — otherwise an earlier request to the same endpoint (a list
         refetch, a previous save) satisfies the wait and the test synchronizes on
         the wrong round-trip.

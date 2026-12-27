@@ -57,6 +57,7 @@ from testence.engine.rendered_text import SELECTOR, rendered_text, text_collecti
 
 from ._fingerprint import CandidateScanFailure, FingerprintFailure
 from .capabilities import Capability
+from .conditions import validate_network_wait
 from .native_routes import NativeRoutes
 from .protocol import Engine, NetRecord, NetworkCaptureError, RowCheck, Target
 from .response_rewrites import ResponseRewrites
@@ -111,8 +112,6 @@ _SECRET_FIELD_VALUES_JS = """() => {
     .map((field) => field.value)
     .filter((value) => value);
 }"""
-#: Verbs that must never be accepted as a URL fragment: see wait_for_request.
-_HTTP_VERBS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 
 #: Injected into every document when ``reduce_motion`` is on. CSS transitions and
 #: entry animations add 150–300 ms to every modal/panel open — pure wait for a
@@ -2799,24 +2798,24 @@ class PlaywrightCdpEngine(Engine):
         sites in this repo did exactly that. Passing a verb as the URL fragment is
         now a loud error rather than a quiet false negative.
         """
-        if url_contains.upper() in _HTTP_VERBS:
-            raise ValueError(
-                f"wait_for_request({url_contains!r}) matches the URL, never the "
-                f'method — call wait_for_request("/api/", method='
-                f'"{url_contains.upper()}") instead'
-            )
+        budget = self.timeout_ms if timeout_ms is None else timeout_ms
+        validate_network_wait("wait_for_request", url_contains, method, budget)
+        if type(since) is not int or not 0 <= since <= len(self._net):
+            raise ValueError("invalid network capture position")
         page = self._require_page()
         wanted = method.upper() if method else None
-        deadline = time.monotonic() + (timeout_ms or self.timeout_ms) / 1000
+        deadline = time.monotonic() + budget / 1000
         with self._timed("wait_for_request", f"{method or 'ANY'} {url_contains}"):
             start = since
             while True:
-                for record in self._net[since:]:
+                stop = len(self._net)
+                for index in range(since, stop):
+                    record = self._net[index]
                     if url_contains in record.url and (wanted is None or record.method == wanted):
                         return True
                 if self.network_incomplete_since(start):
                     raise NetworkCaptureError("network capture lost requests; absence is unknown")
-                since = len(self._net)
+                since = stop
                 remaining = (deadline - time.monotonic()) * 1000
                 if remaining <= 0:
                     return False
@@ -2851,34 +2850,38 @@ class PlaywrightCdpEngine(Engine):
         aborted mutation means "the server may well have applied it, ask an
         oracle", not "nothing happened".
         """
+        budget = self.timeout_ms if timeout_ms is None else timeout_ms
+        validate_network_wait("wait_for_response", url_contains, method, budget)
+        if type(since) is not int or not 0 <= since <= len(self._net):
+            raise ValueError("invalid network capture position")
         wanted = method.upper() if method else None
         page = self._require_page()
-        deadline = time.monotonic() + (timeout_ms or self.timeout_ms) / 1000
+        deadline = time.monotonic() + budget / 1000
         aborted: str | None = None
-        if since < 0:
-            since = max(0, len(self._net) + since)
         start = since
+        watched: list[NetRecord] = []
+
+        def candidates(begin: int, end: int) -> Iterator[NetRecord]:
+            # The tap appends requests, then updates body, status and failure
+            # in place. Only method and URL are stable across dispatcher turns.
+            yield from watched
+            for index in range(begin, end):
+                entry = self._net[index]
+                if url_contains in entry.url and (wanted is None or entry.method == wanted):
+                    watched.append(entry)
+                    yield entry
+
         with self._timed("wait_for_response", f"{method or 'ANY'} {url_contains}") as timing:
             while True:
-                # The tap never changes method or URL. Keep the first possible
-                # match, even if its predicate currently rejects a pending body.
                 stop = len(self._net)
-                revisit = stop
-                for index in range(since, stop):
-                    record = self._net[index]
-                    if url_contains not in record.url:
-                        continue
-                    if wanted is not None and record.method != wanted:
-                        continue
-                    if revisit == stop:
-                        revisit = index
+                for record in candidates(since, stop):
                     if predicate is not None and not predicate(record):
                         continue
                     if record.status is not None:
                         return record
                     if record.failure:
                         aborted = record.failure
-                since = max(since, revisit)
+                since = stop
                 if self.network_incomplete_since(start):
                     raise NetworkCaptureError("network capture lost requests; response is unknown")
                 # Responses update existing requests in place. Revisit pending

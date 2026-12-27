@@ -13,7 +13,7 @@ import re
 import sys
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 from uuid import uuid4
@@ -30,6 +30,8 @@ from testence.engine import (
     secondary_waits,
 )
 from testence.engine._fingerprint import FingerprintFailure
+from testence.engine.conditions import validate_network_wait
+from testence.engine.protocol import NetworkCaptureError, network_incomplete
 from testence.evidence import EvidenceWriter
 from testence.fingerprints import FingerprintStore
 
@@ -1765,30 +1767,74 @@ class Actions:
         sent, or was cut off before a response, fails the block rather than passing
         silently. ``request`` is a URL fragment or a ``RequestExpectation`` (method,
         origin, correlation id, GraphQL operation), which also fixes the method.
+        A network log, when provided, must expose the same captured record
+        after the mark. A mocked response retains its diagnostic flag.
         """
         from testence.oracle import RequestExpectation
 
-        require_capabilities(self.engine, "expect_request", Capability.NETWORK)
+        engine = self.engine
+        require_capabilities(engine, "expect_request", Capability.NETWORK)
         verb: str | None
         predicate: Callable[[NetRecord], bool] | None
+        accepted: NetRecord | None = None
+        snapshot: NetRecord | None = None
         if isinstance(request, RequestExpectation):
-            fragment, verb, predicate = request.path, request.method, request.matches
+            fragment, verb = request.path, request.method
+            if method is not None and (
+                not isinstance(method, str) or method.upper() != verb.upper()
+            ):
+                raise ValueError("method conflicts with RequestExpectation")
+            matches = request.matches
+
+            def observed(entry: NetRecord) -> bool:
+                nonlocal accepted, snapshot
+                matched = matches(entry)
+                if matched and entry.status is not None:
+                    # Check the adapter's result without running user code again.
+                    accepted, snapshot = entry, replace(entry)
+                return matched
+
+            predicate = observed
         else:
-            fragment, verb, predicate = str(request), method, None
+            fragment, verb, predicate = request, method, None
+        validate_network_wait("expect_request", fragment, verb, timeout_ms)
+        if verb is not None:
+            verb = verb.upper()
         label = f"{verb + ' ' if verb else ''}{fragment}"
         holder = ExpectedRequest(label)
         with self.step(intent or f"the block sends {label}"):
-            mark = self.engine.net_mark()
+            mark = engine.net_mark()
+            if type(mark) is not int or mark < 0:
+                raise NetworkCaptureError("invalid network capture position")
             yield holder
-            record = self.engine.wait_for_response(
+            record = engine.wait_for_response(
                 fragment, method=verb, since=mark, timeout_ms=timeout_ms, predicate=predicate
             )
-            holder.record = record
+            if network_incomplete(engine, mark):
+                raise NetworkCaptureError("incomplete network capture during request wait")
+            log = getattr(engine, "network_log", None)
             if record is not None:
+                if (
+                    not isinstance(record, NetRecord)
+                    or not isinstance(record.url, str)
+                    or fragment not in record.url
+                    or not isinstance(record.method, str)
+                    or not record.method
+                    or (verb is not None and record.method.upper() != verb)
+                    or type(record.status) is not int
+                    or not 100 <= record.status <= 599
+                    or record.failure is not None
+                    or (predicate is not None and (record is not accepted or record != snapshot))
+                ):
+                    raise NetworkCaptureError("adapter returned an invalid or unmatched response")
+                if callable(log):
+                    rows = log()
+                    if not any(rows[i] is record for i in range(mark, len(rows))):
+                        raise NetworkCaptureError("response outside the marked request window")
+                holder.record = record
                 return
             # Inspect the completed window without starting another driver wait.
             # A different GraphQL operation may use the very same URL and method.
-            log = getattr(self.engine, "network_log", None)
             if callable(log):
                 sent = any(
                     predicate(entry)
@@ -1803,7 +1849,7 @@ class Actions:
                     f"no completed response matching {label}; request identity unknown"
                 )
             else:
-                sent = self.engine.wait_for_request(fragment, method=verb, since=mark, timeout_ms=1)
+                sent = engine.wait_for_request(fragment, method=verb, since=mark, timeout_ms=1)
             if sent:
                 raise AssertionError(
                     f"{label} was sent but no response arrived within {timeout_ms} ms "

@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-404. Waiting for the response to an action
+
+[Network waits](../audits/2026-12-23/playwright-diagnostics/network-candidates.md) filter each request by URL and method once per wait.
+Body, completion and predicates are checked again. Logged adapters must return the
+current window's record. The SPA probe requires a visible outcome and a single
+server receipt. The 84 new cases and live measurements await execution.
+
 ## S8-403. Locator suggestions on failure
 
 [Candidate scans](../audits/2026-12-23/playwright-diagnostics/candidate-scan.md) include H4–H6 and withhold suggestions on overflow.

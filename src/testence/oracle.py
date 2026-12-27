@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Callable, cast
 
 from testence.api import ApiClient, Response
 from testence.engine import NetRecord
+from testence.engine.conditions import validate_network_wait
 from testence.engine.protocol import NetworkCaptureError, network_incomplete
 from testence.evidence import EvidenceWriter
 
@@ -117,6 +118,9 @@ def _contains_scalar(value: Any, wanted: str) -> bool:
     return str(value) == wanted
 
 
+_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
+
+
 @dataclass(frozen=True)
 class RequestExpectation:
     """Identity of the one mutation response that belongs to an action."""
@@ -133,8 +137,14 @@ class RequestExpectation:
             raise ValueError("request expectation path must start with '/'")
         if urllib.parse.urlsplit(self.path).query or urllib.parse.urlsplit(self.path).fragment:
             raise ValueError("request expectation path cannot contain query or fragment")
-        if not self.method or self.method.upper() == "GET":
+        if (
+            not isinstance(self.method, str)
+            or not self.method
+            or self.method.upper() in _READ_METHODS
+        ):
             raise ValueError("request expectation must name a mutation method")
+        if self.predicate is not None and not callable(self.predicate):
+            raise ValueError("request predicate must be callable")
         if self.origin is not None:
             scheme, host, _port = _origin(self.origin)
             if scheme not in {"http", "https"} or not host:
@@ -983,6 +993,7 @@ def _verify_mutation(
 ) -> OracleObservation:
     _assertion_identity(assertion_id, claim_id)
     # A misconfigured window must fail before the mutation, not after it was sent.
+    validate_network_wait("mutation", request.path, request.method, request_timeout_ms)
     if isinstance(expected, ExpectedState):
         _check_observation_window(expected, deadline_ms, poll_ms)
     state = (
@@ -994,6 +1005,8 @@ def _verify_mutation(
         )
     )
     mark = actions.engine.net_mark()
+    if type(mark) is not int or mark < 0:
+        raise OracleInconclusive("invalid network capture position before mutation")
     actions.click(save_target, intent=f"delete {name}" if deletion else f"save {name}")
     try:
         response = actions.engine.wait_for_response(
@@ -1166,6 +1179,38 @@ def _takes_one_argument(function: Callable[..., Any]) -> bool:
     return len(required) == 1
 
 
+def _save_response(engine: Any, fragment: str, mark: int, budget: int) -> tuple[Any, bool]:
+    """Wait once for a write, then diagnose it from the same capture window."""
+
+    def mutation(entry: NetRecord) -> bool:
+        return bool(entry.method) and entry.method.upper() not in _READ_METHODS
+
+    log = getattr(engine, "network_log", None)
+    if not callable(log):
+        # Older adapters expose only the two waits, without a predicate or log.
+        response = engine.wait_for_response(fragment, since=mark, timeout_ms=budget)
+        if isinstance(response, NetRecord) and (
+            not mutation(response) or fragment not in response.url
+        ):
+            raise OracleInconclusive("save response does not match the requested mutation")
+        return response, response is not None or engine.wait_for_request(
+            fragment, since=mark, timeout_ms=1
+        )
+
+    response = engine.wait_for_response(fragment, since=mark, timeout_ms=budget, predicate=mutation)
+    rows = log()
+    if mark > len(rows):
+        raise OracleInconclusive("network capture reset during save")
+    writes = [entry for entry in rows[mark:] if fragment in entry.url and mutation(entry)]
+    if len(writes) > 1:
+        raise OracleInconclusive("multiple matching mutations during save")
+    if response is not None and (
+        not isinstance(response, NetRecord) or not writes or response is not writes[0]
+    ):
+        raise OracleInconclusive("save response outside the marked mutation window")
+    return response, bool(writes)
+
+
 def save_and_verify(
     actions: Any,
     save_target: Any,
@@ -1191,7 +1236,7 @@ def save_and_verify(
       server-side logic, and copies drift silently. Comparing the two views after
       each save is what makes a UI test worth more than an API test.
 
-    ``expect_request`` additionally scopes a completed response to this click,
+    ``expect_request`` additionally scopes a completed write to this click,
     which distinguishes "the server rejected it" from "the front end never
     asked" without waiting for global network quiet. ``settle_ms`` is the response
     budget in that path and the legacy network-idle budget only when no request
@@ -1201,7 +1246,11 @@ def save_and_verify(
     """
     bound_assertion = _assertion_identity(assertion_id, claim_id)
     assertion_source = _source_location()
+    if expect_request is not None:
+        validate_network_wait("save_and_verify", expect_request, None, settle_ms)
     mark = actions.engine.net_mark() if expect_request else 0
+    if type(mark) is not int or mark < 0:
+        raise OracleInconclusive("invalid network capture position before save")
     actions.click(save_target, intent=f"save {name}")
     if expect_request:
         # A completed mutation response is the outcome boundary. Waiting for
@@ -1209,22 +1258,15 @@ def save_and_verify(
         # burns the entire budget on polling/streaming SPAs. Scope the response to
         # this click so an earlier list/save request cannot satisfy it.
         try:
-            response = actions.engine.wait_for_response(
-                expect_request,
-                since=mark,
-                timeout_ms=settle_ms,
-            )
-            request_seen = response is not None or actions.engine.wait_for_request(
-                expect_request, since=mark, timeout_ms=1
-            )
+            response, request_seen = _save_response(actions.engine, expect_request, mark, settle_ms)
         except NetworkCaptureError as exc:
             raise OracleInconclusive(f"saving {name}: incomplete network capture") from exc
         if network_incomplete(actions.engine, mark):
             raise OracleInconclusive(f"saving {name}: incomplete network capture")
         if not request_seen:
             raise AssertionError(
-                f"saving {name} sent no request matching {expect_request!r} — "
-                "the UI accepted the click but nothing reached the server"
+                f"saving {name} sent no write matching {expect_request!r} — "
+                "nothing reached the server for this mutation"
             )
         if response is None:
             raise OracleInconclusive(f"saving {name}: matching request had no completed response")
@@ -1234,7 +1276,7 @@ def save_and_verify(
                 "ex.route, not the server, so it proves nothing about persistence"
             )
         if isinstance(response, NetRecord):
-            if response.failure or response.status is None:
+            if response.failure is not None or type(response.status) is not int:
                 raise OracleInconclusive(f"saving {name}: incomplete mutation response")
             if not 200 <= response.status < 300:
                 raise AssertionError(f"saving {name}: mutation returned HTTP {response.status}")

@@ -342,6 +342,20 @@ may already have changed server state. Use an independent fresh read.
 Pass a `RequestExpectation` for a method, origin, correlation id or
 GraphQL operation. `sent.response.mocked` identifies an answer from `ex.route`.
 
+Use a nonempty URL fragment and a positive integer timeout in milliseconds.
+A bare HTTP verb, surrounding whitespace or conflicting methods fail before
+the action. The engine requires an integer mark from the current log between
+zero and its length. Take a new mark after a reset. Adapters exposing
+`network_log()` must return the actual `NetRecord` from the marked window.
+The block rejects incomplete capture and an unconfirmed structured filter.
+Adapters without a log cannot independently establish record membership.
+
+With a network log, `save_and_verify(expect_request=...)` requires a single
+matching write. Background GET, HEAD, OPTIONS and TRACE requests cannot
+confirm a save. Use `save_and_verify_state` for operations that share a
+route and need a specific identity. Keep both the visible result and the
+fresh read of persisted state.
+
 If Playwright loses a whole request to capture limits, a missing match
 raises `NetworkCaptureError` from `testence.engine` in the engine waits.
 Keep this failure visible. Check the API prefix and the capture counters.

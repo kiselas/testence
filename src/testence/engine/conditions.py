@@ -1,10 +1,36 @@
-"""Validated, deterministic DOM synchronization conditions."""
+"""Validated, deterministic browser synchronization conditions."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from testence.engine.protocol import Target
+
+_HTTP_VERBS = frozenset(
+    {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONNECT", "TRACE"}
+)
+
+
+def validate_network_wait(
+    operation: str, fragment: str, method: str | None, timeout_ms: int
+) -> None:
+    """Reject ambiguous network filters before performing a user action."""
+    if not isinstance(fragment, str) or not fragment or fragment != fragment.strip():
+        raise ValueError(f"{operation} requires a non-empty URL fragment without outer whitespace")
+    if fragment.upper() in _HTTP_VERBS:
+        if operation == "save_and_verify":
+            raise ValueError("expect_request requires a URL fragment, not an HTTP method")
+        raise ValueError(
+            f"{operation}({fragment!r}) matches the URL, never the "
+            f'method — call {operation}("/api/", method="{fragment.upper()}") instead'
+        )
+    if method is not None and (
+        not isinstance(method, str) or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", method)
+    ):
+        raise ValueError("method must be an HTTP method token")
+    if type(timeout_ms) is not int or timeout_ms <= 0:
+        raise ValueError("timeout_ms must be a positive integer")
 
 
 def validate_wait(
