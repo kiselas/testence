@@ -9,6 +9,7 @@ from statistics import median
 from click_compare import receipts
 from fingerprint_compare import steps as fingerprint_steps
 from fingerprint_compare import validate as validate_fingerprint
+from native_waits import breakdown, check_heading, native_waits, span
 from step_clock import event_totals
 from step_clock_check import validate
 
@@ -19,7 +20,8 @@ LABELS = {1: "role='heading' name='Аналитика'", 2: """css='a[href="/ban
 
 
 def targets(events, run):
-    frames, attempts, expected = {}, {}, {}
+    frames, expected = {}, {}
+    attempts: dict[int, tuple[str, str, str]] = {}
     for event in events:
         if event["kind"] not in ("step.start", "step.end"):
             continue
@@ -140,7 +142,10 @@ def lag_bounds(after_dom_ms, round_trip_ms, tail_ns):
 
 
 def lag_summary(data, rows):
-    bounds = [lag_bounds(*rows[row[0]][1:], row[6]) for row in data["rows"]]
+    bounds = []
+    for row in data["rows"]:
+        _, after_dom, round_trip = rows[row[0]]
+        bounds.append(lag_bounds(after_dom, round_trip, row[6]))
     assert len(bounds) == 24
 
     def quantiles(values):
@@ -177,7 +182,7 @@ def heading_entry(group, native_ns):
     assert type(group["ops"]) is int and group["ops"] > 0
     assert type(top) is list and len(top) == min(5, group["ops"])
     assert type(native_ns) is int and native_ns > 0
-    previous = 10**15
+    previous = 1e15
     match = None
     for entry in top:
         assert isinstance(entry, dict) and not entry.get("nested_in")
@@ -293,15 +298,55 @@ def visibility(data, run, mode, expected, clocks, events, tails):
     )
 
 
+def heading_calls(events, expected, calls, probes=None):
+    """Bind the host's ordered native calls to this exact heading and proof."""
+    owners = {e["seq"]: e for e in events if e["kind"] == "step.end"}
+    readings = [e for e in events if e["kind"] == "test.waits"]
+    groups = {e["proof_id"]: e for e in readings}
+    assert len(readings) == len(groups) == 24
+    starts = [e for e in events if e["kind"] == "step.start" and e.get("target") == LABELS[1]]
+    assert len(starts) == 24 and all(e["step"] == "s6" for e in starts)
+    normal = [100] * 3 + [250] * 6 + [2450] * 3
+    result = []
+    for seq, (_, kind) in expected.items():
+        if kind != 1:
+            continue
+        group = groups[owners[seq]["proof_id"]]
+        series = calls[seq]
+        # Include gaps inside expect_visible. A call outside the top five
+        # still has to fit under the last retained duration.
+        entry = heading_entry(group, span(series))
+        elapsed = probes[seq] if probes is not None else None
+        confirmation = None
+        if entry is not None:
+            timeout, left = entry["confirmation"]
+            confirmation = timeout * 1000 - left
+            recorded = entry["visibility_probes"]
+            assert type(recorded) is list and len(recorded) == 3
+            assert all(type(v) is int and v >= 0 for v in recorded)
+            assert recorded[0] == len(series) - 1
+            if elapsed is None:
+                assert recorded[0] <= len(normal) and recorded[1] == sum(normal[: recorded[0]])
+                elapsed = recorded[2]
+            assert elapsed == recorded[2]
+        check_heading(series, elapsed, confirmation)
+        result.append(series)
+    assert len(result) == 24
+    return breakdown(result)
+
+
 def main(suite, folder, mode=None):
     run = folder.name
     events = list(read_serial_ledger(suite / "runs" / run))
     expected = targets(events, run)
-    data = json.loads((folder / "dashboard-clock.json").read_text(encoding="utf-8"))
-    rows = samples(data, run, expected)
-    rejected = controls(data, run, expected, events)
     raw = json.loads((folder / "step-clock.json").read_text(encoding="utf-8"))
     validate(events, raw)
+    if mode is not None:
+        from poll_context import read_steps
+
+        assert mode in ("plain", "split", "joined")
+        read_steps(events, raw, run, require_totals=True)
+        native = native_waits(folder, raw)
     if mode is not None or (folder / "event-clock.json").exists():
         print("EventInfo.value by readiness [calls, ns, exceptions]", event_totals(folder, raw))
     else:
@@ -316,13 +361,21 @@ def main(suite, folder, mode=None):
         assert type(n) is type(ns) is type(failed) is int and n >= 1 and ns > 0 and failed == n - 1
         if kind == 2:
             assert n == 1 and clicks[seq]["input"] == clicks[seq]["done"] == 1
+    if mode == "plain":
+        assert not (folder / "dashboard-clock.json").exists()
+        assert not (folder / "visibility-clock.json").exists()
+        print(mode, "heading wait_for", heading_calls(events, expected, native))
+        return
+    data = json.loads((folder / "dashboard-clock.json").read_text(encoding="utf-8"))
+    rows = samples(data, run, expected)
+    rejected = controls(data, run, expected, events)
     print(run, "matched", len(rows), "controls", rejected)
     if mode is not None:
         data = json.loads((folder / "visibility-clock.json").read_text(encoding="utf-8"))
         tails = post_wait(events, json.loads((folder / "fingerprints-cost.json").read_bytes()))
         totals = visibility(data, run, mode, expected, clocks, events, tails)
         rows_visibility = data["rows"]
-        damaged = [
+        damaged: list[dict[str, object]] = [
             {"mode": "other"},
             {"run": "other"},
             {"pending": True},
@@ -342,6 +395,8 @@ def main(suite, folder, mode=None):
                 continue
             raise AssertionError("corrupt visibility receipt accepted")
         print(mode, totals, "rejected", len(damaged))
+        probes = {row[0]: row[3] for row in rows_visibility}
+        print(mode, "heading wait_for", heading_calls(events, expected, native, probes))
         print("all headings, signed wait return", lag_summary(data, rows))
     for kind in (1, 2):
         group = [rows[k] for k, (_, what) in expected.items() if what == kind]

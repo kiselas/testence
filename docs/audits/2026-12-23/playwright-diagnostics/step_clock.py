@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from playwright._impl._sync_base import EventInfo, SyncBase
 from playwright.sync_api import Browser, BrowserContext, BrowserType
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from testence.api import ApiClient
 from testence.evidence import EvidenceWriter
@@ -72,6 +73,7 @@ class Frame(TypedDict):
     ns: int
     costs: dict[str, list[int]]
     events: dict[str, list[int]]
+    waits: list[tuple[int, int, str]]
     start: int
 
 
@@ -137,6 +139,7 @@ def observe(folder, manager, *, detail=False):
     active: list[Frame] = []
     rows = []
     events = []
+    waits = []
     outside: dict[str, list[int]] = {}
     send = EvidenceWriter.emit
     busy = False
@@ -158,7 +161,13 @@ def observe(folder, manager, *, detail=False):
                 assert event.payload["depth"] == len(active)
                 active.append(
                     Frame(
-                        key=address, children=0, ns=0, costs={}, events={}, start=perf_counter_ns()
+                        key=address,
+                        children=0,
+                        ns=0,
+                        costs={},
+                        events={},
+                        waits=[],
+                        start=perf_counter_ns(),
                     )
                 )
             else:
@@ -172,6 +181,8 @@ def observe(folder, manager, *, detail=False):
                 rows.append([event.seq, elapsed, elapsed - frame["ns"], frame["costs"]])
                 if frame["events"]:
                     events.append([event.seq, frame["events"]])
+                if frame["waits"]:
+                    waits.append([event.seq, frame["waits"]])
         return event
 
     def wrap(original, label):
@@ -194,17 +205,23 @@ def observe(folder, manager, *, detail=False):
             busy = True
             state = _readiness(args[0]) if label == "event" else None
             failed = 0
+            outcome = "ok"
             start = perf_counter_ns()
             try:
                 return original(*args, **kwargs)
-            except BaseException:
+            except BaseException as exc:
                 failed = 1
                 entry[2] += 1
+                if detail and key == "wait_for":
+                    outcome = "timeout" if isinstance(exc, PlaywrightTimeoutError) else "error"
                 raise
             finally:
                 elapsed = perf_counter_ns() - start
                 entry[1] += elapsed
                 busy = False
+                if detail and key == "wait_for":
+                    frame = active[-1]
+                    frame["waits"].append((start - frame["start"], elapsed, outcome))
                 if state is not None:
                     sample = active[-1]["events"].setdefault(state, [0, 0, 0])
                     sample[0] += 1
@@ -242,10 +259,11 @@ def observe(folder, manager, *, detail=False):
             if detail:
                 with (folder / "outside-clock.json").open("x", encoding="utf-8") as file:
                     json.dump(outside, file)
+                digest = sha256(output.read_bytes()).hexdigest()
+                with (folder / "native-waits.json").open("x", encoding="utf-8") as file:
+                    json.dump({"run": folder.name, "clock": digest, "waits": waits}, file)
                 with (folder / "event-clock.json").open("x", encoding="utf-8") as file:
-                    json.dump(
-                        {"clock": sha256(output.read_bytes()).hexdigest(), "events": events}, file
-                    )
+                    json.dump({"clock": digest, "events": events}, file)
             assert not active and not busy
 
 

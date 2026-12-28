@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-502 · Individual Playwright waits during login
+
+[Of 144 logins](../audits/2026-12-23/playwright-diagnostics/native-waits.md), 118 used three calls and 26 used two.
+The median difference includes application readiness. Record native
+durations and outcomes per call in the lab. Compare the split and joined
+schedules with a plain control, preserving fast calls and the deadline.
+Next identify the targets of 383 steps combining one wait and input_value.
+
 ## S8-501 · Check worker addresses while reading
 
 [All 181 archives matched S8-500](../audits/2026-12-23/playwright-diagnostics/reader-addresses.md). Across two 1,000-case
