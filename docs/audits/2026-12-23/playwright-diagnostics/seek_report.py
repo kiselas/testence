@@ -90,6 +90,32 @@ def marker(driver, lag) -> Marker:
     )
 
 
+def lookup_interval(poll, checked, stop, expected):
+    lookups = poll["lookups"]
+    assert type(lookups) is list and len(lookups) == 1
+    lookup = lookups[0]
+    assert set(lookup) == {"start", "end", "exact", "kind"} and lookup["exact"] is True
+    left, right = number(lookup["start"]), number(lookup["end"])
+    assert checked <= left <= right <= stop and lookup["kind"] == expected
+    return left, right
+
+
+def late_duplicate(row):
+    """The fixture separately requires Playwright's strict violation and zero input."""
+    polls = row["polls"]
+    assert row["ok"] is False and "attempt" not in row
+    assert type(polls) is list and len(polls) >= 2
+    previous = number(row["begin"])
+    for i, poll in enumerate(polls):
+        start, pre, checked, end = (number(poll[k]) for k in ("start", "pre", "checked", "end"))
+        assert previous <= start <= pre <= checked <= end <= number(row["end"])
+        assert number(poll["checks"]) == 1
+        last = i == len(polls) - 1
+        assert poll["kind"] == ("error" if last else "retry")
+        lookup_interval(poll, checked, end, "error" if last else "empty")
+        previous = end
+
+
 def partition(row, driver, lag):
     """Split only the interval ending at the first pointer attempt."""
     assert row["ok"] is True and driver["safe"] is True
@@ -109,6 +135,8 @@ def partition(row, driver, lag):
     assert type(polls) is list and polls
     previous = row["begin"]
     setup = checks = resolution = gap = timers = 0
+    empty = handle = handoff = 0
+    lookup_low = lookup_high = 0
     next_floor = None
     for i, poll in enumerate(polls):
         start, pre, checked, end = (number(poll[k]) for k in ("start", "pre", "checked", "end"))
@@ -124,23 +152,43 @@ def partition(row, driver, lag):
             gap_high += upper
             if previous < window.earliest and window.latest < start:
                 next_floor = lower / 1e6
+        # A miss returns null before the result metadata / element reads.
+        # Reject detached or ambiguous histories rather than counting a
+        # resolved handle on an earlier poll as an ordinary miss.
         if i + 1 == len(polls):
             assert poll["kind"] == "return" and checked <= attempt <= end
             stop = attempt
+            left, right = lookup_interval(poll, checked, stop, "handle")
+            handle = right - left
+            handoff = attempt - right
         else:
             assert poll["kind"] == "retry" and end <= attempt
             stop = end
+            left, right = lookup_interval(poll, checked, stop, "empty")
+            empty += right - left
+        lower, upper = window.overlap(left, right)
+        lookup_low += lower
+        lookup_high += upper
         checks += checked - pre
         resolution += pre - start + stop - checked
         previous = end
     seek = attempt - row["begin"]
     assert setup + checks + resolution + gap == seek
     assert 0 <= gap_low <= gap_high <= gap and gap_low <= after_low and gap_high <= after_high
+    overhead = resolution - empty - handle - handoff
+    assert overhead >= 0 and 0 <= lookup_low <= lookup_high <= empty + handle
+    assert lookup_low + gap_low <= after_low and lookup_high + gap_high <= after_high
     return dict(
         seek=seek / 1e6,
         setup=setup / 1e6,
         checks=checks / 1e6,
         resolution=resolution / 1e6,
+        empty_lookups=empty / 1e6,
+        handle_lookup=handle / 1e6,
+        handoff=handoff / 1e6,
+        callback_rest=overhead / 1e6,
+        lookup_after_min=lookup_low / 1e6,
+        lookup_after_max=lookup_high / 1e6,
         cpu=number(row["cpuUs"]) / 1000,
         gap=gap / 1e6,
         requested=timers,
@@ -195,6 +243,12 @@ def summarize(label, rows):
         "setup",
         "checks",
         "resolution",
+        "empty_lookups",
+        "handle_lookup",
+        "handoff",
+        "callback_rest",
+        "lookup_after_min",
+        "lookup_after_max",
         "gap",
         "requested",
         "polls",

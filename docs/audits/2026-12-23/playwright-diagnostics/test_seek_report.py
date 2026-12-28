@@ -1,9 +1,13 @@
 """Receipt controls, fabricated clocks only. No timing claims."""
 
 import pytest
-from seek_report import marker, partition, schedule
+from seek_report import late_duplicate, marker, partition, schedule
 
 MS = 1_000_000
+
+
+def lookup(left, right, kind="empty"):
+    return [dict(start=left * MS, end=right * MS, exact=True, kind=kind)]
 
 
 def example() -> tuple[dict, dict]:
@@ -21,8 +25,24 @@ def example() -> tuple[dict, dict]:
         end=80 * MS,
         cpuUs=1300,
         polls=[
-            dict(start=2 * MS, pre=3 * MS, checked=5 * MS, end=8 * MS, kind="retry", checks=1),
-            dict(start=29 * MS, pre=30 * MS, checked=31 * MS, end=76 * MS, kind="return", checks=1),
+            dict(
+                start=2 * MS,
+                pre=3 * MS,
+                checked=5 * MS,
+                end=8 * MS,
+                kind="retry",
+                checks=1,
+                lookups=lookup(5, 7),
+            ),
+            dict(
+                start=29 * MS,
+                pre=30 * MS,
+                checked=31 * MS,
+                end=76 * MS,
+                kind="return",
+                checks=1,
+                lookups=lookup(32, 34, "handle"),
+            ),
         ],
     )
     driver = dict(
@@ -51,6 +71,12 @@ def test_partition_ends_at_first_attempt():
         setup=1,
         checks=3,
         resolution=9,
+        empty_lookups=2,
+        handle_lookup=2,
+        handoff=1,
+        callback_rest=4,
+        lookup_after_min=2,
+        lookup_after_max=2,
         cpu=1.3,
         gap=21,
         requested=20,
@@ -91,12 +117,104 @@ def test_clip_partial_overlap_to_the_search_and_the_actual_gap(lag, search, gaps
 def test_add_only_disjoint_pauses_after_the_marker():
     row, driver = example()
     row["polls"].insert(
-        1, dict(start=10 * MS, pre=11 * MS, checked=12 * MS, end=16 * MS, kind="retry", checks=1)
+        1,
+        dict(
+            start=10 * MS,
+            pre=11 * MS,
+            checked=12 * MS,
+            end=16 * MS,
+            kind="retry",
+            checks=1,
+            lookups=lookup(13, 15),
+        ),
     )
     part = partition(row, driver, 46)
     assert part["next_floor"] is None
     assert (part["gap_after_min"], part["gap_after_max"]) == (9, 13)
     assert part["gap"] == 15
+    assert part["empty_lookups"] == 4
+    assert (part["lookup_after_min"], part["lookup_after_max"]) == (2, 4)
+
+
+@pytest.mark.parametrize(
+    ("lag", "bounds"),
+    [(0, (0, 0)), (25, (0, 1)), (33, (1, 2)), (52, (2, 3)), (53, (2, 4)), (90, (4, 4))],
+)
+def test_lookup_time_includes_only_overlap_with_browser_marker(lag, bounds):
+    part = partition(*example(), lag)
+    assert (part["lookup_after_min"], part["lookup_after_max"]) == bounds
+    assert (
+        sum(part[k] for k in ("empty_lookups", "handle_lookup", "handoff", "callback_rest"))
+        == part["resolution"]
+    )
+
+
+def test_link_found_on_first_lookup_has_no_miss_or_gap_cost():
+    row, driver = example()
+    row["polls"].pop(0)
+    part = partition(row, driver, 46)
+    assert part["polls"] == 1
+    assert part["empty_lookups"] == part["gap"] == part["requested"] == 0
+    assert part["handle_lookup"] == 2
+
+
+@pytest.mark.parametrize(
+    ("index", "change"),
+    [
+        (0, dict(exact=1)),
+        (1, dict(exact=False)),
+        (0, dict(start=True)),
+        (0, dict(start=4 * MS)),
+        (0, dict(end=4 * MS)),
+        (0, dict(end=9 * MS)),
+        (1, dict(start=30 * MS)),
+        (1, dict(end=36 * MS)),
+        (1, dict(end=34.0 * MS)),
+        (0, dict(kind="handle")),
+        (0, dict(kind="error")),
+        (1, dict(kind="empty")),
+        (1, dict(kind="unknown")),
+        (0, dict(selector="discard")),
+    ],
+)
+def test_untrusted_or_out_of_order_selector_receipt(index, change):
+    row, driver = example()
+    row["polls"][index]["lookups"][0].update(change)
+    with pytest.raises(AssertionError):
+        partition(row, driver, 46)
+
+
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("count", [0, 2])
+def test_every_poll_has_exactly_one_lookup(index, count):
+    row, driver = example()
+    row["polls"][index]["lookups"] *= count
+    with pytest.raises(AssertionError):
+        partition(row, driver, 46)
+
+
+@pytest.mark.parametrize("fault", ["pointer", "early", "miss", "no_retry", "accepted", "late"])
+def test_late_ambiguity_must_interrupt_the_strict_lookup_before_the_pointer(fault):
+    row, _ = example()
+    row["ok"] = False
+    del row["attempt"]
+    first, last = row["polls"]
+    last["kind"] = last["lookups"][0]["kind"] = "error"
+    late_duplicate(row)
+    if fault == "pointer":
+        row["attempt"] = 35 * MS
+    elif fault == "early":
+        first["lookups"][0]["kind"] = "handle"
+    elif fault == "miss":
+        last["lookups"][0]["kind"] = "empty"
+    elif fault == "no_retry":
+        row["polls"].pop(0)
+    elif fault == "accepted":
+        row["ok"] = True
+    else:
+        last["lookups"][0]["end"] = 77 * MS
+    with pytest.raises(AssertionError):
+        late_duplicate(row)
 
 
 def test_interval_is_independent_of_driver_origin_and_rounds_outwards():

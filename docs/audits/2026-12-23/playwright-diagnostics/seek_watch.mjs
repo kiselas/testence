@@ -1,6 +1,7 @@
 // Private pairedcss experiment, loaded by the pinned click observer only.
 // The same Playwright retry loop owns the deadline, selector and pointer action.
 import fs from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -14,13 +15,15 @@ export function installSeek(output, active, now) {
   const rows = [];
   const pages = new WeakSet();
   const frames = new WeakSet();
+  const callback = new AsyncLocalStorage();
+  const link = scope === "fixture" ? 'a[href="#banquets"]' : 'a[href="/banquets"]';
 
   function start(frame, meta, sample) {
     if (!sample.safe || !sample.id || frame !== frame._page.mainFrame()) return;
     const url = frame.url().split(/[?#]/, 1)[0];
     const fixture = scope === "fixture";
     if (url !== (fixture ? local : "http://127.0.0.1:15166/dashboard")) return;
-    if (meta.params.selector !== (fixture ? 'a[href="#banquets"]' : 'a[href="/banquets"]')) return;
+    if (meta.params.selector !== link) return;
     const row = {id:sample.id, begin:sample.events[0][1], timeout:meta.timeout, loops:0, polls:[]};
     sample.usage = process.cpuUsage();
     rows.push(row);
@@ -30,6 +33,29 @@ export function installSeek(output, active, now) {
   function attach(frame) {
     if (frames.has(frame)) return;
     frames.add(frame);
+    // Measure the existing strict lookup only. A second page read here would
+    // change the next poll and could observe a different element.
+    const selectors = frame.selectors;
+    const lookup = selectors.callOnSelectorHandle;
+    selectors.callOnSelectorHandle = function(selector, options, ...args) {
+      const current = callback.getStore();
+      if (!current || current.frame !== frame)
+        return lookup.call(this, selector, options, ...args);
+      const {poll} = current;
+      const sample = {
+        start: now(),
+        exact: selector === link && options?.strict === true && options?.markTargets === "all",
+      };
+      poll.lookups.push(sample);
+      const result = lookup.call(this, selector, options, ...args);
+      function finish(kind) {
+        sample.end = now();
+        sample.kind = kind;
+      }
+      result.then(value => finish(value === null ? "empty" : value?.result ? "handle" : "unknown"),
+        () => finish("error"));
+      return result;
+    };
     const page = frame._page;
     if (!pages.has(page)) {
       pages.add(page);
@@ -60,9 +86,9 @@ export function installSeek(output, active, now) {
       if (expected.length === 5) dense.push(100,100,100,100,100,500);
       row.used = mode === "denser" && row.eligible ? dense : [...delays];
       return retry.call(this, progress, row.used, function(...args) {
-        const poll = {start:now(), checks:0};
+        const poll = {start:now(), checks:0, lookups:[]};
         row.polls.push(poll);
-        const result = action.apply(this,args);
+        const result = callback.run({frame, poll}, () => action.apply(this,args));
         function finish(kind) {
           poll.end = now();
           poll.kind = kind;

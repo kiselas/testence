@@ -7,7 +7,7 @@ from pathlib import Path
 import late_link as ll
 from click_controls import PAGE
 from click_probe import observe
-from seek_report import observations, partition, summarize
+from seek_report import late_duplicate, observations, partition, summarize
 
 MODES = ("native", "denser", "denser", "native")
 DELAYS = (0, 60, 110, 135, 150, 210, 240, 300, 340, 570, 740, 920)
@@ -67,7 +67,7 @@ def inspect(folder, mode, rows):
             if delay in ("hidden", "covered", "disabled"):
                 assert marks[delay] and marks["retry"]
             if delay == "duplicate":
-                assert len(row["polls"]) >= 2 and row["polls"][-1]["kind"] == "error"
+                late_duplicate(row)
             continue
         assert marks["input"] == marks["done"] == marks["attempt"] == 1
         assert entry["observed"] == (["result"] if delay == "broken" else [])

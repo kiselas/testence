@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-504 · Account for locator work before a click
+
+[138 archived dashboard transitions](../audits/2026-12-23/playwright-diagnostics/selector-clock.md)
+spent 32.34 of 54.81 seconds before the first pointer attempt. The lab now
+separates unsuccessful lookups, result acquisition and handoff. Compare
+extra query cost with gaps after the DOM marker and total navigation,
+click and enabled time. Pending live measurements.
+
 ## S8-503 · Repeated costs after clicks
 
 [Six NextDish comparisons](../audits/2026-12-23/playwright-diagnostics/adjacent-costs.md)
