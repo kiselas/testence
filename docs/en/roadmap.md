@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-514 · WebSocket delivery and wait outcomes
+
+[Capture timestamps and failed waits](../audits/2026-12-23/playwright-diagnostics/ws-delivery.md) now distinguish a late frame
+from a timely frame returned late. Reusing the strict JSON decoder reduced
+parse time by 6.9% and 15.3% on two 5,000-line samples. The archived runs
+contain no WebSocket waits. Verify 30 timeouts and 60 matches on loopback,
+then measure the delay between capture and return. Keep S8-508 first for NextDish.
+
 ## S8-513 · Guard repeat diagnostics
 
 [Review of 23,033 successful steps](../audits/2026-12-23/playwright-diagnostics/repeat-edges.md) preserved all 1,644 repeat

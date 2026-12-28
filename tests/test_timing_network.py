@@ -114,6 +114,7 @@ def test_network_work_cannot_move_to_another_variant_or_disappear(scenario, even
         (net(write(), write(status=409)), net(write(status=409), write())),
         (wait(), wait("wait_for_request")),
         (wait(), wait(outcome="failed")),
+        (wait("wait_for_ws"), wait("wait_for_ws", outcome="failed")),
         (wait(), wait(n=2)),
         (mock(), mock(outcome="abort")),
         (mock(), mock(source="native", method="POST")),

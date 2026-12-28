@@ -52,6 +52,10 @@ def _invalid_constant(_: str) -> None:
     raise ValueError("non-JSON constant")
 
 
+_HEADER = re.compile(r"42(?:(/[^,]*),)?[0-9]*(?=\[)")
+_DECODE = json.JSONDecoder(object_pairs_hook=_unique, parse_constant=_invalid_constant).decode
+
+
 @dataclass(frozen=True, repr=False, kw_only=True)
 class WsMatch:
     """Combine exact URL path, literal fragment and typed JSON or Socket.IO criteria."""
@@ -95,12 +99,12 @@ class WsMatch:
             return True
         if self.event is not None:
             # Engine.IO message, Socket.IO EVENT, optional namespace and ack ID.
-            header = re.match(r"42(?:(/[^,]*),)?[0-9]*(?=\[)", payload)
+            header = _HEADER.match(payload)
             if not header or (header[1] or "/") != (self.namespace or "/"):
                 return False
             payload = payload[header.end() :]
         try:
-            obj = json.loads(payload, object_pairs_hook=_unique, parse_constant=_invalid_constant)
+            obj = _DECODE(payload)
         except (ValueError, RecursionError):
             return False
         if self.event is not None:

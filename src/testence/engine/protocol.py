@@ -547,6 +547,10 @@ class Engine(Protocol):
         Live-update events (``...Created``/``...Updated`` pushed by the server) are
         the only push signal for changes made by another session — the correct
         thing to synchronize a live-update case on, instead of sleeping and hoping.
+        Both filters require complete text frames. Use a positive millisecond
+        budget. Capture time determines eligibility, including frames already
+        buffered after the mark. Return None on timeout. A capture limit
+        leaves absence unknown and raises if no match was observed.
         """
         ...
 

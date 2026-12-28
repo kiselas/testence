@@ -86,7 +86,12 @@ ex.wait_for(status, state="text", text="Saved")
 The mark precedes the action. For raw JSON supply `fields` without `event`.
 Objects match by supplied keys, lists by exact order and length, values by type.
 Use a seeded ID or revision. `payload_contains` checks only a fragment.
-Binary and truncated frames are ignored. To simulate missed updates, after
+Both literal and structured waits ignore binary and truncated frames.
+Testence uses the capture timestamp on the host. A frame captured after
+the mark and by the deadline counts even when the driver returns later.
+A timeout records one failed wait. If the capture limit is reached without
+a match, the engine raises an error because delivery is unknown.
+To simulate missed updates, after
 `gate.go_offline()` use `gate.wait_for_dropped(minimum=1)` before `gate.go_online()`.
 The count covers frames in this offline window only. All three waits take
 `timeout_ms` from 1 to 30000, default 3000. Keep bound assertions and independent

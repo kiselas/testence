@@ -12,6 +12,7 @@ import platform
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 from testence.engine.playwright_cdp import PlaywrightCdpEngine
 from tests.ws_app import WsApp
@@ -24,7 +25,7 @@ def summary(values):
 
 
 def deadlines(engine, repeats, budget):
-    timings = {"request": [], "response": [], "ws": []}
+    timings: dict[str, list[float]] = {"request": [], "response": [], "ws": []}
     for _ in range(repeats):
         for name, samples in timings.items():
             wait = getattr(engine, f"wait_for_{name}")
@@ -90,7 +91,7 @@ def main():
     args = parser.parse_args()
     if args.repeats < 1 or args.budget < 1:
         parser.error("repeats and budget must be positive")
-    result = {
+    result: dict[str, Any] = {
         "schema": "testence/ws-wait-latency/1",
         "python": platform.python_version(),
         "platform": platform.platform(),
@@ -112,6 +113,13 @@ def main():
                         or result["updates"]["substring_wrong"] != args.repeats
                     ):
                         raise AssertionError("unexpected frame selection")
+                    waits = [r for r in engine.wait_ledger() if r["op"] == "wait_for_ws"]
+                    expected = [False] * args.repeats + [True] * (2 * args.repeats)
+                    if len(waits) != len(expected) or any(
+                        row.get("ok") is not ok for row, ok in zip(waits, expected, strict=True)
+                    ):
+                        raise AssertionError("missing or misclassified WebSocket wait")
+                    result["ws_waits"] = {"failed": args.repeats, "ok": 2 * args.repeats}
                 result["ok"] = True
             finally:
                 engine.stop()

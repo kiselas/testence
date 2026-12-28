@@ -3170,26 +3170,33 @@ class PlaywrightCdpEngine(Engine):
         """
         if type(since) is not int or not 0 <= since <= len(self._ws):
             raise ValueError("invalid WebSocket capture position")
+        budget = self.timeout_ms if timeout_ms is None else timeout_ms
+        if type(budget) is not int or budget <= 0:
+            raise ValueError("timeout_ms must be a positive integer")
+        matcher = (
+            payload_contains
+            if isinstance(payload_contains, WsMatch)
+            else WsMatch(payload_contains=payload_contains)
+        )
         page = self._require_page()
-        deadline = time.monotonic() + (timeout_ms or self.timeout_ms) / 1000
-        with self._timed("wait_for_ws", "incoming frame"):
+        deadline_ms = time.monotonic() * 1000 + budget
+        with self._timed("wait_for_ws", "incoming frame") as timing:
             while True:
                 while since < len(self._ws):
                     frame = self._ws[since]
                     since += 1
-                    if (
-                        payload_contains.matches(frame)
-                        if isinstance(payload_contains, WsMatch)
-                        else payload_contains in frame["payload"]
-                    ):
-                        return frame
-                if isinstance(payload_contains, WsMatch) and any(
-                    self._capture_omissions.get(key, 0)
-                    for key in ("websocket_record_cap", "websocket_byte_cap")
-                ):
+                    # The dispatcher may return after the budget. A timely
+                    # capture still counts, a later callback cannot rescue it.
+                    if frame["at_ms"] > deadline_ms:
+                        break
+                    if matcher.matches(frame):
+                        return frame.copy()
+                losses = self._capture_omissions
+                if losses.get("websocket_record_cap") or losses.get("websocket_byte_cap"):
                     raise RuntimeError("WebSocket capture limit reached")
-                remaining = (deadline - time.monotonic()) * 1000
+                remaining = deadline_ms - time.monotonic() * 1000
                 if remaining <= 0:
+                    timing["ok"] = False
                     return None
                 page.wait_for_timeout(min(_POLL_MS, remaining))
 
@@ -3670,25 +3677,29 @@ class PlaywrightCdpEngine(Engine):
                 page.wait_for_timeout(drain_ms)
 
     def _record_ws_frame(self, url: str, payload: Any) -> None:
-        text = payload if isinstance(payload, str) else "<binary frame>"
-        raw = text.encode("utf-8")
-        if len(raw) > _WS_FRAME_CAP_BYTES:
-            text = raw[:_WS_FRAME_CAP_BYTES].decode("utf-8", errors="ignore")
-        size = len(url.encode("utf-8")) + len(text.encode("utf-8"))
         if len(self._ws) >= _TAP_RECORD_CAP:
             reason = "websocket_record_cap"
-        elif self._capture_bytes + size > _TAP_BYTE_CAP:
-            reason = "websocket_byte_cap"
-        else:
-            self._capture_bytes += size
-            frame: dict[str, Any] = {"url": url, "at_ms": time.monotonic() * 1000, "payload": text}
-            if not isinstance(payload, str):
-                frame["binary"] = True
-            if len(raw) > _WS_FRAME_CAP_BYTES:
-                frame["truncated"] = True
-            self._ws.append(frame)
+            self._capture_omissions[reason] = self._capture_omissions.get(reason, 0) + 1
             return
-        self._capture_omissions[reason] = self._capture_omissions.get(reason, 0) + 1
+        text = payload if isinstance(payload, str) else "<binary frame>"
+        # One extra character detects overflow even for an all-ASCII prefix.
+        # Avoid allocating the full UTF-8 body of a very large text frame.
+        raw = text[: _WS_FRAME_CAP_BYTES + 1].encode("utf-8")
+        truncated = len(raw) > _WS_FRAME_CAP_BYTES
+        if truncated:
+            text = raw[:_WS_FRAME_CAP_BYTES].decode("utf-8", errors="ignore")
+        size = len(url.encode("utf-8")) + (len(text.encode("utf-8")) if truncated else len(raw))
+        if self._capture_bytes + size > _TAP_BYTE_CAP:
+            reason = "websocket_byte_cap"
+            self._capture_omissions[reason] = self._capture_omissions.get(reason, 0) + 1
+            return
+        self._capture_bytes += size
+        frame: dict[str, Any] = {"url": url, "at_ms": time.monotonic() * 1000, "payload": text}
+        if not isinstance(payload, str):
+            frame["binary"] = True
+        if truncated:
+            frame["truncated"] = True
+        self._ws.append(frame)
 
     def _native_ws_registered(self, pattern: Any) -> None:
         if self._ws_gate_observer is not None:
@@ -4095,7 +4106,7 @@ class PlaywrightCdpEngine(Engine):
         return list(self._console)
 
     def ws_log(self) -> list[dict[str, Any]]:
-        return list(self._ws)
+        return [frame.copy() for frame in self._ws]
 
     def wait_ledger(self) -> list[dict[str, Any]]:
         return list(self._waits)
