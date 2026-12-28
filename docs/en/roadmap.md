@@ -1,5 +1,11 @@
 # Roadmap
 
+## S8-485 · Repeated strings in failure history
+
+[Paired measurement of S8-484 and S8-485](../audits/2026-12-23/playwright-diagnostics/history-memo.md) cut history generation
+time by 21.96% on the large pair and 19.80% on NextDish. All 32 files
+matched byte for byte. Next measure event recording costs on passing tests.
+
 ## S8-484 · Faster failure history
 
 [32 histories](../audits/2026-12-23/playwright-diagnostics/history-decoder.md) matched byte for byte. Building them took 10.6%

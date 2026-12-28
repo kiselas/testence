@@ -14,6 +14,7 @@ from typing import Any
 from testence.contracts.document import loads_document
 from testence.contracts.versions import PACK_EVENTS_SCHEMA
 from testence.evidence import EvidenceWriter, budgets_for, estimate_tokens
+from testence.evidence.writer import _HistoryMemo
 
 MAX_SOURCE_BYTES = 1024 * 1024
 MAX_EVENTS = 64
@@ -117,12 +118,14 @@ def _bounded_history(
     """Find the longest fitting suffix, projecting each candidate at most once."""
     newest: list[dict[str, Any]] = []
     omitted = document["omitted"]
+    memo = _HistoryMemo()
 
     def encode_suffix(count: int) -> str:
         while len(newest) < count:
             offset, line, event = tail.pop()
             projection = writer.sanitized(
-                {key: value for key, value in event.items() if key in _FIELDS}
+                {key: value for key, value in event.items() if key in _FIELDS},
+                _history=memo,
             )
             if projection.get("kind") == "api.request":
                 projection = _compact_call(projection)

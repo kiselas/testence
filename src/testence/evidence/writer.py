@@ -48,6 +48,7 @@ from .sanitize import (
     LEDGER_STRING_LIMIT,
     RedactionPolicy,
     _LedgerMemo,
+    _PreparedSecrets,
     _sanitize,
     _SecretHistory,
     redact_document_text,
@@ -70,6 +71,25 @@ _DEVICE_NAME = re.compile(r"(?i)(?:con|prn|aux|nul|(?:com|lpt)[0-9¹²³])(?:\.|
 _BOUND_STRINGS = frozenset(
     "project_id case_id variant_id attempt_id proof_id run_id plan_digest test_digest policy_digest".split()
 )
+
+
+class _HistoryMemo:
+    """Local to one projection. A newly registered secret invalidates every decision."""
+
+    def __init__(self) -> None:
+        self._scope: tuple[_PreparedSecrets, RedactionPolicy, int] | None = None
+        self._memo = _LedgerMemo()
+
+    def for_scope(
+        self, secrets: _PreparedSecrets, policy: RedactionPolicy, limit: int
+    ) -> _LedgerMemo:
+        current = self._scope
+        if current is None:
+            self._scope = (secrets, policy, limit)
+        elif current[0] is not secrets or current[1] is not policy or current[2] != limit:
+            self._scope = (secrets, policy, limit)
+            self._memo = _LedgerMemo()
+        return self._memo
 
 
 class _BoundPlan(dict[str, Any]):
@@ -615,8 +635,14 @@ class EvidenceWriter:
             text, secrets=self._redact_values, policy=self._policy, limit=FULL_SECTION_CHAR_LIMIT
         )
 
-    def sanitized(self, value: Any, *, limit: int = 16_384) -> Any:
+    def sanitized(
+        self, value: Any, *, limit: int = 16_384, _history: _HistoryMemo | None = None
+    ) -> Any:
         """Sanitize a pack value with the same policy as the ledger."""
+        if _history is not None and self._fixed_policy:
+            secrets = self._redact_values
+            memo = _history.for_scope(secrets, self._policy, limit)
+            return _sanitize(value, secrets, "", limit, self._policy, memo)
         return sanitize(value, secrets=self._redact_values, policy=self._policy, limit=limit)
 
     def ledger_checkpoint(self) -> dict[str, Any]:
