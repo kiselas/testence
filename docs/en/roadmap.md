@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-501 · Check worker addresses while reading
+
+[All 181 archives matched S8-500](../audits/2026-12-23/playwright-diagnostics/reader-addresses.md). Across two 1,000-case
+runs, median time for the decoded validation stage fell by 14.5%.
+Full ledger reads took 2.7% less time in this sample. Browser runtime
+remains unmeasured. Next quantify repeated native Playwright waits
+during NextDish login while preserving strictness and the deadline.
+
 ## S8-500 · Verify worker completion before merging
 
 [Review of 181 archives](../audits/2026-12-23/playwright-diagnostics/xdist-boundaries.md) found two false passes.
