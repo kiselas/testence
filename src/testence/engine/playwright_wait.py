@@ -14,6 +14,7 @@ except ImportError:
 
 
 _VISIBLE_FILTER = "visible" in signature(Locator.filter).parameters
+_MAIN_FRAME = Page.main_frame
 _TEXT_SELECTOR_META = re.compile(r"""['"\x60\\/>\x00-\x1f\x7f\u2028\u2029\ud800-\udfff]""")
 _COMPOUND = r"[.#]?[A-Za-z_][A-Za-z0-9_-]*(?:[.#][A-Za-z_][A-Za-z0-9_-]*)*"
 # No whitespace, escapes, selector chains or flags inside the attribute. The
@@ -102,7 +103,16 @@ def page_selector(page: Page | FrameLocator | None, locator: Locator) -> str | N
     impl = getattr(locator, "_impl_obj", None)
     frame = getattr(impl, "_frame", None)
     selector = getattr(impl, "_selector", None)
-    if frame is None or frame is not getattr(page.main_frame, "_impl_obj", None):
+    if frame is None:
+        return None
+    # The pinned sync property maps the implementation frame to an API
+    # wrapper. Compare the implementation objects directly on this path,
+    # without creating a conversion map just to unwrap the same frame.
+    if getattr(Page, "main_frame", None) is _MAIN_FRAME:
+        owner = page._impl_obj.main_frame
+    else:
+        owner = getattr(page.main_frame, "_impl_obj", None)
+    if frame is not owner:
         return None
     return selector if isinstance(selector, str) and selector else None
 

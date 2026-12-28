@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-510 · Build row diagnostics with fewer Playwright locators
+
+[All 6,984 projected selectors](../audits/2026-12-23/playwright-diagnostics/row-scan.md)
+matched the native baseline. Two processes saved about 21 ms per 2,208
+scoped queries, 16.6–18.1% of Python preparation time. Run the 29 cases,
+then measure trusted clicks and replacement IDs across browser channels.
+Keep the S8-508 end-to-end comparison as the main speed gate.
+
 ## S8-509 · One deadline for field, list and view waits
 
 [All 2,439 archived summaries](../audits/2026-12-23/playwright-diagnostics/field-deadlines.md)

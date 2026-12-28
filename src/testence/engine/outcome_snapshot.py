@@ -17,6 +17,7 @@ from testence.engine.playwright_wait import (
     is_scan_css,
     page_selector,
     scan_arms,
+    scan_css_syntax,
     simple_css_syntax,
 )
 from testence.engine.protocol import Target
@@ -234,7 +235,14 @@ _LIST = re.compile(rf"({_ROW}):has\(({_MARKER})\)(?: ({_ITEM}))?")
 _OWNER = re.compile(rf"({_ROW}):has\((?:({_ITEM}) )?({_MARKER})\)")
 
 
-def _rows(scope: Page, row: str, marker: str, container: str | None = None) -> Locator:
+def _rows(
+    scope: Page,
+    row: str,
+    marker: str,
+    container: str | None = None,
+    *,
+    child: Locator | str | None = None,
+) -> Locator:
     # Intersect every marker ancestor with the native row matches. In
     # Playwright 1.62 and_ filters the RIGHT operand. Put the native query
     # last to keep its order for nested rows and open shadow trees.
@@ -242,8 +250,25 @@ def _rows(scope: Page, row: str, marker: str, container: str | None = None) -> L
     # path is exactly the strict ancestors of the innermost matching one.
     # Pass only the simple _ITEM captured by _OWNER, never marker text.
     token = "ancestors" if container is None else f"above:{container}"
-    parents = scope.locator(marker).locator(f"testence_scan={token}")
-    return parents.and_(scope.locator(row))
+    mark = scope.locator(marker)
+    rows = scope.locator(row)
+    # Playwright 1.62 encodes both and_ and a Locator child as a JSON
+    # selector. A CSS child instead needs the original descendant and
+    # intersection, in that order. Keep native frame checks on other paths.
+    field = scope.locator(child) if isinstance(child, str) else child
+    if page_selector(scope, mark) == marker and page_selector(scope, rows) == row:
+        base = f"{marker} >> testence_scan={token} >> internal:and={json.dumps(row)}"
+        if field is None:
+            return scope.locator(base)
+        selector = page_selector(scope, field)
+        if type(selector) is str:
+            if isinstance(child, str):
+                return scope.locator(f"{base} >> {child} >> internal:and={json.dumps(selector)}")
+            return scope.locator(f"{base} >> internal:chain={json.dumps(selector)}")
+    matches = mark.locator(f"testence_scan={token}").and_(rows)
+    if isinstance(child, str) and field is not None:
+        return matches.locator(child).and_(field)
+    return matches.locator(field) if field is not None else matches
 
 
 def private_field_scope(scope: Page, locator: Locator, target: Target) -> bool:
@@ -293,19 +318,23 @@ def scoped_row(
     ):
         return None
     parts = _OWNER.fullmatch(owner.value)
-    if not parts or not is_scan_css(scope.locator(owner.value), owner.value):
+    if not parts or not scan_css_syntax(owner.value):
+        return None
+    # Check the owner in the actual locator rather than building another
+    # Page locator for its prefix. Also reject identical text on other pages.
+    original = page_selector(scope, locator)
+    if type(original) is not str:
         return None
     # Use Playwright's own escaping and matching modes for the child.
     # Constructing locators does not resolve or read any elements.
     child = locate(replace(target, within=None))
     if target.kind == "css" and not is_scan_css(child, target.value):
         return None
-    field = getattr(getattr(child, "_impl_obj", None), "_selector", None)
-    original = getattr(getattr(locator, "_impl_obj", None), "_selector", None)
-    if not field or original != f"{owner.value} >> {field}":
+    field = page_selector(scope, child)
+    if type(field) is not str or original != f"{owner.value} >> {field}":
         return None
     row, container, marker = parts.groups()
-    return _rows(scope, row, marker, container).locator(child)
+    return _rows(scope, row, marker, container, child=child)
 
 
 def _fingerprint_scan(scope: Page, locator: Locator, token: str) -> Locator:
@@ -324,10 +353,9 @@ def fingerprint(
 ) -> object:
     """Capture a fresh diagnostic while the native locator is still resolved."""
     parts = _LIST.fullmatch(css) if css and ":has(" in css else None
-    if parts:
+    if parts and page_selector(scope, locator) == css:
         row, marker, field = parts.groups()
-        rows = _rows(scope, row, marker)
-        locator = rows.locator(field).and_(scope.locator(field)) if field else rows
+        locator = _rows(scope, row, marker, child=field)
     token = "testence_scan=private" if omit_text else "testence_scan=fingerprint"
     scan = _fingerprint_scan(scope, locator, token)
     raw = scan.input_value(timeout=500)
