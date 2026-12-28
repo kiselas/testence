@@ -136,6 +136,8 @@ def pytest_collection_finish(session):
         for key in ("S8371_DASHBOARD", "S8375_POLL", "S8422_CATALOG", "S8523_SAVE")
         if key in os.environ
     ]
+    if "S8524_POLLS" in os.environ:
+        require(probes == ["S8523_SAVE"] and os.environ["S8524_POLLS"] == "1")
     if "S8464_TRANSITION" in os.environ:
         require(probes == ["S8371_DASHBOARD"] and "S8386_VISIBILITY" not in os.environ)
         require(os.environ["S8464_TRANSITION"] == "1")
@@ -194,6 +196,7 @@ def pytest_collection_finish(session):
                             stand,
                             detail=os.environ.get("S8339_DETAIL") == "1",
                             saves="S8523_SAVE" in os.environ,
+                            polls="S8524_POLLS" in os.environ,
                         )
                         if "S8422_CATALOG" in os.environ:
                             from catalog_clock import install as watch_catalog

@@ -17,6 +17,26 @@ from testence.engine import playwright_cdp
 from testence.evidence import EvidenceWriter
 
 
+def driver_env(values, driver, session, kind):
+    before = values.get("NODE_OPTIONS", "")
+
+    def option(name):
+        return "--import=" + Path(__file__).with_name(name + "_watch.mjs").resolve().as_uri()
+
+    if kind not in ("text", "hidden") or before not in (
+        "",
+        option("close") + " " + option("click"),
+    ):
+        raise ValueError("Expected one isolated driver with known observers")
+    return dict(
+        values,
+        NODE_OPTIONS=(before + " " + option("poll")).strip(),
+        S8375_REPORT=str(driver),
+        S8375_SESSION=session,
+        S8375_KIND=kind,
+    )
+
+
 @contextmanager
 def observe(folder, mode, *, starts=None):
     assert mode in ("split", "paced") and playwright_cdp._EARLY_TEXT_WINDOWS == (15, 85)
@@ -34,21 +54,10 @@ def observe(folder, mode, *, starts=None):
 
     def config():
         nonlocal configured
-        values = env()
-        before = values.get("NODE_OPTIONS", "")
-
-        def option(name):
-            return "--import=" + Path(__file__).with_name(name + "_watch.mjs").resolve().as_uri()
-
-        if configured or before not in ("", option("close") + " " + option("click")):
+        if configured:
             raise ValueError("Expected one isolated driver with known observers")
         configured = True
-        return dict(
-            values,
-            NODE_OPTIONS=(before + " " + option("poll")).strip(),
-            S8375_REPORT=str(driver),
-            S8375_SESSION=session,
-        )
+        return driver_env(env(), driver, session, "text")
 
     def message(self, obj, method, *args, **kwargs):
         result = send(self, obj, method, *args, **kwargs)

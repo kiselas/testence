@@ -11,6 +11,7 @@ from statistics import median
 
 from channel_module import transcript
 from hidden_contract import HIDDEN, PREFIX, TEXT, owner, verify
+from hidden_polls import breakdown, load_polls
 from native_waits import check_heading, native_waits, span
 from path_clock import offsets
 from step_clock_check import validate
@@ -172,7 +173,8 @@ def marks(folder, watch, sequences):
     return dict(zip(sequences, doc["rows"], strict=True))
 
 
-def audit(suite, folder, watch):
+def audit(suite, folder, watch, polls=False):
+    assert watch or not polls
     events = read_serial_ledger(suite / "runs" / folder.name)
     key = signature(folder.name, events, typed_hidden=True)
     assert sha256(transcript(events).encode()).hexdigest() == TREE
@@ -184,8 +186,10 @@ def audit(suite, folder, watch):
     markers = marks(folder, watch, sequences)
     _, probes = verify(events, typed=True)
     observed: defaultdict[str, Counter[str]] = defaultdict(Counter)
+    hidden = {}
     for e in events:
         if e["kind"] == "step.end" and (e["case_id"], e["step"]) in HIDDEN:
+            hidden[e["seq"]] = e["case_id"]
             calls = waits[e["seq"]]
             check_heading(calls)
             observed[e["case_id"]].update(
@@ -194,7 +198,17 @@ def audit(suite, folder, watch):
     assert observed.keys() == probes.keys()
     for case, counts in observed.items():
         assert all(probes[case][k] == v for k, v in counts.items())
-    metrics = defaultdict(list)
+    traces = load_polls(folder, polls, hidden, waits, probes)
+    metrics: defaultdict[str, list[int]] = defaultdict(list)
+    controls: defaultdict[str, list[int]] = defaultdict(list)
+    saved = {end - 3 for end in sequences}
+    assert saved <= hidden.keys() and len(saved) == 44
+    for seq in sorted(hidden.keys() - saved):
+        controls["native"].append(span(waits[seq]))
+        controls["calls"].append(len(waits[seq]))
+        if polls:
+            for field, value in breakdown(waits[seq], traces[seq]).items():
+                controls[field].append(value)
     for end in sequences:
         calls = waits[end - 3]
         metrics["path"].append(edges[end] - edges[end - 6])
@@ -203,16 +217,19 @@ def audit(suite, folder, watch):
         if watch:
             start, duration, _ = calls[-1]
             reply = edges[end - 4] + start + duration
-            for field, value in bounds(markers[end], end, edges, reply).items():
+            window = bounds(markers[end], end, edges, reply)
+            if polls:
+                window.update(breakdown(calls, traces[end - 3], window))
+            for field, value in window.items():
                 metrics[field].append(value)
-    return key, metrics
+    return key, metrics, controls
 
 
-def summary(metrics):
+def summary(metrics, n=44):
     out = {}
     for field, v in metrics.items():
-        assert len(v) == 44
-        if field in ("calls", "detached"):
+        assert len(v) == n
+        if field in ("calls", "detached", "polls", "cuts"):
             out[field] = sum(v)
         else:
             out[field] = dict(
@@ -237,18 +254,36 @@ def observer_cost(plain, watched):
 
 
 def series(suite, root, name):
-    if not __debug__ or not re.fullmatch(r"save523[0-9a-f]{8}", name):
+    if not __debug__ or not re.fullmatch(r"save52[34][0-9a-f]{8}", name):
         raise ValueError("Expected new pairedcss save runs")
+    extended = name.startswith("save524")
     arms = {}
+    others = {}
     expected = None
-    for side in "abcd":
+    for side in "abcdef" if extended else "abcd":
         label = f"s8295-ch{name}{side}"
         folder = root / label / (label + "-pairedcss")
-        key, metrics = audit(suite, folder, side in "bc")
+        key, metrics, controls = audit(
+            suite, folder, side in ("bcde" if extended else "bc"), extended and side in "cd"
+        )
         if expected is None:
             expected = key
         assert expected == key
         arms[side] = metrics
+        others[side] = summary(controls, 6)
+    if extended:
+        return {
+            "runs": {k: summary(v) for k, v in arms.items()},
+            "other_hidden": others,
+            "page_minus_plain": {
+                "b-a": observer_cost(arms["a"], arms["b"]),
+                "e-f": observer_cost(arms["f"], arms["e"]),
+            },
+            "driver_minus_page": {
+                "c-b": observer_cost(arms["b"], arms["c"]),
+                "d-e": observer_cost(arms["e"], arms["d"]),
+            },
+        }
     return {
         "runs": {k: summary(v) for k, v in arms.items()},
         "observer_minus_plain": {

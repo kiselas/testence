@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-524 · Driver gaps after Save
+
+[Six archived modules](../audits/2026-12-23/playwright-diagnostics/hidden-polls.md) place 96.05% of the hidden step after
+Save inside wait_for, including application latency. The isolated observer
+joins each call to the driver and bounds the part of its gaps after closure.
+Measure observer overhead in both orders before changing intervals.
+The 60 controls and live series are pending.
+
 ## S8-523 · Locate delay within a single native wait
 
 [260 of 264 saves](../audits/2026-12-23/playwright-diagnostics/save-clock.md) used one Playwright call each, totaling 20.155 s.

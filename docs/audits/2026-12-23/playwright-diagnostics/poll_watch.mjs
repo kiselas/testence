@@ -3,9 +3,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 
 const output = process.env.S8375_REPORT;
 const session = process.env.S8375_SESSION;
+const kind = process.env.S8375_KIND ?? "text";
+if (!["text", "hidden"].includes(kind)) throw Error("Unexpected poll kind");
+const hidden = kind === "hidden";
+const lookups = hidden ? new AsyncLocalStorage() : null;
 if (!/^[a-f0-9]{32}$/.test(session ?? "")) throw Error("Missing session");
 if (!output || process.argv[2] !== "run-driver") throw Error("Unexpected driver");
 const bundle = path.join(path.dirname(process.argv[1]), "lib", "coreBundle.js");
@@ -24,13 +29,17 @@ const listener = {
     const p = meta.params;
     // The pinned Python binding only sends this flag for the text wait
     // under observation. Other frame waits must not inflate the totals.
-    if (p.omitReturnValue !== true) return;
+    if (hidden ? p.state !== "hidden" : p.omitReturnValue !== true) return;
     const row = {
       id: id ? Number(id[1]) : null,
       strict: p.strict === true, visible: p.state === "visible", omit: p.omitReturnValue === true,
       budget: null, backoff: null, loops: 0, polls: 0, ok: null, late: 0,
       spans: [], elapsedNs: null, abortNs: null
     };
+    if (hidden) {
+      row.hidden = true;
+      row.lookups = [];
+    }
     active.set(meta, {row, start: process.cpuUsage(), origin: process.hrtime.bigint()});
     rows.push(row);
   },
@@ -55,6 +64,36 @@ function observe(frame) {
     listeners.add(instrumentation);
     instrumentation.addListener(listener, null, { order: "last" });
   }
+  if (hidden) {
+    const selectors = frame.selectors;
+    const lookup = selectors.callOnSelectorHandle;
+    if (typeof lookup !== "function") throw Error("Unsupported selector lookup");
+    selectors.callOnSelectorHandle = function(selector, options, ...args) {
+      const current = lookups.getStore();
+      if (!current || current.frame !== frame)
+        return lookup.call(this, selector, options, ...args);
+      const {row, origin, index} = current;
+      if (row.ok !== null || row.abortNs !== null || row.lookups[index] !== null) {
+        row.late++;
+        return lookup.call(this, selector, options, ...args);
+      }
+      const span = [Number(process.hrtime.bigint() - origin), null, null, options?.strict === true];
+      row.lookups[index] = span;
+      function finish(result) {
+        if (span[1] !== null) return;
+        span[1] = Number(process.hrtime.bigint() - origin);
+        span[2] = result;
+      }
+      try {
+        const promise = lookup.call(this, selector, options, ...args);
+        promise.then(() => finish("done"), () => finish("error"));
+        return promise;
+      } catch (error) {
+        finish("error");
+        throw error;
+      }
+    };
+  }
   const retry = frame.retryWithProgressAndTimeouts;
   if (typeof retry !== "function") throw Error("Unexpected frame");
   frame.retryWithProgressAndTimeouts = function (progress, delays, action) {
@@ -68,6 +107,11 @@ function observe(frame) {
     // pending race rejects and onAfterCall observes dispatcher cleanup.
     const abort = () => {
       row.abortNs = Number(process.hrtime.bigint() - origin);
+      const lookup = row.lookups?.at(-1);
+      if (lookup && lookup[1] === null) {
+        lookup[1] = row.abortNs;
+        lookup[2] = "cut";
+      }
       const last = row.spans.at(-1);
       if (last && last[1] === null) {
         last[1] = row.abortNs;
@@ -96,7 +140,10 @@ function observe(frame) {
         span[2] = kind;
       }
       try {
-        const result = action.apply(this, args);
+        if (hidden) row.lookups.push(null);
+        const result = hidden
+          ? lookups.run({frame, row, origin, index:row.polls-1}, () => action.apply(this,args))
+          : action.apply(this, args);
         result.then(value => finish(value === again ? "retry" : "return"), () => finish("error"));
         return result;
       } catch (error) {

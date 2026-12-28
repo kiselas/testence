@@ -131,7 +131,7 @@ def event_totals(folder, rows):
 
 
 @contextmanager
-def observe(folder, manager, *, detail=False, saves=False):
+def observe(folder, manager, *, detail=False, saves=False, polls=False):
     output = folder / "step-clock.json"
     assert not output.exists()
     owner = get_ident()
@@ -188,6 +188,8 @@ def observe(folder, manager, *, detail=False, saves=False):
                     waits.append([event.seq, frame["waits"]])
                 if save_clock is not None:
                     save_clock.after(event, now)
+                if hidden_calls is not None:
+                    hidden_calls.after(event, frame)
         return event
 
     def wrap(original, label):
@@ -237,6 +239,12 @@ def observe(folder, manager, *, detail=False, saves=False):
 
     with ExitStack() as stack:
         save_clock = None
+        hidden_calls = None
+        if polls:
+            from hidden_probe import HiddenCalls
+
+            assert detail and saves
+            hidden_calls = HiddenCalls(stack, folder, active)
         if saves:
             from save_clock import SaveClock
 
@@ -273,6 +281,8 @@ def observe(folder, manager, *, detail=False, saves=False):
                 digest = sha256(output.read_bytes()).hexdigest()
                 if save_clock is not None:
                     save_clock.write(folder, digest)
+                if hidden_calls is not None:
+                    hidden_calls.write(folder, digest)
                 # Completion order can differ from start order for wrappers.
                 # Reuse the existing clock. No extra sample on the action path.
                 origin = min(starts, default=0)
@@ -286,7 +296,7 @@ def observe(folder, manager, *, detail=False, saves=False):
             assert not active and not busy
 
 
-def install(session, folder, stand, *, detail=False, saves=False):
+def install(session, folder, stand, *, detail=False, saves=False, polls=False):
     stack = ExitStack()
     session.config.add_cleanup(stack.close)
-    stack.enter_context(observe(folder, stand.Manager, detail=detail, saves=saves))
+    stack.enter_context(observe(folder, stand.Manager, detail=detail, saves=saves, polls=polls))
