@@ -430,6 +430,7 @@ In JSON, `wait_outcomes.deadlines` groups measurements by operation in
 the run and in each `by_test` row. It covers visibility, hidden state,
 text (including unique text), count, value, enabled, disabled, checked,
 unchecked, attribute and URL checks with a positive integer timeout.
+It also covers `wait_for_value`, `wait_for_view` and `wait_for_content`.
 The engine samples the reply before post-check work. A slow step alone
 cannot trigger a warning.
 
@@ -442,6 +443,17 @@ cannot trigger a warning.
 No values are inferred from the five slowest samples, failed calls,
 grouped reads or old runs without measurements. Inconsistent deadline
 data suppresses this breakdown. An incomplete run has no wait summary.
+
+The Playwright engine uses a single timeout for each of these waits.
+`engine.wait_for_value(target)` returns a non-empty control value, including
+whitespace. Multiple matches require an explicit `Target(..., nth=N)`.
+If the field starts empty, the engine waits for a change and checks the value
+it returns. A reset to empty fails. `engine.wait_for_content(target, minimum)`
+waits for the requested row with non-whitespace text to be visible, then
+counts matching rows with text. The count must still reach the minimum
+(at least one). Visibility and count use separate DOM samples. For simultaneous
+conditions use `ex.wait_for_view`. Its reply must arrive before cleanup begins
+and within the timeout. A blocked driver call can still take longer to return.
 
 `wait_outcomes.visibility_probes` describes successful `expect_visible`
 checks. `repeated` counts checks that needed more than one native wait.

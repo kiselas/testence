@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-509 · One deadline for field, list and view waits
+
+[All 2,439 archived summaries](../audits/2026-12-23/playwright-diagnostics/field-deadlines.md)
+matched the parent. A populated field needs one read. An initially empty
+field may need one extra read. Run the 22 new cases and React benchmark.
+Next measure the full S8-508 click path. No NextDish speed estimate.
+
 ## S8-508 · Link presence, geometry and the enabled result
 
 [Six pinned archives](../audits/2026-12-23/playwright-diagnostics/seek-pairs.md)

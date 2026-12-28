@@ -28,6 +28,7 @@ OP_HINTS = {
     "wait_for_response": "Compare server latency and the expected request identity.",
     "wait_until_rendered": "Inspect first render and application bootstrap before reducing the budget.",
     "wait_for_view": "Check the seeded state and whether all view conditions can hold at once.",
+    "wait_for_content": "Check placeholder rows and whether populated rows disappear after loading.",
     "expect_text": "For a multi-part update try ex.wait_for_view and keep the bound assertion.",
     "click": "Check disabled controls and overlays. Keep actionability checks enabled.",
     "fill": "Check hydration and controlled-input readiness. Keep the real input event.",

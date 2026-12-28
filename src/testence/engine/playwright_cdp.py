@@ -3167,31 +3167,55 @@ class PlaywrightCdpEngine(Engine):
     def wait_for_value(self, target: Target, timeout_ms: int | None = None) -> str:
         """Wait until an input carries a non-empty value — the form-control
         counterpart of ``wait_for_content`` (input values are not text nodes)."""
-        with self._timed("wait_for_value", target.describe()):
-            pw_expect(self._locate(target).first).not_to_have_value(
-                "", timeout=timeout_ms or self.timeout_ms
-            )
-            return self._locate(target).first.input_value()
+        budget = timeout_ms or self.timeout_ms
+        with self._timed("wait_for_value", target.describe()) as record:
+            deadline = time.monotonic() + budget / 1000
+            locator = self._locate(target)
+
+            def remaining() -> int:
+                return self._remaining_state_budget(deadline, budget, "input value")
+
+            try:
+                # The strict read already waits for attachment. A ready field
+                # needs no separate expectation or second DOM sample.
+                value = locator.input_value(timeout=remaining())
+                if value == "":
+                    pw_expect(locator).not_to_have_value("", timeout=remaining())
+                    # The control may have been reset or replaced while waking.
+                    value = locator.input_value(timeout=remaining())
+            except PlaywrightTimeoutError as exc:
+                raise AssertionError(f"no input value within {budget} ms") from exc
+            if value == "":
+                raise AssertionError("input value empty after waiting")
+            if budget > 0 and _late_confirmation(record, budget, deadline, time.monotonic()):
+                raise AssertionError(f"no input value within {budget} ms")
+            return value
 
     def wait_for_view(self, checks: list[dict[str, Any]], *, timeout_ms: int = 3000) -> None:
         from .view import VIEW_JS, validate_view
 
         validate_view(checks, timeout_ms)
-        with self._timed("wait_for_view", f"{len(checks)} conditions"):
+        with self._timed("wait_for_view", f"{len(checks)} conditions") as record:
+            deadline = time.monotonic() + timeout_ms / 1000
             scope = self._require_js_scope()
             try:
-                scope.wait_for_function(
+                handle = scope.wait_for_function(
                     VIEW_JS,
                     arg={
                         "checks": checks,
                         "testIdAttribute": self.test_id_attribute or "data-testid",
                     },
-                    timeout=timeout_ms,
-                ).dispose()
+                    timeout=self._remaining_read_budget(deadline, timeout_ms, "view"),
+                )
             except PlaywrightTimeoutError:
                 raise AssertionError(
                     f"{len(checks)} view conditions did not hold together within {timeout_ms} ms"
                 ) from None
+            try:
+                if _late_confirmation(record, timeout_ms, deadline, time.monotonic()):
+                    raise AssertionError(f"no view confirmation within {timeout_ms} ms")
+            finally:
+                handle.dispose()
 
     def wait_for_kit_predicate(
         self, expression: str, timeout_ms: int | None = None, *, negative: bool = False
@@ -3290,11 +3314,24 @@ class PlaywrightCdpEngine(Engine):
     def wait_for_content(
         self, target: Target, minimum: int = 1, timeout_ms: int | None = None
     ) -> int:
-        locator = self._locate(target).filter(has_text=re.compile(r"\S"))
-        locator.nth(max(0, minimum - 1)).wait_for(
-            state="visible", timeout=(timeout_ms or self.timeout_ms)
-        )
-        return locator.count()
+        budget = timeout_ms or self.timeout_ms
+        required = max(1, minimum)
+        with self._timed("wait_for_content", target.describe()) as record:
+            deadline = time.monotonic() + budget / 1000
+            locator = self._locate(target).filter(has_text=re.compile(r"\S"))
+            locator.nth(required - 1).wait_for(
+                state="visible", timeout=self._remaining_read_budget(deadline, budget, "content")
+            )
+            # count() has no timeout argument. Check both ends of the call.
+            self._remaining_read_budget(deadline, budget, "content count")
+            count = locator.count()
+            if count < required:
+                raise AssertionError(
+                    f"expected at least {required} elements with text, read {count}"
+                )
+            if budget > 0 and _late_confirmation(record, budget, deadline, time.monotonic()):
+                raise PlaywrightTimeoutError("late content count")
+            return count
 
     def count(self, target: Target) -> int:
         return self._locate(target).count()

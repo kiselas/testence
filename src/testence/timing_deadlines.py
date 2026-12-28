@@ -19,6 +19,9 @@ OPERATIONS = frozenset(
         "expect_unchecked",
         "expect_attribute",
         "expect_url",
+        "wait_for_value",
+        "wait_for_view",
+        "wait_for_content",
     }
 )
 Summary = dict[str, int]
