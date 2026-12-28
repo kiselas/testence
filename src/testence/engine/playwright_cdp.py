@@ -1157,7 +1157,7 @@ class PlaywrightCdpEngine(Engine):
             raise
         finally:
             record["ms"] = round((time.monotonic() - started) * 1000, 1)
-            record["ok"] = ok
+            record["ok"] = ok and record.get("ok", True)
             self._waits.append(record)
 
     # -- targets -----------------------------------------------------------
@@ -2806,39 +2806,46 @@ class PlaywrightCdpEngine(Engine):
         aborted mutation means "the server may well have applied it, ask an
         oracle", not "nothing happened".
         """
+        if type(since) is not int or not 0 <= since <= len(self._net):
+            raise ValueError("invalid network capture position")
         wanted = method.upper() if method else None
-        page = self._require_page()
-        deadline = time.monotonic() + (timeout_ms or self.timeout_ms) / 1000
-        aborted: str | None = None
-        with self._timed("wait_for_response", f"{method or 'ANY'} {url_contains}"):
-            while True:
+        generation = self.network_generation
+        with self._timed("wait_for_response", f"{method or 'ANY'} {url_contains}") as timing:
+            deadline = time.monotonic() + (timeout_ms or self.timeout_ms) / 1000
+            page = self._require_page()
+            aborted = None
+            while generation == self.network_generation:
+                # A driver turn can finish after the requested sleep. The first
+                # buffered result and the last predicate share the same deadline.
                 for record in self._net[since:]:
-                    if url_contains not in record.url:
+                    if url_contains not in record.url or (
+                        wanted is not None and record.method != wanted
+                    ):
                         continue
-                    if wanted is not None and record.method != wanted:
-                        continue
-                    if predicate is not None and not predicate(record):
-                        continue
+                    if predicate is not None:
+                        if time.monotonic() > deadline:
+                            break
+                        matches = predicate(record)
+                        if generation != self.network_generation:
+                            break
+                        if not matches:
+                            continue
                     if record.status is not None:
-                        return record
+                        if time.monotonic() <= deadline:
+                            return record
+                        break
                     if record.failure:
                         aborted = record.failure
-                # Responses update existing requests in place. Revisit pending
-                # records but count driver and predicate time against the budget.
                 remaining = (deadline - time.monotonic()) * 1000
-                if aborted or remaining <= 0:
+                if aborted or remaining <= 0 or generation != self.network_generation:
                     break
                 page.wait_for_timeout(min(_POLL_MS, remaining))
-        if aborted:
-            self._waits.append(
-                {
-                    "op": "wait_for_response",
-                    "ok": False,
-                    "ms": 0.0,
-                    "detail": f"{method or 'ANY'} {url_contains} aborted: {aborted}",
-                }
-            )
-        return None
+            timing["ok"] = False
+            if aborted:
+                timing["detail"] += f" aborted: {aborted}"
+            elif generation != self.network_generation:
+                timing["detail"] += " capture reset"
+            return None
 
     def ws_mark(self) -> int:
         # Drain driver events already queued before the action. The sync driver

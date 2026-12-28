@@ -184,3 +184,145 @@ def test_confirmed_http_error_remains_a_failure_with_a_full_log(monkeypatch):
     actions, _ = setup_save(monkeypatch, during, lambda engine: None)
     with pytest.raises(OracleFailed, match="HTTP 503"):
         save(actions, lambda: pytest.fail("must not read"))
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["copy_return", "copy_in_log", "copy_both", "timeout", "move", "renamed", "duplicate", "valid"],
+)
+def test_pending_click_requires_the_same_request_in_the_same_position(monkeypatch, fault):
+    original = mutation(None)
+    extra = mutation()
+    extra.method = "GET"
+    actions, events = setup_save(
+        monkeypatch, lambda engine: engine._net.extend([extra, original]), None
+    )
+    engine = actions.engine
+    actions.click(BUTTON)
+
+    def complete(path, *, since, method, predicate, timeout_ms):
+        assert (path, since, method, timeout_ms) == ("/save", 1, "POST", 100)
+        assert predicate(original) and not predicate(mutation(None))
+        original.status = 201
+        clone = mutation()
+        if fault in ("copy_in_log", "copy_both"):
+            engine._net[2] = clone
+        elif fault == "move":
+            engine._net[1:3] = [original, extra]
+        elif fault == "renamed":
+            original.url += "/other"
+            engine._net.append(clone)
+        elif fault == "duplicate":
+            engine._net.append(clone)
+        else:
+            engine._net.append(extra)
+        if fault == "timeout":
+            return None
+        return clone if fault in ("copy_return", "copy_both") else original
+
+    engine.wait_for_response = Mock(side_effect=complete)
+    guard = actions._persistence.begin("stored", engine, actions.writer, "case", pending_ms=100)
+    engine.wait_for_response.assert_called_once()
+    assert bool(guard.error) is (fault != "valid")
+    assert sum(kind == "persistence.write" for kind, _ in events) == int(fault == "valid")
+
+
+@pytest.mark.parametrize(
+    "fault", ["copy_return", "copy_in_log", "copy_both", "timeout", "move", "before_begin"]
+)
+def test_helper_cannot_use_an_equal_replacement_or_late_status(monkeypatch, fault):
+    original = mutation(None)
+    extra = mutation()
+    extra.method = "GET"
+    actions, events = setup_save(
+        monkeypatch, lambda engine: engine._net.extend([extra, original]), None
+    )
+    engine = actions.engine
+
+    def complete(*args, **kwargs):
+        original.status = 201
+        clone = mutation()
+        if fault in ("copy_in_log", "copy_both"):
+            engine._net[2] = clone
+        if fault == "move":
+            engine._net[1:3] = [original, extra]
+        if fault == "timeout":
+            return None
+        return clone if fault in ("copy_return", "copy_both") else original
+
+    if fault == "before_begin":
+        actions.click(BUTTON)
+        engine._net[2] = mutation()
+        guard = actions._persistence.begin("stored", engine, actions.writer, "case")
+        assert guard.error
+    else:
+        engine.wait_for_response = Mock(side_effect=complete)
+        read = Mock(return_value=Response(200, [], '{"id":"one"}'))
+        with pytest.raises(OracleInconclusive):
+            save(actions, read)
+        read.assert_not_called()
+        engine.wait_for_response.assert_called_once()
+        oracle, assertion = [event for _, event in events[-2:]]
+        assert oracle["observation"]["attempts"] == 0
+        assert assertion["outcome"] == "inconclusive" and "error" in assertion["persistence"]
+    assert [kind for kind, _ in events].count("step.start") == 1
+    assert not any(kind == "persistence.write" for kind, _ in events)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), [("failure", ""), ("mocked", 0), ("status", 201.0), ("status", "201")]
+)
+def test_malformed_success_cannot_bind_a_reviewed_save(monkeypatch, field, value):
+    original = mutation()
+    setattr(original, field, value)
+    actions, events = setup_save(monkeypatch, lambda engine: engine._net.append(original), None)
+    actions.click(BUTTON)
+    guard = actions._persistence.begin("stored", actions.engine, actions.writer, "case")
+    assert guard.error
+    assert not any(kind == "persistence.write" for kind, _ in events)
+
+
+@pytest.mark.parametrize("fault", ["copy_both", "copy_return", "appended", "valid"])
+def test_helper_without_review_still_checks_response_identity(monkeypatch, fault):
+    original = mutation(None)
+    actions, events = setup_save(
+        monkeypatch,
+        lambda engine: engine._net.append(original) if fault != "appended" else None,
+        None,
+    )
+    actions._persistence = None
+    engine = actions.engine
+
+    def complete(*args, **kwargs):
+        original.status = 201
+        clone = mutation()
+        if fault == "appended":
+            engine._net.append(original)
+        if fault == "copy_both":
+            engine._net[1] = clone
+        return clone if fault.startswith("copy") else original
+
+    engine.wait_for_response = Mock(side_effect=complete)
+    read = Mock(return_value=Response(200, [], '{"id":"one"}'))
+    if fault.startswith("copy"):
+        with pytest.raises(OracleInconclusive, match="capture log"):
+            save(actions, read)
+        read.assert_not_called()
+    else:
+        assert save(actions, read).outcome == "passed"
+        read.assert_called_once()
+    engine.wait_for_response.assert_called_once()
+    assert not any(kind == "persistence.write" for kind, _ in events)
+
+
+def test_same_objects_cannot_change_which_request_belongs_to_click(monkeypatch):
+    save_record, other = mutation(), mutation()
+    other.method = "GET"
+    actions, events = setup_save(
+        monkeypatch, lambda engine: engine._net.extend([save_record, other]), None
+    )
+    actions.click(BUTTON)
+    save_record.method, other.method = other.method, save_record.method
+    guard = actions._persistence.begin("stored", actions.engine, actions.writer, "case")
+    assert guard.error
+    assert not any(kind == "persistence.write" for kind, _ in events)

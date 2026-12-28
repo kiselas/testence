@@ -739,6 +739,12 @@ def save_and_verify_state(
     mark = actions.engine.net_mark()
     capture = capture_mark(actions.engine)
     actions.click(save_target, intent=f"save {name}")
+    tracker = getattr(actions, "_persistence", None)
+    # Reviewed clicks already retain their own original records. For an
+    # unbound helper, also allow requests appended after the click returns.
+    if tracker is not None and assertion_id not in tracker.rules:
+        tracker = None
+    issued = [] if tracker is not None else network_since(actions.engine, mark)
     response = actions.engine.wait_for_response(
         request.path,
         method=request.method,
@@ -750,7 +756,8 @@ def save_and_verify_state(
     )
     records = []
     ambiguous = 0
-    for record in network_since(actions.engine, mark):
+    tail = network_since(actions.engine, mark)
+    for record in tail:
         match = classify(record)
         if match is None:
             ambiguous += 1
@@ -769,12 +776,7 @@ def save_and_verify_state(
         operation["incomplete_capture"] = True
     if ambiguous:
         operation["ambiguous_requests"] = ambiguous
-    tracker = getattr(actions, "_persistence", None)
-    guard = (
-        tracker.begin(assertion_id, actions.engine, actions.writer, actions.test_id)
-        if tracker
-        else None
-    )
+    guard = None
     if len(records) > 1:
         observation = OracleObservation(
             "failed", "mutation was sent more than once", operation, 0, 0.0
@@ -791,7 +793,7 @@ def save_and_verify_state(
         )
     # A recorded HTTP error still disproves the save, even with other records lost.
     elif incomplete and (
-        response is None or response.status is None or 200 <= response.status < 300
+        response is None or type(response.status) is not int or 200 <= response.status < 300
     ):
         observation = OracleObservation(
             "inconclusive", "incomplete network capture during mutation", operation, 0, 0.0
@@ -813,11 +815,20 @@ def save_and_verify_state(
             observation = OracleObservation(
                 "failed", "matching mutation was not sent", operation, 0, 0.0
             )
-    elif not records or records[0] != response:
+    elif (
+        not records
+        or records[0] is not response
+        or len(tail) < len(issued)
+        or any(tail[i] is not original for i, original in enumerate(issued))
+    ):
         observation = OracleObservation(
             "inconclusive", "mutation response does not match the capture log", operation, 0, 0.0
         )
-    elif response.status is None:
+    elif (
+        type(response.status) is not int
+        or response.failure is not None
+        or response.mocked is not False
+    ):
         observation = OracleObservation(
             "inconclusive", "matching mutation response was incomplete", operation, 0, 0.0
         )
@@ -833,6 +844,16 @@ def save_and_verify_state(
             0,
             0.0,
         )
+    elif (
+        tracker is not None
+        and (
+            guard := tracker.begin(
+                assertion_id, actions.engine, actions.writer, actions.test_id, confirmed=response
+            )
+        )
+        and guard.error
+    ):
+        observation = OracleObservation("inconclusive", guard.error, operation, 0, 0.0)
     else:
         bound_read: Callable[[], Response] = (
             (lambda: read(created))  # type: ignore[call-arg]
@@ -851,6 +872,11 @@ def save_and_verify_state(
             poll_ms=poll_ms,
             _guard=guard,
         )
+    if tracker is not None and guard is None:
+        # Keep the refused link on the assertion without emitting a write.
+        from testence.persistence import ReadGuard
+
+        guard = ReadGuard(tracker.base + tracker.rules[assertion_id].read, "", observation.reason)
     _emit_observation(
         actions.writer,
         actions.test_id,

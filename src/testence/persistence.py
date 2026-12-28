@@ -17,7 +17,7 @@ from .engine.network import CaptureMark, capture_incomplete, network_since
 if TYPE_CHECKING:
     from .api import Response
     from .contracts.plan import PlanSpec
-    from .engine import Engine
+    from .engine import Engine, NetRecord
     from .evidence import EvidenceWriter
 
 EXTENSION = "x-testence-persistence"
@@ -228,6 +228,19 @@ class ReadGuard:
         return link
 
 
+def _write_index(rows: list[NetRecord], span: int, method: str, url: str) -> int | None:
+    """One exact match inside the click, with no later duplicate in this tail."""
+    if not 0 < span <= len(rows):
+        return None
+    found = None
+    for index, row in enumerate(rows):
+        if row.method == method and row.url == url:
+            if found is not None or index >= span:
+                return None
+            found = index
+    return found
+
+
 class PersistenceTracker:
     """Bound to one Actions instance. Observe the original write, never send it."""
 
@@ -237,9 +250,23 @@ class PersistenceTracker:
         self.click: tuple[str, str, int, int, CaptureMark] | None = None
 
     def clicked(
-        self, step: str, target: str, start: int, stop: int, *, capture: CaptureMark = None
+        self,
+        step: str,
+        target: str,
+        start: int,
+        stop: int,
+        *,
+        engine: Engine,
+        capture: CaptureMark = None,
     ) -> None:
         self.click = (step, target, start, stop, capture)
+        # Keep only references to this click's records. Status and body are
+        # filled in later, but a value-equal replacement cannot inherit the click.
+        self._issued = (
+            [(row, row.method, row.url) for row in network_since(engine, start)]
+            if type(start) is int and type(stop) is int and 0 <= start < stop
+            else []
+        )
 
     def begin(
         self,
@@ -249,6 +276,7 @@ class PersistenceTracker:
         test_id: str,
         *,
         pending_ms: int = 0,
+        confirmed: NetRecord | None = None,
     ) -> ReadGuard | None:
         rule = self.rules.get(assertion_id or "")
         if not rule:
@@ -259,20 +287,33 @@ class PersistenceTracker:
         step, _, mark, stop, capture = self.click
         if capture_incomplete(engine, capture):
             return ReadGuard(url, "", "incomplete network capture during click")
-        matching = [
-            (i, r)
-            for i, r in enumerate(network_since(engine, mark), mark)
-            if r.method == rule.method and r.url == self.base + rule.write
-        ]
-        if len(matching) != 1 or matching[0][0] >= stop:
+        if type(mark) is not int or type(stop) is not int or mark < 0 or stop < mark:
+            return ReadGuard(url, "", "invalid network capture interval during click")
+        endpoint = self.base + rule.write
+        span = stop - mark
+        rows = network_since(engine, mark)
+        index = _write_index(rows, span, rule.method, endpoint)
+        if index is None:
             return ReadGuard(
                 url, "", "expected one browser mutation during click; check api_prefix"
             )
-        _, record = matching[0]
-        if pending_ms > 0 and record.status is None and not record.mocked and not record.failure:
-            # Playwright publishes status last, after capturing the body. A
-            # visible success message can precede that callback's completion.
-            engine.wait_for_response(
+        record = rows[index]
+        if len(self._issued) != span or any(
+            rows[i] is not original or original.method != method or original.url != address
+            for i, (original, method, address) in enumerate(self._issued)
+        ):
+            return ReadGuard(url, "", "original browser mutation changed after click")
+        if confirmed is not None and confirmed is not record:
+            return ReadGuard(url, "", "response does not identify the reviewed browser mutation")
+        if (
+            pending_ms > 0
+            and record.status is None
+            and record.mocked is False
+            and record.failure is None
+        ):
+            # Status is published last. A callback can update it even when
+            # the wait itself timed out, so require a positive confirmation.
+            result = engine.wait_for_response(
                 rule.write,
                 method=rule.method,
                 since=mark,
@@ -281,15 +322,17 @@ class PersistenceTracker:
             )
             if capture_incomplete(engine, capture):
                 return ReadGuard(url, "", "incomplete network capture during response wait")
-            if (
-                sum(
-                    r.method == rule.method and r.url == self.base + rule.write
-                    for r in network_since(engine, mark)
-                )
-                != 1
-            ):
+            rows = network_since(engine, mark)
+            if result is not record or index >= len(rows) or rows[index] is not record:
+                return ReadGuard(url, "", "original browser mutation response was not confirmed")
+            if _write_index(rows, span, rule.method, endpoint) != index:
                 return ReadGuard(url, "", "repeated browser mutation during response capture")
-        if record.mocked or record.failure or not record.status or not 200 <= record.status < 300:
+        if (
+            record.mocked is not False
+            or record.failure is not None
+            or type(record.status) is not int
+            or not 200 <= record.status < 300
+        ):
             return ReadGuard(url, "", "missing successful unmocked browser mutation")
         event = writer.emit(
             "persistence.write",

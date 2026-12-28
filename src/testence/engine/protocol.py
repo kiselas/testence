@@ -515,7 +515,9 @@ class Engine(Protocol):
         record — its ``json_body()`` typically carries the created/updated entity —
         or ``None`` on timeout. ``predicate`` binds same-endpoint traffic to an
         entity, correlation id, or GraphQL operation instead of accepting the first
-        coincidental response.
+        coincidental response. Playwright counts page preparation, delivery and
+        filtering against the deadline. The returned object is the same record
+        as in the capture log, updated in place. A capture reset ends the wait.
         """
         ...
 

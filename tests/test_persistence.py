@@ -673,13 +673,13 @@ def test_wait_only_for_the_original_pending_write(outcome):
     base = "http://127.0.0.1:1234"
     rule = Rule("a.visible", "button", "POST", "/save", "/state", "a" * 64)
     tracker = PersistenceTracker({"a.stored": rule}, base)
-    tracker.clicked("s1", "button", 0, 0 if outcome == "late" else 1)
     record = SimpleNamespace(
         method="POST", url=base + "/save", mocked=outcome == "mocked", failure=None, status=None
     )
     log = [record]
     engine, writer = Mock(), Mock()
     engine.network_log.return_value = log
+    tracker.clicked("s1", "button", 0, 0 if outcome == "late" else 1, engine=engine)
 
     def finish(path, *, method, since, timeout_ms, predicate):
         assert (path, method, since, timeout_ms) == ("/save", "POST", 0, 123)
@@ -688,6 +688,7 @@ def test_wait_only_for_the_original_pending_write(outcome):
             record.status = 201
         if outcome == "duplicate":
             log.append(deepcopy(record))
+        return record if outcome != "timeout" else None
 
     engine.wait_for_response.side_effect = finish
     guard = tracker.begin("a.stored", engine, writer, "test", pending_ms=123)
