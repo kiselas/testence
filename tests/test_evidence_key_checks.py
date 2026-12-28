@@ -70,12 +70,20 @@ def test_ordinary_labels_and_embedded_fragments(key):
         "near",
         "confirmation",
         "failure_capture",
+        "sha256",
+        "http",
+        "https",
+        "css",
+        "label",
+        "placeholder",
+        "within",
     ],
 )
 def test_fixed_fields_remain_sensitive_under_project_rules(tmp_path, key):
     assert not is_sensitive_key(key)
     policy = RedactionPolicy.from_config({"keys": [key]})
     assert is_sensitive_key(key, policy)
+    assert "private" not in sanitize_text(f"{key}=private", policy=policy)
     with EvidenceWriter(tmp_path, worker="", deferred=True, redaction_policy=policy) as writer:
         writer.bind_test("case", identity={"case_id": "case"})
         for value in ("first private", "second private"):

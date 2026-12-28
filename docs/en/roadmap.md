@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-491 · Redaction cost
+
+[Two passes over 96,988 archived events](../audits/2026-12-23/playwright-diagnostics/redaction-prefixes.md) preserved queued
+bytes across all shards. In-memory event preparation took 1.05–5.62%
+less time across two 1,000-case archives. NextDish varied substantially.
+Next explore repeated work on nested fields while preserving name checks
+across mixed case and Unicode.
+
 ## S8-490 · Dashboard timing integrity
 
 [Individual heading samples](../audits/2026-12-23/playwright-diagnostics/dashboard-samples.md) matched 144 historical login

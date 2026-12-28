@@ -111,22 +111,37 @@ _ASSIGNMENT = re.compile(
     r"(?=(?P<value>(?:(?!\\[nrt])[^\s\"'&,;}])+))"
 )
 _JWT = re.compile(r"(?<![\w-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")
+
+
+def _token_pattern(prefix: str, suffix: str) -> str:
+    """Scan for the fixed prefix before checking its left boundary."""
+    # The lookbehind spans the exact text just consumed, plus one preceding
+    # character. Preserve the Unicode word and hyphen exclusions at the start.
+    literal = re.escape(prefix)
+    return literal + r"(?<![\w-]" + literal + ")" + suffix
+
+
 _TOKEN_PREFIX = re.compile(
-    r"(?<![\w-])(?:"
-    r"gh[pousr]_[A-Za-z0-9]{20,}"
-    r"|github_pat_[A-Za-z0-9_]{20,}"
-    r"|glpat-[A-Za-z0-9_-]{20,}"
-    r"|xox[abprs]-[A-Za-z0-9-]{10,}"
-    r"|sk-[A-Za-z0-9_-]{20,}"
-    r"|AKIA[0-9A-Z]{16}"
-    r"|[sr]k_(?:live|test)_[A-Za-z0-9]{10,}"
-    r"|AIza[0-9A-Za-z_-]{35}"
-    r"|ya29\.[0-9A-Za-z_-]{20,}"
-    r"|npm_[A-Za-z0-9]{36}"
-    r"|https://hooks\.slack\.com/services/[A-Za-z0-9/_-]+"
-    r")"
+    "|".join(
+        _token_pattern(prefix, suffix)
+        for prefix, suffix in (
+            ("gh", r"[pousr]_[A-Za-z0-9]{20,}"),
+            ("github_pat_", r"[A-Za-z0-9_]{20,}"),
+            ("glpat-", r"[A-Za-z0-9_-]{20,}"),
+            ("xox", r"[abprs]-[A-Za-z0-9-]{10,}"),
+            ("sk-", r"[A-Za-z0-9_-]{20,}"),
+            ("AKIA", r"[0-9A-Z]{16}"),
+            ("sk_", r"(?:live|test)_[A-Za-z0-9]{10,}"),
+            ("rk_", r"(?:live|test)_[A-Za-z0-9]{10,}"),
+            ("AIza", r"[0-9A-Za-z_-]{35}"),
+            ("ya29.", r"[0-9A-Za-z_-]{20,}"),
+            ("npm_", r"[A-Za-z0-9]{36}"),
+            ("https://hooks.slack.com/services/", r"[A-Za-z0-9/_-]+"),
+        )
+    )
 )
-_CARD = re.compile(r"(?<![\w-])[2-6]\d{3}(?:[ -]?\d){9,15}(?![\w-])")
+# Same boundary after consuming one leading digit.
+_CARD = re.compile(r"[2-6](?<![\w-].)\d{3}(?:[ -]?\d){9,15}(?![\w-])")
 # DOM text can join a non-ASCII label directly to an address. Use the same
 # alphabet for the left boundary and the local part, including percent.
 _EMAIL_LOCAL = r"[A-Za-z0-9._%+-]"
@@ -254,7 +269,8 @@ def _sensitive_key(key: object, policy: RedactionPolicy) -> bool:
     )
 
 
-# Preclassify only fixed ledger keys. Never cache arbitrary caller data.
+# Preclassify only fixed ledger keys and common literal names in evidence
+# such as digest prefixes, URL schemes and locator descriptions.
 _ORDINARY_FIELDS = frozenset(
     key
     for key in (
@@ -273,6 +289,7 @@ _ORDINARY_FIELDS = frozenset(
         " lifecycle_phase nested_in skipped tag testid classes fingerprint_status exact matched"
         " waited_ms ops by_op n ms outcomes deadlines timeout_ms remaining_us measured near"
         " top op confirmation failure_capture"
+        " sha256 http https css label placeholder within"
     ).split()
     if not _sensitive_key(key, DEFAULT_POLICY)
 )
