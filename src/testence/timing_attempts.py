@@ -11,6 +11,18 @@ from .timing_polling import measured_ms
 _STATUSES = ("saved", "failed", "not_requested", "no_engine", "missing", "invalid")
 
 
+def attempt_identity(event: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        event.get("nodeid") or event.get("test"),
+        event.get("project_id"),
+        event.get("run_id"),
+        event.get("case_id"),
+        event.get("variant_id"),
+        event.get("attempt_id"),
+        event.get("proof_id"),
+    )
+
+
 @dataclass
 class AttemptTimes:
     """Pair only within a worker. Do not recover capture time from a settle or a gap."""
@@ -27,18 +39,9 @@ class AttemptTimes:
         """Decode once, pairing independently in the run and the optional test."""
         scopes = (self,) if per_test is None or per_test is self else (self, per_test)
         worker = str(event.get("worker") or "controller")
-        test = event.get("nodeid") or event.get("test")
+        identity = attempt_identity(event)
         proof = event.get("proof_id")
-        identity = (
-            test,
-            event.get("project_id"),
-            event.get("run_id"),
-            event.get("case_id"),
-            event.get("variant_id"),
-            event.get("attempt_id"),
-            proof,
-        )
-        if not test or event.get("synthetic"):
+        if not identity[0] or event.get("synthetic"):
             for scope in scopes:
                 scope.invalid = True
         if event["kind"] == "test.start":

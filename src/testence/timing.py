@@ -23,6 +23,7 @@ from .timing_fingerprints import FingerprintReads, render_fingerprints
 from .timing_fixtures import fixture_report, render_fixtures
 from .timing_groups import failed_groups, render_groups
 from .timing_navigation import RouterProbes, probe_row
+from .timing_peaks import WaitPeaks, render_peaks
 from .timing_polling import Polling, measured_ms, polling_row
 from .timing_waits import WaitOutcomes, render_waits, wait_row
 
@@ -96,6 +97,7 @@ def _from_reconciled(
     tests: dict[str, TestTiming] = {}
     browser: dict[str, BrowserReads] = {}
     attempts = AttemptTimes()
+    peaks = WaitPeaks(ends, profile_limit)
     wall_ms: float | None = None
     run_id = ""
     starts: Counter[str] = Counter()
@@ -159,6 +161,7 @@ def _from_reconciled(
                 timing.probes.observe(event)
                 timing.waits.observe(event)
                 timing.waited_ms += float(event.get("waited_ms") or 0.0)
+            peaks.observe(event, attempts, valid=timing is not None and not timing.waits.invalid)
         elif kind == "step.end" and event.get("status") == "fail":
             op = event.get("operation")
             if isinstance(op, dict) and op.get("method") == "expect_together":
@@ -173,8 +176,8 @@ def _from_reconciled(
     polling = polling_row([t.polling for t in rows], complete=complete)
     totals = {phase: round(sum(t.phases.get(phase, 0.0) for t in rows), 1) for phase in PHASES}
     profile = profiler.result()
-    groups = {}
-    if group_failures:
+    details: dict[str, Any] = {}
+    if group_failures or peaks.present:
         valid = (
             complete
             and not profile["unpaired_or_invalid"]
@@ -186,9 +189,16 @@ def _from_reconciled(
                 for e in shard_ends
             )
         )
-        groups["failed_groups"] = (
-            failed_groups(events, max(1, profile_limit), group_failures, ends) if valid else None
-        )
+        if group_failures:
+            details["failed_groups"] = (
+                failed_groups(events, max(1, profile_limit), group_failures, ends)
+                if valid
+                else None
+            )
+        if peaks.present:
+            details["slowest_waits"] = (
+                peaks.result() if valid and not attempts.invalid and not attempts.active else None
+            )
     return {
         "schema": SCHEMA,
         "run_id": run_id,
@@ -210,7 +220,7 @@ def _from_reconciled(
         "wait_outcomes": wait_row((t.waits for t in rows), complete=complete),
         "profile": profile,
         "repeated_steps": repeated.result(max(1, profile_limit)),
-        **groups,
+        **details,
         "fingerprint_reads": fingerprints.result(
             complete=complete
             and not profile["unpaired_or_invalid"]
@@ -285,6 +295,7 @@ def compare(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
         "router_probes",
         "repeated_steps",
         "failed_groups",
+        "slowest_waits",
         "fingerprint_reads",
     )
     return {
@@ -350,6 +361,8 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
         lines.extend(render_waits(after.get("wait_outcomes"), label="after operations"))
         lines.extend(render_groups(before, top, "before "))
         lines.extend(render_groups(after, top, "after "))
+        lines.extend(render_peaks(before, top, "before "))
+        lines.extend(render_peaks(after, top, "after "))
         lines.append("largest changes:")
         for row in document["by_test"][:top]:
             delta = row["delta_ms"]
@@ -385,6 +398,7 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
         lines.append(f"  browser   {render_browser(browser)}")
     lines.extend(render_waits(document.get("wait_outcomes")))
     lines.extend(render_groups(document, top))
+    lines.extend(render_peaks(document, top))
     lines.extend(render_fingerprints(document.get("fingerprint_reads"), top))
     if (document.get("wait_outcomes") or {}).get("deadlines"):
         lines.extend(ranked_deadlines(document["by_test"], top))

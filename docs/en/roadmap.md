@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-488 · Individual engine calls
+
+[85 saved ledgers](../audits/2026-12-23/playwright-diagnostics/slowest-waits.md) support a bounded ranking in `timing` and
+`inspect --timing` without new events. Twelve calls in CORE-443 account
+for 74.3% of successful tests' visibility time across six runs. Next,
+measure the gap between dashboard visibility and Playwright's return
+with missing-signal controls. Pytest and live Chromium checks remain pending.
+
 ## S8-487 · Assemble events without an extra dictionary
 
 [Both writer improvements together](../audits/2026-12-23/playwright-diagnostics/writer-merge.md) cut in-memory preparation

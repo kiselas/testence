@@ -606,6 +606,17 @@ and `complete` before comparing runs. The comparison keeps both summaries.
 This section is specific to saved-run timing, outside the live profile
 and anonymous aggregate.
 
+Use `testence timing RUN --top 5` or `testence inspect RUN --timing` to
+find the slowest individual engine calls in `slowest_waits`. Compare
+both sides with `testence timing BEFORE AFTER --top 5`. Each event
+saves up to five calls, so the global list also stops at five. Locate
+the `test.waits` event by `worker` and `seq`, then use the one-based
+`rank` in its `top` list. Times already count toward `waited_ms`.
+The engine can return `ok` while a grouped UI `condition` reports
+`mismatch`. Check assertions for the verdict. The list omits targets
+and maps custom operations to `other`. Missing samples throughout omit
+the field. Mixed coverage or inconsistent data yield `null`.
+
 When an `expect_together` step fails, `testence timing RUN --top 5` and
 `testence inspect RUN --timing` show `failed_groups`. Locate each
 `step.end` by worker and sequence number. Compare both runs with
