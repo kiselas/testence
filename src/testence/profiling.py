@@ -6,6 +6,7 @@ from bisect import insort_right
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
+from heapq import nlargest
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -123,7 +124,9 @@ class Profiler:
         self.stacks: dict[tuple[str, str, str], list[_Step]] = defaultdict(list)
         self.steps: list[dict[str, Any]] = []
         self.sites: dict[tuple[str, int, str], dict[str, Any]] = {}
-        self.operations: dict[tuple[str, str], dict[str, Any]] = {}
+        # Retain exact identities and totals. Build display rows only for
+        # groups that reach the cutoff, after all attempts have contributed.
+        self.operations: dict[tuple[str, str], tuple[float, int]] = {}
         self.preparation: dict[tuple[str, str, str | None], dict[str, Any]] = {}
         self.launches = 0
         self.launch_workers: set[str] = set()
@@ -136,14 +139,18 @@ class Profiler:
         kind = event.get("kind")
         if kind == "run.end":
             self.ended = True
-        elif kind == "note" and event.get("lifecycle_phase") == "browser.launch":
-            duration = _ms(event.get("duration_ms"))
-            if duration is not None:
-                self.launches += 1
-                self.launch_workers.add(str(event.get("worker") or "controller"))
-                self.launch_ms += duration
-        elif kind == "note":
-            self._preparation(event)
+            return
+        if kind == "note":
+            phase = event.get("lifecycle_phase")
+            if phase == "browser.launch":
+                duration = _ms(event.get("duration_ms"))
+                if duration is not None:
+                    self.launches += 1
+                    self.launch_workers.add(str(event.get("worker") or "controller"))
+                    self.launch_ms += duration
+            elif isinstance(phase, str) and phase in PREPARATION:
+                self._preparation(event, phase)
+            return
         if kind not in ("step.start", "step.end", "test.waits", "test.start"):
             return
         test = str(event.get("test") or event.get("nodeid") or "")
@@ -179,12 +186,9 @@ class Profiler:
                     n = values.get("n")
                     if ms is None or type(n) is not int or n < 1:
                         continue
-                    row = self.operations.setdefault(
-                        (test, op),
-                        {"test": _label(test), "op": op, "ms": 0.0, "n": 0, "hint": OP_HINTS[op]},
-                    )
-                    row["ms"] = round(row["ms"] + ms, 1)
-                    row["n"] += n
+                    key = (test, op)
+                    total, count = self.operations.get(key, (0.0, 0))
+                    self.operations[key] = round(total + ms, 1), count + n
             return
         worker = str(event.get("worker") or "controller")
         attempt = str(event.get("attempt_id") or "")
@@ -280,11 +284,10 @@ class Profiler:
         if len(self.steps) > self.limit:
             self.steps.pop()
 
-    def _preparation(self, event: dict[str, Any]) -> None:
+    def _preparation(self, event: dict[str, Any], phase: str) -> None:
         # Only known labels, never a URL, step detail or arbitrary payload.
-        phase = event.get("lifecycle_phase")
         ms = _ms(event.get("duration_ms"))
-        if not isinstance(phase, str) or phase not in PREPARATION or ms is None:
+        if ms is None:
             return
         parent = event.get("nested_in")
         if not isinstance(parent, str) or parent not in PARENTS:
@@ -309,11 +312,18 @@ class Profiler:
             row["reused"] += 1
         else:
             row["n"] += 1
-            row["failed"] += int(event.get("ok") is False)
+            if event.get("ok") is False:
+                row["failed"] += 1
             row["ms"] = round(row["ms"] + ms, 1)
 
     def result(self) -> dict[str, Any]:
-        ops = sorted(self.operations.values(), key=lambda op: -op["ms"])
+        # nlargest keeps insertion order for equal durations. Counts must
+        # never break a tie or displace the first observed operation.
+        ranked = nlargest(self.limit, self.operations, key=lambda key: self.operations[key][0])
+        ops = []
+        for test, op in ranked:
+            ms, n = self.operations[test, op]
+            ops.append({"test": _label(test), "op": op, "ms": ms, "n": n, "hint": OP_HINTS[op]})
         candidates_sorted = sorted(
             self.sites.values(),
             key=lambda site: (site["duration"] != "fixed", -(site["literal_ms"] or 0)),
@@ -324,12 +334,14 @@ class Profiler:
             "steps": self.step_count,
             "unpaired_or_invalid": self.incomplete + sum(map(len, self.stacks.values())),
             **({"id_collisions": self.id_collisions} if self.id_collisions else {}),
-            "slow_steps": list(self.steps),
-            "preparation": sorted(self.preparation.values(), key=lambda row: -row["ms"]),
-            "operation_groups": len(ops),
-            "operations": ops[: self.limit],
+            "slow_steps": [row.copy() for row in self.steps],
+            "preparation": [
+                row.copy() for row in sorted(self.preparation.values(), key=lambda row: -row["ms"])
+            ],
+            "operation_groups": len(self.operations),
+            "operations": ops,
             "source_candidates": len(self.sites),
-            "wait_sites": candidates_sorted[: self.limit],
+            "wait_sites": [row.copy() for row in candidates_sorted[: self.limit]],
             "browser_launches": {
                 "n": self.launches,
                 "ms": round(self.launch_ms, 1),

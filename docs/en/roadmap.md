@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-512 · Profile cost on large runs
+
+[All 181 timing reports matched](../audits/2026-12-23/playwright-diagnostics/profile-groups.md). With two 1,000-test logs in
+memory, median profile time fell from 176.7 to 157.5 ms. Peak traced
+allocations on the first fell from 964 to 485 kB. File-to-report timings
+remain mixed. Check that repeated steps have equivalent safeguards before
+using them to suggest faster flows.
+
 ## S8-511 · Keep the visible node through geometry measurement
 
 [A settled box](../audits/2026-12-23/playwright-diagnostics/single-box.md)
