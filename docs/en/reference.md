@@ -430,7 +430,7 @@ In JSON, `wait_outcomes.deadlines` groups measurements by operation in
 the run and in each `by_test` row. It covers visibility, hidden state,
 text (including unique text), count, value, enabled, disabled, checked,
 unchecked, attribute and URL checks with a positive integer timeout.
-It also covers `wait_for_value`, `wait_for_view` and `wait_for_content`.
+It also covers `box`, `wait_for_value`, `wait_for_view` and `wait_for_content`.
 The engine samples the reply before post-check work. A slow step alone
 cannot trigger a warning.
 

@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-511 · Keep the visible node through geometry measurement
+
+[A settled box](../audits/2026-12-23/playwright-diagnostics/single-box.md)
+should take five Playwright commands instead of seven. Require the same
+visible node at confirmation. Run the 49 cases and compare page and frame
+latency. None of the 181 archives measured boxes. Keep S8-508 first for
+NextDish wall time.
+
 ## S8-510 · Build row diagnostics with fewer Playwright locators
 
 [All 6,984 projected selectors](../audits/2026-12-23/playwright-diagnostics/row-scan.md)

@@ -115,6 +115,15 @@ product keeps in a global. The function must only read: anything that acts on th
 belongs in an action or in `ex.native`, because a page changed by a reader would still
 be handed on. Coordinates are CSS pixels of the page viewport, the ones the pointer uses.
 
+For `ex.box`, Testence keeps the visible handle on the native Playwright
+1.62.0 path. After measuring it in page coordinates, Testence checks
+that the same node is still the only match and visible. With `settled=True`
+the node must also retain its settled rectangle in the local viewport.
+The settlement and measurement have separate time limits. Timing reports
+record them as `expect_settled` and `box`. Movement and return between
+samples can escape detection. A frame itself can move while the local
+rectangle stays fixed. Other bindings keep separate lookups.
+
 For `ex.boxes` the minimum counts matched elements. An element without
 a Playwright box counts toward the minimum but has no entry in the result.
 Check the result length separately when the layout requires a specific

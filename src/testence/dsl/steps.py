@@ -1260,9 +1260,13 @@ class Actions:
         """
         with self.step(intent or f"measure {target.describe()}", target):
             require_capabilities(self.engine, "box", Capability.DOM)
-            if settled:
-                self._engine_method("expect_settled")(target, timeout_ms=None)
-            box = Box.of(self._engine_method("bounding_box")(target))
+            if settled and callable(getattr(type(self.engine), "settled_bounding_box", None)):
+                raw = self._engine_method("settled_bounding_box")(target)
+            else:
+                if settled:
+                    self._engine_method("expect_settled")(target, timeout_ms=None)
+                raw = self._engine_method("bounding_box")(target)
+            box = Box.of(raw)
             self._read(width=round(box.width, 1), height=round(box.height, 1))
             return box
 

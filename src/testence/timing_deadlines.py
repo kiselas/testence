@@ -9,6 +9,7 @@ OPERATIONS = frozenset(
     {
         "expect_visible",
         "expect_settled",
+        "box",
         "expect_hidden",
         "expect_text",
         "expect_count",

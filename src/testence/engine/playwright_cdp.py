@@ -32,6 +32,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import (
     Browser,
     BrowserContext,
+    ElementHandle,
     FrameLocator,
     Locator,
     Page,
@@ -342,6 +343,22 @@ _SETTLED_MATCH_JS = (
     + """)(element, timeout);
 }"""
 )
+
+
+# A native box uses page coordinates, including frame offsets. Only compare
+# the settled rectangle with a fresh rectangle from that same document.
+_CONFIRM_BOX_JS = """(nodes, [element, settled]) => {
+  if (nodes.length !== 1 || nodes[0] !== element) return false;
+  const owner = Object.getOwnPropertyDescriptor(Node.prototype, "ownerDocument").get;
+  if (owner.call(element) !== document || getComputedStyle(element).visibility !== "visible"
+      || (Element.prototype.checkVisibility && !Element.prototype.checkVisibility.call(element)))
+    return false;
+  const r = Element.prototype.getBoundingClientRect.call(element);
+  if (!(r.width > 0 && r.height > 0)) return false;
+  return settled === null || (r.x >= -0.5 && r.y >= -0.5
+    && r.right <= window.innerWidth + 0.5 && r.bottom <= window.innerHeight + 0.5
+    && ["x", "y", "width", "height"].every(key => Math.abs(r[key] - settled[key]) < 0.01));
+}"""
 
 
 def _box(rect: Any) -> dict[str, float]:
@@ -2217,7 +2234,11 @@ class PlaywrightCdpEngine(Engine):
         through its transition, measures a size it never keeps. Count frames in
         the page and check delivery against the original host deadline.
         """
-        timeout = timeout_ms or self.timeout_ms
+        self._settle_target(target, timeout_ms or self.timeout_ms)
+
+    def _settle_target(
+        self, target: Target, timeout: int, *, transfer: ExitStack | None = None
+    ) -> tuple[Locator, ElementHandle, dict[str, float]] | None:
         with self._timed("expect_settled", target.describe()) as record:
             deadline = time.monotonic() + timeout / 1000
             locator = self._locate(target)
@@ -2253,6 +2274,13 @@ class PlaywrightCdpEngine(Engine):
                     and _late_confirmation(record, timeout, deadline, received)
                 ):
                     raise PlaywrightTimeoutError("late settled box confirmation")
+                if transfer is not None and selector is not None and result.get("ok") is True:
+                    # Hand ownership to this one measurement. The outer stack
+                    # also handles errors while closing the timing record.
+                    sample = (locator, element, _box(result["rect"]))
+                    transfer.callback(element.dispose)
+                    element = None
+                    return sample
             except PlaywrightTimeoutError as exc:
                 raise AssertionError(
                     f"{target.describe()} did not settle within {timeout} ms"
@@ -2261,7 +2289,7 @@ class PlaywrightCdpEngine(Engine):
                 # A cleanup timeout is a transport failure, not a moving box.
                 if element is not None:
                     element.dispose()
-            if not result.get("ok"):
+            if result.get("ok") is not True:
                 if result.get("reason") == "ambiguous":
                     raise AssertionError(
                         f"multiple elements match {target.describe()} after visibility"
@@ -2286,6 +2314,7 @@ class PlaywrightCdpEngine(Engine):
                 raise AssertionError(
                     f"{target.describe()} did not settle within {timeout} ms: {reason} ({where})"
                 )
+            return None
 
     # -- state assertions ---------------------------------------------------
     #
@@ -3389,13 +3418,65 @@ class PlaywrightCdpEngine(Engine):
             return self._locate(target).get_attribute(name, timeout=self.timeout_ms)
 
     def bounding_box(self, target: Target) -> dict[str, float]:
-        locator = self._locate(target)
-        with self._timed("box", target.describe()):
-            locator.wait_for(state="visible", timeout=self.timeout_ms)
-            box = locator.bounding_box(timeout=self.timeout_ms)
-        if box is None:
-            raise AssertionError(f"{target.describe()} is not drawn: it has no box")
-        return _box(box)
+        return self._measure_box(target, settled=False)
+
+    def settled_bounding_box(self, target: Target) -> dict[str, float]:
+        """Measure the same element that passed the two-frame check."""
+        if type(self) is not PlaywrightCdpEngine:
+            # An adapter may override either half of the operation.
+            self.expect_settled(target, timeout_ms=None)
+            return self.bounding_box(target)
+        return self._measure_box(target, settled=True)
+
+    def _measure_box(self, target: Target, *, settled: bool) -> dict[str, float]:
+        budget = self.timeout_ms
+        with ExitStack() as release:
+            sample = self._settle_target(target, budget, transfer=release) if settled else None
+            element: ElementHandle | None
+            rect: dict[str, float] | None
+            with self._timed("box", target.describe()) as record, release.pop_all() as cleanup:
+                deadline = time.monotonic() + budget / 1000
+                if sample is not None:
+                    locator, element, rect = sample
+                else:
+                    locator = self._locate(target)
+                    page = self._page
+                    selector = page_selector(page, locator)
+                    remaining = self._remaining_read_budget(deadline, budget, "box visibility")
+                    if selector is not None and page is not None:
+                        element = page.wait_for_selector(
+                            selector, state="visible", strict=True, timeout=remaining
+                        )
+                        if element is None:
+                            raise PlaywrightError("visible wait returned no element")
+                        cleanup.callback(element.dispose)
+                    else:
+                        locator.wait_for(state="visible", timeout=remaining)
+                        element = None
+                    rect = None
+                remaining = self._remaining_read_budget(deadline, budget, "box")
+                if element is None:
+                    box = locator.bounding_box(timeout=remaining)
+                else:
+                    box = element.bounding_box()
+                    if box is not None:
+                        self._remaining_read_budget(deadline, budget, "box confirmation")
+                        if locator.evaluate_all(_CONFIRM_BOX_JS, [element, rect]) is not True:
+                            raise AssertionError(
+                                "target changed or lost visibility while measuring box"
+                            )
+                if box is None:
+                    raise AssertionError(f"{target.describe()} is not drawn: it has no box")
+                measured = _box(box)
+                if (
+                    not all(map(math.isfinite, measured.values()))
+                    or measured["width"] <= 0
+                    or measured["height"] <= 0
+                ):
+                    raise AssertionError("invalid or empty visible box")
+                if budget > 0 and _late_confirmation(record, budget, deadline, time.monotonic()):
+                    raise PlaywrightTimeoutError("late box confirmation")
+                return measured
 
     def bounding_boxes(self, target: Target) -> list[dict[str, float]]:
         return self.bounding_boxes_at_least(target, 0)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import statistics
@@ -19,6 +20,17 @@ HTML = '<button style="width:120px;height:40px">Panel</button>'
 EXPECTED = {
     "separate": ["waitForSelector", "waitForSelector", "evaluateExpression", "dispose"],
     "reuse": ["waitForSelector", "evalOnSelectorAll", "dispose"],
+}
+BOX_COMMANDS = {
+    "separate": EXPECTED["reuse"]
+    + ["waitForSelector", "boundingBox", "evalOnSelectorAll", "dispose"],
+    "reuse": [
+        "waitForSelector",
+        "evalOnSelectorAll",
+        "boundingBox",
+        "evalOnSelectorAll",
+        "dispose",
+    ],
 }
 
 
@@ -39,7 +51,23 @@ def measure(engine, arm):
     return ms
 
 
-def commands(engine, arm):
+def measure_box(engine, arm, reference):
+    start = time.perf_counter_ns()
+    if arm == "separate":
+        engine.expect_settled(PANEL)
+        box = engine.bounding_box(PANEL)
+    else:
+        box = engine.settled_bounding_box(PANEL)
+    ms = (time.perf_counter_ns() - start) / 1e6
+    require(box == reference, "changed native page coordinates")
+    settle, geometry = engine.wait_ledger()
+    require(settle["op"] == "expect_settled" and settle["ok"], "missing settlement")
+    require(geometry["op"] == "box" and geometry["ok"], "missing geometry")
+    engine.reset_taps()
+    return ms
+
+
+def commands(engine, arm, reference=None):
     calls = []
     states = []
     original = Channel.send
@@ -52,13 +80,18 @@ def commands(engine, arm):
         return await original(self, method, timeout_calculator, params, *args, **kwargs)
 
     with patch.object(Channel, "send", audit):
-        measure(engine, arm)
-    require(calls == EXPECTED[arm], f"unexpected command sequence {calls}")
-    require(states == (["visible"] if arm == "reuse" else ["visible", "attached"]), "state")
+        if reference is None:
+            measure(engine, arm)
+        else:
+            measure_box(engine, arm, reference)
+    expected = BOX_COMMANDS if reference is not None else EXPECTED
+    second = "visible" if reference is not None else "attached"
+    require(calls == expected[arm], f"unexpected command sequence {calls}")
+    require(states == (["visible"] if arm == "reuse" else ["visible", second]), "state")
     return calls
 
 
-def study(engine, frame):
+def study(engine, frame, *, include_box=False):
     page = engine.native_page()
     # The outer document has no matching element for the frame control.
     page.set_content(f"<iframe srcdoc='{HTML}'></iframe>" if frame else HTML)
@@ -66,7 +99,10 @@ def study(engine, frame):
         engine.reset_taps()
         locator = engine._locate(PANEL)
         require(playwright_wait.page_selector(page, locator), "missing native selector")
-        receipt = {arm: commands(engine, arm) for arm in EXPECTED}
+        reference = locator.bounding_box() if include_box else None
+        if include_box:
+            require(reference is not None, "missing reference box")
+        receipt = {arm: commands(engine, arm, reference) for arm in EXPECTED}
         samples: dict[str, list[float]] = {arm: [] for arm in EXPECTED}
         blocks = []
         for i in range(12):
@@ -75,7 +111,9 @@ def study(engine, frame):
                 order.reverse()
             elapsed: dict[str, list[float]] = {arm: [] for arm in EXPECTED}
             for arm in (*order, *reversed(order)):
-                elapsed[arm].append(measure(engine, arm))
+                elapsed[arm].append(
+                    measure_box(engine, arm, reference) if include_box else measure(engine, arm)
+                )
             for arm in EXPECTED:
                 samples[arm].extend(elapsed[arm])
             blocks.append(sum(elapsed["separate"]) - sum(elapsed["reuse"]))
@@ -92,11 +130,19 @@ def study(engine, frame):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--box", action="store_true", help="include native box and final confirmation"
+    )
+    args = parser.parse_args()
     require(playwright_wait._driver_version == "1.62.0", "use Playwright Python 1.62.0")
     engine = playwright_cdp.PlaywrightCdpEngine(headed=False, debug_port=0)
     try:
         engine.start()
-        report = {"page": study(engine, False), "iframe": study(engine, True)}
+        report = {
+            "page": study(engine, False, include_box=args.box),
+            "iframe": study(engine, True, include_box=args.box),
+        }
         print(json.dumps(report, allow_nan=False))
     finally:
         engine.stop()
