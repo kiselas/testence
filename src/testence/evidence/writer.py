@@ -475,8 +475,13 @@ class EvidenceWriter:
                 safe_test, fixed = self._masked_binding(test)
                 fresh = {k: v for k, v in merged.items() if k not in fixed or k in payload}
                 clean = self._masked_fields(test, kind, fresh)
-                # Preserve ledger field order and isolate returned mutable fields.
-                merged = {k: clean[k] if k in clean else fixed[k] for k in merged}
+                # Never leave a raw value in place if redaction drops or renames a field.
+                if clean.keys() != fresh.keys():
+                    raise ValueError("redaction changed event field names")
+                # Both maps replace existing slots. Explicit fields win while
+                # the original ledger order and mutable-result isolation remain.
+                merged.update(fixed)
+                merged.update(clean)
                 if "claims" not in clean and isinstance(merged.get("claims"), list):
                     merged["claims"] = list(merged["claims"])
                 if "plan" not in clean and isinstance(merged.get("plan"), dict):

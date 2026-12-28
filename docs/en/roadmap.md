@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-487 · Assemble events without an extra dictionary
+
+[Both writer improvements together](../audits/2026-12-23/playwright-diagnostics/writer-merge.md) cut in-memory preparation
+by 15.28–17.94% on two 1,000-case journals and 5.41–8.55% on NextDish.
+All shard queue hashes matched. Next investigate 558 successful
+expect_visible calls in NextDish.
+
 ## S8-486 · Field checks during evidence recording
 
 [Reprocessing 96,988 archived events](../audits/2026-12-23/playwright-diagnostics/writer-keys.md) preserved queued bytes
