@@ -81,6 +81,7 @@ def attempt(
                 test,
                 step="visible",
                 target="message",
+                **({} if mutation == "unknown flags" else {"weakenings": []}),
                 operation={**op, "dispatch": "not_called"},
             )
         bad = aid in failed
@@ -109,6 +110,7 @@ def attempt(
                 test,
                 step="visible",
                 status="fail" if bad else "ok",
+                **({} if mutation == "unknown children" else {"children": 0}),
                 operation={**op, "dispatch": "raised" if bad else "returned"},
             )
     w.emit("test.end", test, status="failed" if failed else "passed", rerun=mutation == "rerun")
@@ -221,6 +223,8 @@ def test_plan_drift_is_separate_from_observation_loss(tmp_path):
     "options",
     [
         dict(mutation="fake ui"),
+        dict(mutation="unknown flags"),
+        dict(mutation="unknown children"),
         dict(mutation="identity"),
         dict(mutation="duplicate"),
         dict(mutation="duplicate declaration"),
