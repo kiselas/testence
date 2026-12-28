@@ -242,7 +242,7 @@ def compare(suite, ref, name):
         )
 
 
-def main(suite, z, tags):
+def main(suite, z, tags, *, typed_hidden=False):
     if not __debug__:
         raise RuntimeError("The audit requires Python assertions")
     assert tags and len(set(tags)) == len(tags)
@@ -264,6 +264,12 @@ def main(suite, z, tags):
     mutations = network(baseline)
     script = transcript(baseline)
     transcript_controls(baseline, script)
+    if typed_hidden:
+        from hidden_contract import expected_view
+
+        expected = expected_view(baseline)
+        steps = mc.operations(expected, typed_hidden=True)
+        script = transcript(expected)
     checks = period(ref / reference, plans, config)
     series = {FULL: [], SHELL: []}
     first = None
@@ -274,7 +280,9 @@ def main(suite, z, tags):
         folder = root / (root.name + "-" + MODE)
         print("checking", tag, folder.name)
         assert bundles(root) == bundles(ref)
-        cases, times, _, traffic_writes, operations, actual = mc.audit(suite, root, plans, MODE)
+        cases, times, _, traffic_writes, operations, actual = mc.audit(
+            suite, root, plans, MODE, typed_hidden=typed_hidden
+        )
         assert mc.load(folder / "prepare-time.json")["workers"] == 2
         assert period(folder, plans, config) == checks
         mc.same(base, cases)
@@ -320,4 +328,11 @@ def main(suite, z, tags):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3:])
+    tags = sys.argv[3:]
+    typed = tags[:1] == ["--typed-hidden"]
+    main(
+        Path(sys.argv[1]).resolve(),
+        Path(sys.argv[2]).resolve(),
+        tags[1:] if typed else tags,
+        typed_hidden=typed,
+    )

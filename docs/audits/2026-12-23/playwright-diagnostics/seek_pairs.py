@@ -69,7 +69,10 @@ def capture(suite, root, tag, arm):
     else:
         clocks = seek_report.load(folder, "step-clock.json")
     assert all(strict_step_edge(e) for e in events if e["kind"] in ("step.start", "step.end"))
-    key = signature(name, events), sha256(transcript(events).encode()).digest()
+    key = (
+        signature(name, events, typed_hidden=arm != "archive"),
+        sha256(transcript(events).encode()).digest(),
+    )
     records = {e["seq"]: (e, own, ops) for e, own, ops, *_ in validate(events, clocks)}
     by_seq = {e["seq"]: e for e in events}
     if arm == "archive":

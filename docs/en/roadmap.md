@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-523 · Locate delay within a single native wait
+
+[260 of 264 saves](../audits/2026-12-23/playwright-diagnostics/save-clock.md) used one Playwright call each, totaling 20.155 s.
+The serial lab now brackets dialog closure and checks 50 hidden steps
+per run. Run the 53 controls and both observer orders. Next correlate
+the interval with driver polls before changing the schedule.
+
 ## S8-522 · Measure dialog closure
 
 [264 NextDish saves](../audits/2026-12-23/playwright-diagnostics/hidden-probes.md) reached a visible result in 161 ms at p95.

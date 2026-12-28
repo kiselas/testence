@@ -132,7 +132,9 @@ def pytest_collection_finish(session):
     mode = os.environ["S8293_MODE"]
     manifest = "bundle.json"
     probes = [
-        key for key in ("S8371_DASHBOARD", "S8375_POLL", "S8422_CATALOG") if key in os.environ
+        key
+        for key in ("S8371_DASHBOARD", "S8375_POLL", "S8422_CATALOG", "S8523_SAVE")
+        if key in os.environ
     ]
     if "S8464_TRANSITION" in os.environ:
         require(probes == ["S8371_DASHBOARD"] and "S8386_VISIBILITY" not in os.environ)
@@ -187,7 +189,11 @@ def pytest_collection_finish(session):
 
                         require(not os.environ.get("S8328_BOUNDARY"))
                         watch_steps(
-                            session, folder, stand, detail=os.environ.get("S8339_DETAIL") == "1"
+                            session,
+                            folder,
+                            stand,
+                            detail=os.environ.get("S8339_DETAIL") == "1",
+                            saves="S8523_SAVE" in os.environ,
                         )
                         if "S8422_CATALOG" in os.environ:
                             from catalog_clock import install as watch_catalog

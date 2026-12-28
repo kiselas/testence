@@ -102,13 +102,13 @@ def controls(cases, observed):
     print("mutations", checks, "moved", swapped, "values", len(altered))
 
 
-def operations(events):
+def operations(events, *, typed_hidden=False):
     steps = [
         (e["case_id"], e["step"], e["operation"]["method"], e["status"])
         for e in events
         if e["kind"] == "step.end" and e.get("operation")
     ]
-    assert len(steps) == 1783
+    assert len(steps) == (1833 if typed_hidden else 1783)
     return steps
 
 
@@ -116,7 +116,7 @@ def different_steps(left, right):
     return [i for i, (a, b) in enumerate(zip(left, right, strict=True)) if a != b]
 
 
-def audit(suite, output, plans, mode):
+def audit(suite, output, plans, mode, *, typed_hidden=False):
     import preflight
 
     logins = Counter(s for _, k, s in routes(output / "15158.jsonl", 15158) if k == "login")
@@ -156,7 +156,11 @@ def audit(suite, output, plans, mode):
         passed = Counter(k for _, k, s in traffic if 200 <= s < 300 and k != "other")
         assert passed == ({"command": 106, "template": 25} if port == 15166 else {"command": 3})
         print(name, port, dict(passed))
-    steps = operations(events)
+    if typed_hidden:
+        from hidden_contract import verify as verify_hidden
+
+        verify_hidden(events, typed=True)
+    steps = operations(events, typed_hidden=typed_hidden)
     phase_rows = [e for e in events if e["kind"] == "test.phase"]
     assert Counter((e["case_id"], e["phase"]) for e in phase_rows) == {
         (cid, p): 1 for cid in CASES for p in ("setup", "call", "teardown")

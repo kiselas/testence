@@ -59,7 +59,7 @@ def read_capture(suite, root, tag):
     return name, [json.loads(line) for line in ledger.splitlines()], *map(json.loads, parts[1:])
 
 
-def signature(name, events):
+def signature(name, events, *, typed_hidden=False):
     """Keep ordered outcomes and operations, including contextual equality."""
     if not __debug__:
         raise RuntimeError("Enable assertions")
@@ -98,8 +98,16 @@ def signature(name, events):
         if kind == "test.end":
             owner = None
     assert owner is None and len(seen) == 24
-    assert counts["step.end.operation"] == counts["step.start.operation"] == 1783
-    assert counts["context"] == 142 and len(contexts) == 1
+    if typed_hidden:
+        from hidden_contract import verify
+
+        verify(events, typed=True)
+    assert (
+        counts["step.end.operation"]
+        == counts["step.start.operation"]
+        == (1833 if typed_hidden else 1783)
+    )
+    assert counts["context"] == (148 if typed_hidden else 142) and len(contexts) == 1
     assert counts["assertion"] == 1063 and counts["oracle"] == 408
     return sha256(json.dumps(rows, sort_keys=True, allow_nan=False).encode()).digest()
 
