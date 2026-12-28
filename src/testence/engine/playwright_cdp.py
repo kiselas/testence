@@ -1822,6 +1822,7 @@ class PlaywrightCdpEngine(Engine):
         text: bool = False,
         outcome: bool = False,
         row_text: bool = False,
+        first_text: bool = False,
     ) -> None:
         """Bound early backoff on a read-only condition under one deadline."""
         # A native wait backs off enough to miss hundreds of milliseconds
@@ -1844,6 +1845,11 @@ class PlaywrightCdpEngine(Engine):
         early: tuple[int, ...]
         if text and row_text:
             early = _ROW_TEXT_WINDOWS
+        elif text and first_text:
+            # A new document must initialise the isolated selector world.
+            # 99 + 101 keeps the first 200 ms, without a 15 ms interruption
+            # or triggering 1.62's 20 ms backoff in the first window.
+            early = (99, 101, 100, 250)
         else:
             # Keep one more window at 20 ms polls for delayed outcomes,
             # then return to the cheaper cadence for long waits.
@@ -1896,8 +1902,23 @@ class PlaywrightCdpEngine(Engine):
                         and outcome_snapshot.row_parts(target.value) is not None
                         and is_scan_css(source, target.value)
                     )
+                    # Only a scheduling hint. A prior check or action changes
+                    # the last wait, and clearing the ledger restores defaults.
+                    first = (
+                        target.kind == "testid"
+                        and self._scope is self._page
+                        and target.within is None
+                        and target.nth is None
+                        and len(self._waits) >= 2
+                        and self._waits[-1]["op"] == "wait_until_rendered(skipped)"
+                        and self._waits[-2]["op"] == "goto"
+                        and self._waits[-2]["ok"]
+                        and is_default_test_id(source, target.value)
+                    )
                     remaining = self._remaining_read_budget(deadline, budget, "rendered text")
-                    self._wait_for_visibility(combined, remaining, text=True, row_text=row)
+                    self._wait_for_visibility(
+                        combined, remaining, text=True, row_text=row, first_text=first
+                    )
                     if budget and time.monotonic() > deadline:
                         raise PlaywrightTimeoutError("late rendered text")
                     return

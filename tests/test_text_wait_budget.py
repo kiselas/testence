@@ -637,3 +637,87 @@ def test_live_row_wait_rejects_neighbor_hidden_text_and_ambiguity(monkeypatch):
         assert page.locator("#state").inner_text() == "Ready"
     finally:
         engine.stop()
+
+
+def _after_navigation(p, monkeypatch, *, native=True):
+    page = SimpleNamespace(goto=lambda url, *, wait_until: None)
+    p.engine._page = p.engine._scope = page
+    p.engine.defer_render_probe = True
+    p.engine.goto("http://127.0.0.1/form")
+    p.engine.skip_render_probe()
+    monkeypatch.setattr(playwright_cdp, "is_default_test_id", lambda *_: native)
+    monkeypatch.setattr(playwright_cdp, "text_collection", lambda *args: p)
+
+
+@pytest.mark.parametrize(
+    "case,first",
+    [
+        ("direct", 99),
+        ("custom", 15),
+        ("frame", 15),
+        ("nth", 15),
+        ("within", 15),
+        ("intervening", 15),
+        ("reset", 15),
+        ("failed", 15),
+        ("css", 15),
+    ],
+)
+def test_first_native_testid_text_after_goto_has_one_initial_window(monkeypatch, case, first):
+    p = Probe(monkeypatch, ready=60)
+    _after_navigation(p, monkeypatch, native=case != "custom")
+    if case == "frame":
+        p.engine._scope = object()
+    if case == "nth":
+        p.target = Target("testid", "state", nth=0)
+    if case == "within":
+        p.target = Target("testid", "state", within=Target("css", "section"))
+    if case == "css":
+        p.target = Target("css", "section")
+    if case == "intervening":
+        with p.engine._timed("click"):
+            pass
+    if case == "reset":
+        p.engine.reset_taps()
+    if case == "failed":
+        p.engine._waits[-2]["ok"] = False
+    p.check()
+    assert p.budgets == ([99] if first == 99 else [15, 85])
+    assert p.now == 60 and len(p.filters) == 1
+    p.budgets.clear()
+    p.ready = 120
+    p.check()
+    assert p.budgets == [15, 85] and p.now == 120 and len(p.filters) == 2
+
+
+def test_first_text_window_keeps_deadline_and_strict_errors(monkeypatch):
+    p = Probe(monkeypatch, overhead=10)
+    _after_navigation(p, monkeypatch)
+    with pytest.raises(AssertionError, match="expected text"):
+        p.check(600)
+    assert p.budgets[:-1] == [99, 101, 100, 250] and p.budgets[-1] in (10, 11)
+    assert 600 <= p.now <= 611
+    _after_navigation(p, monkeypatch)
+    p.budgets.clear()
+    p.failure = Error("strict mode violation")
+    with pytest.raises(Error, match="strict mode violation"):
+        p.check()
+    assert p.budgets == [99]
+
+
+@pytest.mark.parametrize("trace,budget", [(True, 1200), (False, 499), (False, 1200)])
+def test_first_text_window_rejects_late_native_success(monkeypatch, trace, budget):
+    p = Probe(monkeypatch)
+    _after_navigation(p, monkeypatch)
+    p.engine._tracing = trace
+
+    def late(*, state, timeout):
+        p.budgets.append(timeout)
+        p.now = budget + 1
+
+    monkeypatch.setattr(p, "wait_for", late)
+    with pytest.raises(AssertionError, match="expected text") as exc:
+        p.check(budget)
+    assert isinstance(exc.value.__cause__, PlaywrightTimeout)
+    assert p.budgets == ([budget] if trace or budget < 500 else [99])
+    assert not p.engine._waits[-1]["ok"]
