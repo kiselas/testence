@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-527 · Compare outcomes within each variant
+
+[The new comparison](../audits/2026-12-23/playwright-diagnostics/timing-outcomes.md) distinguished an extra settle in a negative
+demo. It checks wait totals, errors and grouped conditions and reuses
+decoded summaries. Full projection medians rose 0.4–4.0% relative to S8-526.
+Run the 71 controls and measure temporary counters and peak memory.
+
 ## S8-526 · Match summaries to the worker's active attempt
 
 [The ownership audit](../audits/2026-12-23/playwright-diagnostics/timing-owners.md) found one orphan assertion in a damaged

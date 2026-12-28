@@ -24,6 +24,7 @@ from .timing_bindings import (
 )
 from .timing_network import NETWORK_WAITS, NetworkWorkload
 from .timing_polling import Polling
+from .timing_waits import WaitOutcomes, _sample
 
 Event = dict[str, Any]
 
@@ -186,23 +187,55 @@ class ShardSummary:
 
 def _wait_operations(
     owner: tuple[str, str, str],
-    by_op: Any,
+    event: Event,
+    outcomes: WaitOutcomes,
     operations: list[tuple[Any, ...]],
     issues: set[str],
 ) -> None:
-    """Include engine counts without treating them as proof of a claim."""
-    if not isinstance(by_op, dict) or not by_op:
-        issues.add("invalid_operations")
-        return
-    for name, stats in by_op.items():
+    """Compare counters by original name. Keep private labels inside the digest."""
+    groups = event.get("by_op")
+    if outcomes.invalid:
+        # Legacy direct writers could emit just by_op with plain count/time
+        # pairs. Do not recover a broken current summary from its groups.
+        if (
+            "ops" in event
+            or "waited_ms" in event
+            or "top" in event
+            or not isinstance(groups, dict)
+            or not groups
+            or any(
+                not isinstance(group, dict) or group.keys() != {"n", "ms"} or _sample(group) is None
+                for group in groups.values()
+            )
+        ):
+            issues.add("invalid_operations")
+            return
+    counts: list[tuple[Any, ...]] = []
+    for name, group in event["by_op"].items():
         if not isinstance(name, str) or not name.strip():
             issues.add("invalid_operations")
             continue
-        n = stats.get("n") if isinstance(stats, dict) else None
-        if type(n) is not int or not 0 < n < 10**15:
-            issues.add("invalid_operations")
-        elif name.startswith("expect_") or name in ("click", "fill", "click(fast)", "fill(fast)"):
-            operations.append(owner + ("test.waits", name, str(n)))
+        if name in NETWORK_WAITS:
+            continue
+        # The total and failed count fix the successful count. An unpartitioned
+        # group cannot stand in for one reporting zero failures.
+        parts = group.get("outcomes")
+        if parts is None:
+            failed = -2 if outcomes.invalid else -1
+        elif "unknown" in parts:
+            issues.add("unknown_wait_outcome")
+            continue
+        else:
+            failed = parts["failed"]["n"] if "failed" in parts else 0
+        row: tuple[Any, ...] = (name, group["n"], failed)
+        if name in ("observe_together", "expect_table") and "conditions" in group:
+            row += tuple(
+                (reason, part["n"]) for reason, part in sorted(group["conditions"].items())
+            )
+        counts.append(row)
+    if counts:
+        counts.sort()
+        operations.append((*owner, "test.waits", counts))
 
 
 def describe(raw: list[Event], events: list[Event]) -> dict[str, Any]:
@@ -213,7 +246,9 @@ def describe(raw: list[Event], events: list[Event]) -> dict[str, Any]:
     return describe_shards(shards, events)
 
 
-def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]:
+def describe_shards(
+    shards: ShardSummary, events: list[Event], *, _decoded: dict[int, WaitOutcomes] | None = None
+) -> dict[str, Any]:
     issues = shards.issues.copy()
     collected = shards.collected
     if any(shards.started[w] != 1 or shards.ended[w] != 1 for w in shards.workers | {"controller"}):
@@ -386,13 +421,17 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
                 # The fixture merges secondary engines and browserless API
                 # calls before emitting a single top-level wait ledger.
                 by_op = e.get("by_op")
+                outcomes = WaitOutcomes()
+                outcomes.observe(e)
+                if _decoded is not None:
+                    _decoded[id(e)] = outcomes
                 if isinstance(by_op, dict) and not NETWORK_WAITS.isdisjoint(by_op):
-                    network.observe(e, owner)
+                    network.observe(e, owner, waits=outcomes)
                 if current.waits_seen:
                     issues.add("duplicate_wait_summary")
                     continue
                 current.waits_seen = True
-                _wait_operations(owner, by_op, operations, issues)
+                _wait_operations(owner, e, outcomes, operations, issues)
             else:
                 network.observe(e, owner)
         elif kind in ("test.start", "test.end"):

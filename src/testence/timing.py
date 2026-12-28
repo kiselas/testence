@@ -41,7 +41,7 @@ class TestTiming:
     waited_ms: float = 0.0
     polling: Polling = field(default_factory=Polling)
     probes: RouterProbes = field(default_factory=RouterProbes)
-    waits: WaitOutcomes = field(default_factory=WaitOutcomes)
+    waits: WaitOutcomes | None = None
     attempts: AttemptTimes = field(default_factory=AttemptTimes)
 
     @property
@@ -70,12 +70,16 @@ def load(
         raw, copy_events=False, observe=shards.observe if shards else None
     )
     del raw
+    # Transfer only results from this exact reconciled snapshot. Neither
+    # node IDs nor proof IDs identify a row uniquely on damaged ledgers.
+    decoded: dict[int, WaitOutcomes] | None = {} if shards is not None else None
     return _from_reconciled(
         run_dir,
         events,
         shard_ends,
         profile_limit=profile_limit,
-        workload=describe_shards(shards, events) if shards is not None else None,
+        workload=describe_shards(shards, events, _decoded=decoded) if shards is not None else None,
+        _decoded=decoded,
         _repeated=_repeated,
     )
 
@@ -87,6 +91,7 @@ def _from_reconciled(
     *,
     profile_limit: int = 15,
     workload: dict[str, Any] | None = None,
+    _decoded: dict[int, WaitOutcomes] | None = None,
     _repeated: RepeatedSteps | None = None,
 ) -> dict[str, Any]:
     """Project one snapshot. A logical end cannot stand in for physical worker ends."""
@@ -157,11 +162,20 @@ def _from_reconciled(
                 timing.polling.observe(event["observation"])
         elif kind == "test.waits":
             timing = of(event)
+            parsed = _decoded.pop(id(event), None) if _decoded is not None else None
+            valid = False
             if timing is not None:
                 timing.probes.observe(event)
-                timing.waits.observe(event)
-                timing.waited_ms += float(event.get("waited_ms") or 0.0)
-            peaks.observe(event, attempts, valid=timing is not None and not timing.waits.invalid)
+                if timing.waits is None and parsed is not None:
+                    timing.waits = parsed
+                else:
+                    # Preserve accumulation and sticky damage across reruns.
+                    if timing.waits is None:
+                        timing.waits = WaitOutcomes()
+                    timing.waits.observe(event)
+                valid = not timing.waits.invalid
+                timing.waited_ms += measured_ms(event.get("waited_ms")) or 0.0
+            peaks.observe(event, attempts, valid=valid)
         elif kind == "step.end" and event.get("status") == "fail":
             op = event.get("operation")
             if isinstance(op, dict) and op.get("method") == "expect_together":
@@ -217,7 +231,9 @@ def _from_reconciled(
         "browser_reads": browser_row(browser.values(), complete=complete),
         "router_probes": probe_row((t.probes for t in rows), complete=complete),
         "waited_ms": round(sum(t.waited_ms for t in rows), 1),
-        "wait_outcomes": wait_row((t.waits for t in rows), complete=complete),
+        "wait_outcomes": wait_row(
+            (t.waits for t in rows if t.waits is not None), complete=complete
+        ),
         "profile": profile,
         "repeated_steps": repeated.result(max(1, profile_limit)),
         **details,
@@ -241,7 +257,9 @@ def _from_reconciled(
                 "router_probes": probe_row([t.probes], complete=complete),
                 "api_ms": round(t.api_ms, 1),
                 "waited_ms": round(t.waited_ms, 1),
-                "wait_outcomes": wait_row([t.waits], complete=complete),
+                "wait_outcomes": wait_row([t.waits], complete=complete)
+                if t.waits is not None
+                else None,
             }
             for t in rows
         ],

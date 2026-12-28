@@ -21,7 +21,9 @@ class NetworkWorkload:
         self.markers: Counter[tuple[str, ...]] = Counter()
         self.writes = self.waits = self.interventions = 0
 
-    def observe(self, event: Event, owner: tuple[str, str, str]) -> None:
+    def observe(
+        self, event: Event, owner: tuple[str, str, str], *, waits: WaitOutcomes | None = None
+    ) -> None:
         """Receive a row bound to the same active attempt as the DSL steps."""
         kind = event["kind"]
         prefix = (*owner, kind)
@@ -33,7 +35,7 @@ class NetworkWorkload:
             if kind == "net":
                 self._writes(prefix, event)
             else:
-                self._waits(prefix, event)
+                self._waits(prefix, event, waits)
             return
         # A registered route can answer no requests. Count it independently.
         action = event.get("action" if kind == "websocket.gated" else "outcome")
@@ -63,11 +65,9 @@ class NetworkWorkload:
         self.interventions += 1
         self.rows.append((*prefix, str(self.markers[owner]), source, method, action, *frame_counts))
 
-    def _waits(self, prefix: tuple[str, ...], event: Event) -> None:
-        # Validate counts, outcomes and the total duration using the timing reader.
-        outcomes = WaitOutcomes()
-        outcomes.observe(event)
-        if outcomes.invalid:
+    def _waits(self, prefix: tuple[str, ...], event: Event, outcomes: WaitOutcomes | None) -> None:
+        # A mixed network/UI summary is validated as a whole by the caller.
+        if outcomes is None or outcomes.invalid:
             self.issues.add("invalid_network_waits")
             return
         for name, group in event["by_op"].items():

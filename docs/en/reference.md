@@ -377,10 +377,16 @@ For a recorded `select`, both boundaries must specify the same mode,
 `value` or `label`. The mode participates in `operations` and step matching.
 Rebuild prior reports involving dropdowns before comparing them. This
 check does not compare the selected contents or prove the visible result.
-When the engine emits `test.waits`, `operations` also compares per-variant
-counts of `expect_*`, clicks and fills, including the fast forms. This
-catches a switch from a count check to a URL check even when neither
-step carries a binding. Counts do not establish which method ran at each
+For `test.waits`, `operations` compares the total and failed calls per
+variant for each recorded operation outside the three network waits below.
+It also checks the recorded condition counts on `observe_together` and
+`expect_table`. Durations can change. Counts and durations must reconcile
+within each summary. Malformed partitions raise `invalid_operations` and
+explicit unknown outcomes raise `unknown_wait_outcome`. Both withhold
+the wall percentage. Old count-only groups and summaries without totals
+remain separate from groups with known outcomes. Rebuild both reports
+from their ledgers after upgrading. The operation digest includes custom
+labels without displaying them. Counts do not establish which method ran at each
 unbound step. Missing or identically masked targets, changes to runtime
 expectations outside the recorded contract and different elements behind
 the same locator can escape detection.

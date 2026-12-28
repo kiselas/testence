@@ -159,20 +159,33 @@ class WaitOutcomes:
             if op in _GROUPED and not self._read_conditions(group, parts.get("ok")):
                 self.invalid = True
                 return
-            n = duration = 0
-            successful = None
-            for key, part in parts.items():
-                sample = _sample(part)
-                if key not in _OUTCOMES or sample is None:
+            if len(parts) == 1 and "ok" in parts:
+                # Most groups have exactly one successful partition.
+                part = parts["ok"]
+                successful = _sample(part)
+                if successful is None:
                     self.invalid = True
                     return
-                count, elapsed = sample
-                if key == "ok":
-                    successful = sample
-                n += count
-                duration += elapsed
-                self.counts[name, key] += count
-                self.tenths[name, key] += elapsed
+                n, duration = successful
+                index = (name, "ok")
+                self.counts[index] = self.counts.get(index, 0) + n
+                self.tenths[index] = self.tenths.get(index, 0) + duration
+            else:
+                n = duration = 0
+                successful = None
+                for key, part in parts.items():
+                    sample = _sample(part)
+                    if key not in _OUTCOMES or sample is None:
+                        self.invalid = True
+                        return
+                    count, elapsed = sample
+                    if key == "ok":
+                        successful = sample
+                    n += count
+                    duration += elapsed
+                    index = (name, key)
+                    self.counts[index] = self.counts.get(index, 0) + count
+                    self.tenths[index] = self.tenths.get(index, 0) + elapsed
             # One outcome usually repeats the exact validated count and time.
             # Reject bool/float aliases for counts and bool aliases for times.
             # Mixed outcomes still reconcile in integer tenths.
