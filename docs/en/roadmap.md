@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-486 · Field checks during evidence recording
+
+[Reprocessing 96,988 archived events](../audits/2026-12-23/playwright-diagnostics/writer-keys.md) preserved queued bytes
+per shard. In-memory preparation took 12.35–16.67% less time across two
+1,000-case journals. Results varied on NextDish. Next measure the cost
+of merging test bindings with the per-event fields.
+
 ## S8-485 · Repeated strings in failure history
 
 [Paired measurement of S8-484 and S8-485](../audits/2026-12-23/playwright-diagnostics/history-memo.md) cut history generation

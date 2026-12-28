@@ -230,13 +230,22 @@ def is_sensitive_key(key: object, policy: RedactionPolicy = DEFAULT_POLICY) -> b
 
 
 def _sensitive_key(key: object, policy: RedactionPolicy) -> bool:
-    normalized = _normalized_key(key)
+    # A lower-case ASCII word is already normalized and cannot have a
+    # camel-case or punctuation boundary. Keep the whole-name checks below.
+    if type(key) is str and key.isascii() and key.isalnum() and key == key.lower():
+        normalized = key
+        simple = True
+    else:
+        normalized = _normalized_key(key)
+        simple = False
     if not normalized or normalized in policy.allow_keys or normalized in _INTERNAL_KEYS:
         return False
     if normalized in _SENSITIVE_KEYS or normalized in policy.keys:
         return True
     if any(fragment in normalized for fragment in _SENSITIVE_FRAGMENTS):
         return True
+    if simple:
+        return normalized in _SENSITIVE_PARTS
     parts = _key_parts(key)
     if any(part in _SENSITIVE_PARTS or part in policy.keys for part in parts):
         return True
@@ -259,6 +268,11 @@ _ORDINARY_FIELDS = frozenset(
         " oracle_kind outcome actual source diff observation browser_context pattern"
         " content_type size request response role attempts action protocol custom_drop"
         " offline sockets dropped delivered drain_ms"
+        " issues file code markers allure full_name test_case_id history_id title_path"
+        " package suite test_class test_method labels links tags value plan_scenario title"
+        " lifecycle_phase nested_in skipped tag testid classes fingerprint_status exact matched"
+        " waited_ms ops by_op n ms outcomes deadlines timeout_ms remaining_us measured near"
+        " top op confirmation failure_capture"
     ).split()
     if not _sensitive_key(key, DEFAULT_POLICY)
 )
@@ -570,12 +584,16 @@ def _sanitize(
             and value.get("kind") in {"role", "label", "text", "testid", "placeholder", "css"}
             and set(value) <= {"kind", "value", "name", "nth"}
         )
-        named_secret = not target and any(
-            str(slot).casefold() in _NAME_SLOTS
-            and isinstance(name, str)
-            and is_sensitive_key(name, policy)
-            for slot, name in value.items()
-        )
+        named_secret = False
+        if not target:
+            for slot, name in value.items():
+                if (
+                    str(slot).casefold() in _NAME_SLOTS
+                    and isinstance(name, str)
+                    and is_sensitive_key(name, policy)
+                ):
+                    named_secret = True
+                    break
         return {
             str(child_key): REDACTED
             if named_secret and str(child_key).casefold() in _VALUE_SLOTS and child is not None
