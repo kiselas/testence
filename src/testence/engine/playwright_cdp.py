@@ -1847,9 +1847,10 @@ class PlaywrightCdpEngine(Engine):
             early = _ROW_TEXT_WINDOWS
         elif text and first_text:
             # A new document must initialise the isolated selector world.
-            # 99 + 101 keeps the first 200 ms, without a 15 ms interruption
-            # or triggering 1.62's 20 ms backoff in the first window.
-            early = (99, 101, 100, 250)
+            # Keep both early windows below 1.62's 100 ms threshold for
+            # 20 ms pauses. A short-lived result can appear in the second
+            # window. Resume normal backoff within the same first 300 ms.
+            early = (99, 99, 102, 250)
         else:
             # Keep one more window at 20 ms polls for delayed outcomes,
             # then return to the cheaper cadence for long waits.

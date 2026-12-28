@@ -695,7 +695,7 @@ def test_first_text_window_keeps_deadline_and_strict_errors(monkeypatch):
     _after_navigation(p, monkeypatch)
     with pytest.raises(AssertionError, match="expected text"):
         p.check(600)
-    assert p.budgets[:-1] == [99, 101, 100, 250] and p.budgets[-1] in (10, 11)
+    assert p.budgets[:-1] == [99, 99, 102, 250] and p.budgets[-1] in (10, 11)
     assert 600 <= p.now <= 611
     _after_navigation(p, monkeypatch)
     p.budgets.clear()
@@ -721,3 +721,19 @@ def test_first_text_window_rejects_late_native_success(monkeypatch, trace, budge
     assert isinstance(exc.value.__cause__, PlaywrightTimeout)
     assert p.budgets == ([budget] if trace or budget < 500 else [99])
     assert not p.engine._waits[-1]["ok"]
+
+
+def test_first_text_polls_without_native_backoff_through_the_second_window(monkeypatch):
+    p = Probe(monkeypatch, ready=145)
+    _after_navigation(p, monkeypatch)
+    p.check()
+    # Playwright 1.62 starts inserting 20 ms pauses at 100 ms. A brief
+    # state inside this window can otherwise pass between native probes.
+    assert p.budgets == [99, 99]
+    assert p.now == 145
+    assert len(p.filters) == 1
+    assert [row["op"] for row in p.engine.wait_ledger()] == [
+        "goto",
+        "wait_until_rendered(skipped)",
+        "expect_text",
+    ]
