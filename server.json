@@ -8,12 +8,12 @@
     "source": "github"
   },
   "websiteUrl": "https://github.com/kiselas/testence/blob/main/docs/en/mcp.md",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "testence",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "runtimeHint": "uvx",
       "transport": { "type": "stdio" },
       "packageArguments": [

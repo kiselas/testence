@@ -108,7 +108,7 @@ def test_release_version_is_consistent_across_package_and_public_manifests() -> 
     )
 
     assert project_version is not None
-    assert project_version.group(1) == __version__ == support["version"] == "0.1.0"
+    assert project_version.group(1) == __version__ == support["version"] == "0.2.0"
     assert skill_pack["minimum_testence"] == __version__
     assert support["status"] == "stable-core"
     assert '"Development Status :: 5 - Production/Stable"' in pyproject

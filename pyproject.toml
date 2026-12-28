@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "testence"
-version = "0.1.0"
+version = "0.2.0"
 description = "Browser testing with pytest and Playwright. Agent Skills and MCP tools help write tests and inspect failures. CI replay runs without an LLM."
 readme = "README.md"
 requires-python = ">=3.10"

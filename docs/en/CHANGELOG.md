@@ -3,7 +3,19 @@
 See [PyPI](https://pypi.org/project/testence/) for published versions and
 [upgrading](upgrading.md) for migration notes.
 
-## Unreleased
+## 0.2.0 — release candidate
+
+- UI evidence now requires explicit actionability flags and a zero child
+  count. Missing checks, mismatched attempts and test-client writes inside
+  protected UI actions or result checks can leave a passing test unverified.
+  [Review the migration steps](upgrading.md) before comparing old runs.
+- Reviewed actions can include file selection and native dropdowns. Use
+  `expect_table` for a single visible table snapshot. The deletion helpers
+  bind a mutation to a prior observation and an independent fresh read.
+- Browser reuse avoids an idle page in the built-in worker. Field and table
+  diagnostics can use the assertion's own sample. Each new observation
+  still reads the page. A loopback HTTP prerequisite can set a separate
+  `connect_timeout_ms` without shortening the response timeout.
 
 - [`ex.expect_together`](agent-workflow.md#simultaneous-checks-in-one-row)
   checks two to eight properties of one row at once, with individual
