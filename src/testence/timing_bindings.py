@@ -7,6 +7,8 @@ import json
 from operator import itemgetter
 from typing import Any
 
+from .assurance import _check_clock_operation
+
 _FIELDS = (
     "project_id",
     "case_id",
@@ -41,6 +43,75 @@ def selection_mode(operation: Any) -> str | None:
         return None
     by = operation.get("by")
     return by if isinstance(by, str) and by in ("value", "label") else "invalid"
+
+
+OperationCache = dict[str, tuple[dict[str, str], dict[str, str], tuple[str, ...]]]
+
+
+def valid_dispatch(status: Any, dispatch: Any) -> bool:
+    if status == "ok":
+        return dispatch == "returned"
+    return status == "fail" and dispatch in ("not_called", "returned", "raised")
+
+
+def operation_signature(
+    opening: Any, closing: Any, status: Any, cache: OperationCache
+) -> tuple[str, ...]:
+    """Identity of a paired DSL call, excluding its run-local context token."""
+    if not isinstance(opening, dict) or not isinstance(closing, dict):
+        raise ValueError("Missing operation boundary")
+    method = closing.get("method")
+    if not isinstance(method, str):
+        raise ValueError("Missing method")
+    if status == "ok" and (prior := cache.get(method)) is not None:
+        # Compare both complete dictionaries. Only validated strings qualify
+        # for reuse, so numeric equality cannot mask a changed JSON type.
+        if opening == prior[0] and closing == prior[1]:
+            return prior[2]
+    dispatch = closing.get("dispatch")
+    if (
+        not method.strip()
+        or not isinstance(dispatch, str)
+        or not valid_dispatch(status, dispatch)
+        or opening != {**closing, "dispatch": "not_called"}
+    ):
+        raise ValueError("Inconsistent operation boundaries")
+    producer = closing.get("producer", "")
+    engine = closing.get("engine_type", "")
+    if ("producer" in closing and (not isinstance(producer, str) or not producer.strip())) or (
+        "engine_type" in closing and (not isinstance(engine, str) or not engine.strip())
+    ):
+        raise ValueError("Invalid producer or engine")
+    # Most calls have only these four fields. Exact size also rejects unknown
+    # metadata instead of treating it as if it did not affect the workload.
+    size = 2 + bool(producer) + bool(engine) + ("browser_context" in closing)
+    detail = ""
+    if method == "select":
+        mode = selection_mode(closing)
+        if mode not in ("label", "value"):
+            raise ValueError("Missing selection mode")
+        detail = mode
+        size += 1
+    elif method == "expect_together":
+        group = closing.get("together")
+        if not isinstance(group, str) or not group.strip():
+            raise ValueError("Missing assertion group")
+        detail = group
+        size += 1
+    elif method.startswith("clock_"):
+        # Check both types because equal JSON values can be True and 1.
+        _check_clock_operation(opening)
+        _check_clock_operation(closing)
+        detail = repr(closing.get("ticks", closing.get("preset")))
+        size = len(closing)
+    if len(closing) != size:
+        raise ValueError("Unexpected operation metadata")
+    result = method, dispatch, producer, engine, detail, status
+    if status == "ok" and "browser_context" not in closing and len(cache) < 64:
+        # Clocks always carry a context and are never cached. Copy the
+        # boundaries so a caller reusing a mutable event cannot alter them.
+        cache[method] = (opening.copy(), closing.copy(), result)
+    return result
 
 
 def _binding(row: dict[str, Any]) -> tuple[Any, ...] | dict[str, Any]:

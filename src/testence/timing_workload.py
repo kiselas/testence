@@ -14,15 +14,26 @@ from typing import Any, NamedTuple
 from .assurance import strict_step_edge
 from .evidence.events import is_count
 from .identity import EVIDENCE_SCHEMA
-from .timing_bindings import binding_digest, selection_mode, step_context
+from .timing_bindings import (
+    OperationCache,
+    binding_digest,
+    operation_signature,
+    step_context,
+    valid_dispatch,
+)
 from .timing_network import NetworkWorkload
 from .timing_polling import Polling
 
 Event = dict[str, Any]
 
 
+# Private projections contain only tuples/lists of scalars that we build.
+# Keep circular checks enabled for declarations taken directly from a ledger.
+_encode_rows = json.JSONEncoder(check_circular=False, separators=(",", ":")).encode
+
+
 def _digest(rows: Iterable[tuple[Any, ...]]) -> str:
-    payload = json.dumps(sorted(rows), separators=(",", ":"))
+    payload = _encode_rows(sorted(rows))
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -178,13 +189,15 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
     completed_cases = []
     declarations = []
     observations = []
-    operations = []
+    operations: list[tuple[Any, ...]] = []
+    paired: dict[tuple[str, ...], list[tuple[Any, ...]]] = defaultdict(list)
+    cache: OperationCache = {}
     nesting: dict[tuple[str, ...], list[tuple[int, int]]] = defaultdict(list)
     polling: list[tuple[str, ...]] = []
     network = NetworkWorkload()
     per_worker: dict[str, Polling] = defaultdict(Polling)
     checks: Counter[tuple[str, ...]] = Counter()
-    ordinals: Counter[tuple[str, ...]] = Counter()
+    ordinals: dict[tuple[str, ...], int] = {}
     # One live attempt per worker. Only operation order within the variant
     # enters the fingerprint, never the worker or the run-specific proof ID.
     active: dict[str, _Attempt] = {}
@@ -224,7 +237,7 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
                 issues.add("invalid_operations")
                 continue
             if kind != "api.request":
-                if not strict_step_edge(e):
+                if "weakenings" in e and not strict_step_edge(e):
                     issues.add("non_strict_step")
                 step = e.get("step")
                 if not isinstance(step, str) or not step:
@@ -250,43 +263,60 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
             # Sequence within a variant matters. Interleaving across workers does not.
             # The full scope check above includes all three owner fields.
             owner = current.owner or _owner(e)
-            ordinal = ordinals[owner] + 1
+            ordinal = ordinals.get(owner, 0) + 1
             ordinals[owner] = ordinal
             # Closing order alone cannot distinguish a wrapper from a later
             # sibling. Record only nonzero depths, using the observed stack.
             if current.steps:
                 nesting[owner].append((ordinal, len(current.steps)))
-            op = e if kind == "api.request" else e.get("operation")
-            method: tuple[str, ...] = (
-                (str(op.get("method") or ""), str(op.get("dispatch") or ""))
-                if isinstance(op, dict)
-                else ("", "")
-            )
-            if kind == "step.end":
-                method += (start.get("target") or "",)
-                initial = start.get("operation")
-                if method[0] == "select" or (
-                    isinstance(initial, dict) and initial.get("method") == "select"
-                ):
-                    mode = selection_mode(op)
-                    if mode not in ("label", "value") or mode != selection_mode(initial):
-                        issues.add("invalid_operations")
-                    else:
-                        method += (mode,)
-                try:
-                    token = step_context(initial, op)
-                except ValueError:
-                    issues.add("invalid_operations")
-                else:
-                    if token is not None:
-                        # Random IDs change across runs. Compare reuse in step completion order.
-                        contexts = current.contexts
-                        method += ("context", str(contexts.setdefault(token, len(contexts))))
-            operations.append(owner + (str(ordinal), kind) + method)
             if kind == "api.request":
+                operations.append(
+                    owner
+                    + (str(ordinal), kind, str(e.get("method") or ""), str(e.get("dispatch") or ""))
+                )
                 per_worker[worker].request(e)
                 if "attempts" in e:
                     polling.append(owner + (kind, str(ordinal), str(e["attempts"])))
+                continue
+            target = start.get("target") or ""
+            status = e.get("status")
+            if status not in ("ok", "fail"):
+                issues.add("invalid_operations")
+                continue
+            if "operation" not in start:
+                # A legacy direct writer can name the method at completion
+                # only. Keep its original coordinates separate from pairs.
+                method = dispatch = ""
+                if "operation" in e:
+                    op = e["operation"]
+                    if (
+                        not isinstance(op, dict)
+                        or op.keys() != {"method", "dispatch"}
+                        or not isinstance(op["method"], str)
+                        or not op["method"].strip()
+                        or op["method"] in ("select", "expect_together")
+                        or op["method"].startswith("clock_")
+                        or not valid_dispatch(status, op["dispatch"])
+                    ):
+                        issues.add("invalid_operations")
+                        continue
+                    method, dispatch = op["method"], op["dispatch"]
+                row = owner + (str(ordinal), kind, method, dispatch, target)
+                operations.append(row if status == "ok" else row + ("fail",))
+                continue
+            initial, op = start["operation"], e.get("operation")
+            try:
+                signature = operation_signature(initial, op, status, cache)
+                token = step_context(initial, op) if "browser_context" in initial else None
+            except ValueError:
+                issues.add("invalid_operations")
+                continue
+            context = None
+            if token is not None:
+                # Random IDs change across runs. Compare reuse in step completion order.
+                contexts = current.contexts
+                context = contexts.setdefault(token, len(contexts))
+            paired[signature].append((*owner, ordinal, target, context))
         elif kind == "test.waits" and e.get("test"):
             # Unbound checks can have identical step records. Compare engine
             # counts per variant too, without treating them as proof of a claim.
@@ -317,7 +347,7 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
             detail = e["observation"]
             per_worker[str(e.get("worker"))].observe(detail)
             n = detail.get("attempts") if isinstance(detail, dict) else None
-            polling.append(owner + (kind, str(ordinals[owner]), str(checks[owner]), str(n)))
+            polling.append(owner + (kind, str(ordinals.get(owner, 0)), str(checks[owner]), str(n)))
         elif kind == "assertion":
             observations.append(
                 _owner(e)
@@ -434,6 +464,11 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
     for selection in {c.nodeids for c in collected}:
         if selection is None or Counter(selection) != nodeids:
             issues.add("collection_mismatch")
+    # Encode long producer and engine names once per distinct signature.
+    # Ordered variant positions include intervening API and untyped steps.
+    for signature, positions in paired.items():
+        positions.sort()
+        operations.append(("", "", "", "paired", *signature, positions))
     return {
         "workers": len(executors),
         "attempts": len(ids),

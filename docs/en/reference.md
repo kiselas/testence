@@ -708,6 +708,16 @@ withholds the wall percentage (`operations`). The report omits the IDs.
 Contexts distinguish recorded engines. They cannot establish user identity
 or distinguish tabs. Two missing fields leave the context unknown.
 
+For a typed step the opening operation must match the closing one except
+for dispatch. An OK step must progress from `not_called` to `returned`.
+Invalid metadata on either boundary raises `invalid_operations`. The
+comparison includes the recorded producer and engine, selection mode,
+assertion group, clock ticks or preset flag, and step outcome. A change
+withholds the wall percentage. Old direct writers that recorded only a
+method and dispatch at the end remain a separate workload. Rebuild both
+summaries from the original ledgers when upgrading. Matching dispatch
+describes the recorded call and cannot establish the visible UI result.
+
 `step_changes.adjacent` counts matched pairs of consecutive steps without
 children. In each run the next step must start at the very next event on
 the same worker, within the same attempt, proof and depth. Other workers

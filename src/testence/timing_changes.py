@@ -12,7 +12,7 @@ from typing import Any, NamedTuple
 from ._repeated_steps import RepeatedSteps
 from .assurance import strict_step_edge
 from .profiling import OP_HINTS
-from .timing_bindings import selection_mode, step_context
+from .timing_bindings import OperationCache, operation_signature, step_context
 
 Event = dict[str, Any]
 Position = tuple[str, str, str, str]
@@ -75,6 +75,7 @@ def _position_sample(
     key: Position,
     previous: _Leaf | None,
     context: int | None,
+    cache: OperationCache,
 ) -> _Sample | None:
     if local != _local(end) or not _identifiers(local):
         return None
@@ -103,34 +104,17 @@ def _position_sample(
         return None
     if len(intent) + len(target or "") > 1024:
         return None
-    opening, closing = start.get("operation"), end.get("operation")
-    method = producer = engine = None
-    if opening is not None or closing is not None:
-        if not isinstance(opening, dict) or not isinstance(closing, dict):
+    method = None
+    call: tuple[str, ...] = ()
+    if "operation" in start or "operation" in end:
+        try:
+            call = operation_signature(
+                start.get("operation"), end.get("operation"), end.get("status"), cache
+            )
+        except ValueError:
             return None
-        method, producer, engine = (
-            closing["method"],
-            closing.get("producer"),
-            closing.get("engine_type"),
-        )
-        if (
-            not isinstance(method, str)
-            or not method.strip()
-            or opening["method"] != method
-            or opening["dispatch"] != "not_called"
-            or closing["dispatch"] != "returned"
-            or (producer is not None and not isinstance(producer, str))
-            or (engine is not None and not isinstance(engine, str))
-            or opening.get("producer") != producer
-            or opening.get("engine_type") != engine
-        ):
-            return None
-    mode = None
-    if method == "select":
-        mode = selection_mode(closing)
-        if mode not in ("label", "value") or mode != selection_mode(opening):
-            return None
-    signature = (revision, depth, children, intent, target, method, producer, engine, mode, context)
+        method = call[0]
+    signature = (revision, depth, children, intent, target, call, context)
     adjacent = None
     opening_seq = start.get("seq")
     if (
@@ -160,6 +144,7 @@ class ComparedSteps(RepeatedSteps):
         self._revisions: dict[tuple[str, ...], tuple[str, ...]] = {}
         self._last: dict[str, _Leaf] = {}
         self._contexts: dict[tuple[str, ...], dict[str, int]] = {}
+        self._cache: OperationCache = {}
 
     def add(self, start: Event, end: Event, self_ms: float) -> None:
         super().add(start, end, self_ms)
@@ -189,6 +174,7 @@ class ComparedSteps(RepeatedSteps):
             self._revisions.clear()
             self._last.clear()
             self._contexts.clear()
+            self._cache.clear()
             return
         self.samples[key] = None
         try:
@@ -212,7 +198,15 @@ class ComparedSteps(RepeatedSteps):
             # Reuse the same revision tuple across all steps in a test.
             revision = self._revisions.setdefault(revision, revision)
             sample = _position_sample(
-                start, end, round(self_ms * 10), revision, local, key, previous, context
+                start,
+                end,
+                round(self_ms * 10),
+                revision,
+                local,
+                key,
+                previous,
+                context,
+                self._cache,
             )
             self.samples[key] = sample
             if (

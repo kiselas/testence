@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-525 · Match recorded dispatch before reporting a speedup
+
+[Overall and position comparisons](../audits/2026-12-23/playwright-diagnostics/timing-dispatch.md) now check both boundaries,
+engine, producer, method, outcome and operation settings. Agreement on
+operations held across 16,290 archive pairs. Building the workload from
+six NextDish archives in memory took 285 vs 304 ms. The two scale archives
+showed order effects. Run the 56 controls and audit per-attempt wait ownership.
+
 ## S8-524 · Driver gaps after Save
 
 [Six archived modules](../audits/2026-12-23/playwright-diagnostics/hidden-polls.md) place 96.05% of the hidden step after
