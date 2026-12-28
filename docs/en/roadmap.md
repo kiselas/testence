@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-499 · Consistent shared xdist collections
+
+[Among 181 archives](../audits/2026-12-23/playwright-diagnostics/shared-inventory.md) one previously successful run declared three
+workers but recorded two collections. Both tests still passed and the run
+is now incomplete. Validate ordered selections in five shared queue modes.
+Next examine missing worker boundaries on idle and replacement shards.
+
 ## S8-498 · Controller completion and manifest variants
 
 [Across 90 archived runs](../audits/2026-12-23/playwright-diagnostics/manifest-completion.md) all 104,543 source records matched.

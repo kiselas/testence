@@ -77,6 +77,88 @@ def _selection(
     return key
 
 
+_SHARED_MODES = ("load", "loadgroup", "loadfile", "loadscope", "worksteal")
+
+
+class _SharedCollection:
+    """Workers sharing a queue collect the same ordered items, then split execution."""
+
+    def __init__(self) -> None:
+        self.mode: str | None = None
+        self.total: int | None = None
+        self.owners: set[str] = set()
+        self.starts: set[str] = set()
+        self.crashed: set[str] = set()
+        self.reference: list[_Selection] | None = None
+        self.unmarked = False
+
+    def record_mode(self, event: dict[str, Any], history: _AttemptHistory) -> None:
+        mode = event.get("xdist_dist")
+        if mode not in _SHARED_MODES:
+            return
+        if self.mode is not None and mode != self.mode:
+            history.error("load_mode", "conflicting shared xdist modes")
+        self.mode = mode
+        owner = event.get("worker")
+        if event["kind"] == "run.start" and isinstance(owner, str) and owner != "controller":
+            self.starts.add(owner)
+
+    def collect(
+        self, event: dict[str, Any], ordered: list[_Selection], history: _AttemptHistory
+    ) -> bool:
+        """Return whether these exact obligations are already in the shared counter."""
+        if event.get("xdist_dist") not in _SHARED_MODES:
+            self.unmarked = True
+            return False
+        self.record_mode(event, history)
+        owner = event.get("worker")
+        if (
+            not isinstance(owner, str)
+            or not owner.strip()
+            or owner == "controller"
+            or owner in self.owners
+        ):
+            history.error("load_worker", "missing or duplicate shared worker identity")
+        else:
+            self.owners.add(owner)
+        total = event.get("xdist_workers")
+        if type(total) is not int or total < 1 or (self.total is not None and total != self.total):
+            history.error("load_count", "invalid or conflicting shared worker count")
+        else:
+            self.total = total
+        cases = event.get("cases")
+        names = event.get("nodeids")
+        if (
+            not is_count(event.get("selected"), len(ordered))
+            or not isinstance(cases, (list, tuple))
+            or len(cases) != len(ordered)
+            or not isinstance(names, (list, tuple))
+            or len(names) != len(ordered)
+            or any(item[3] != name for item, name in zip(ordered, names, strict=True))
+        ):
+            history.error("load_selection", "incomplete or misaligned shared worker selection")
+        if self.reference is None:
+            self.reference = ordered
+            return False
+        if self.reference != ordered:
+            history.error("load_inventory", "shared workers disagree on ordered case identities")
+            return False
+        return True
+
+    def check_workers(self, history: _AttemptHistory) -> None:
+        if self.unmarked:
+            history.error("load_mode", "shared xdist collection missing its distribution mode")
+        # A replacement collects a full copy. Only a recorded crash of an
+        # actual collector can account for an extra inventory.
+        if (
+            self.total is None
+            or len(self.owners) < self.total
+            or len(self.owners - self.crashed) > self.total
+            or self.starts - self.owners - self.crashed
+        ):
+            history.error("load_workers", "shared worker inventories do not match worker coverage")
+
+
 class _AttemptHistory:
     """Each pytest worker runs a whole retry chain before taking its next item."""
 
@@ -326,6 +408,7 @@ def _reconcile(
     transfers: list[dict[str, Any]] = []
     each = False
     shared_mode = False
+    shared = _SharedCollection()
     details: dict[_Selection, dict[str, Any]] = {}
     history = _AttemptHistory(details)
     attempt_events: dict[AttemptKey, list[dict[str, Any]]] = defaultdict(list)
@@ -354,8 +437,9 @@ def _reconcile(
                 each = True
             else:
                 shared_mode = True
+                shared.record_mode(event, history)
         if kind == "collection.end":
-            inventory: Counter[_Selection] = Counter()
+            ordered: list[_Selection] = []
             if any(
                 k in event and not is_count(event[k]) for k in ("selected", "errors", "deselected")
             ):
@@ -378,6 +462,8 @@ def _reconcile(
                 history.error("invalid_collection_cases", "invalid collection case list")
                 cases = []
             bad_case_name = False
+            shared_queue = event.get("xdist_dist") in _SHARED_MODES
+            invalid_identity = False
             for case in cases:
                 if not isinstance(case, dict) or "nodeid" not in case:
                     continue
@@ -386,15 +472,40 @@ def _reconcile(
                     bad_case_name = True
                     continue
                 selected[locator] = str(case.get("display_name") or _display_name(locator))
-                item = _selection(case)
+                # The node ID above is already validated. In a shared queue
+                # compare typed IDs before any legacy conversion to text.
+                item: _Selection | None
+                if shared_queue:
+                    project, cid, variant = (
+                        case.get("project_id"),
+                        case.get("case_id"),
+                        case.get("variant_id"),
+                    )
+                    if (
+                        isinstance(project, str)
+                        and project.strip()
+                        and isinstance(cid, str)
+                        and cid.strip()
+                        and isinstance(variant, str)
+                        and variant.strip()
+                    ):
+                        item = project, cid, variant, locator
+                    else:
+                        invalid_identity = True
+                        item = _selection(case)
+                else:
+                    item = _selection(case)
                 if item:
-                    inventory[item] += 1
+                    ordered.append(item)
                     details[item] = case
                 else:
                     selected_details[locator] = case
             if bad_case_name:
                 history.error("invalid_collection_cases", "invalid collection case node ID")
+            if invalid_identity:
+                history.error("load_identity", "invalid shared selection identity")
             if event.get("xdist_dist") == "each":
+                inventory = Counter(ordered)
                 each = True
                 owner = event.get("worker")
                 total = event.get("xdist_workers")
@@ -417,17 +528,21 @@ def _reconcile(
                     "selected"
                 ):
                     history.error("each_selection", "incomplete xdist each worker selection")
-            elif "" not in required:
-                required[""] = inventory
-            else:
-                # Repeated load inventories share a single obligation.
-                required[""] |= inventory
+            elif not shared.collect(event, ordered, history):
+                # Preserve all obligations even on disagreement. Matching
+                # copies need neither a second counter nor a union.
+                if "" not in required:
+                    required[""] = Counter(ordered)
+                else:
+                    required[""] |= Counter(ordered)
         if kind == "worker.crash":
             # The reporter is normally the controller. Only the named worker
             # can explain an open attempt, even if it has since been replaced.
             crashed = event.get("crashed_worker")
             if isinstance(crashed, str) and crashed:
                 crash_errors[crashed].append(str(event.get("error") or "worker crashed"))
+                if event.get("worker") == "controller":
+                    shared.crashed.add(crashed)
         elif kind == "worker.handoff":
             transfers.append(event)
         if kind == "ledger.damage":
@@ -504,6 +619,8 @@ def _reconcile(
                     packs[name].append((key, event))
         normalized.append(event)
 
+    if shared.mode and not each:
+        shared.check_workers(history)
     worker_count = len(required)
     if transfers or replacements:
         # A missing original worker must not be hidden by a clone's inventory.
@@ -640,7 +757,12 @@ def _reconcile(
             )
 
     observed: dict[str, Counter[_Selection]] = defaultdict(Counter)
+    unknown_owner = False
     for event in terminal.values():
+        if shared.mode and not each and not event.get("synthetic"):
+            owner_id = event.get("worker")
+            if not isinstance(owner_id, str) or owner_id not in shared.owners:
+                unknown_owner = True
         if event.get("rerun") is not True and (item := _selection(event, details)):
             scope = str(event.get("worker") or "") if each else ""
             observed[scope][item] += 1
@@ -657,6 +779,11 @@ def _reconcile(
         scope not in required or not counts <= required[scope] for scope, counts in observed.items()
     ):
         history.error("each_unexpected", "unexpected outcome in xdist each worker selection")
+    if shared.mode and not each:
+        if unknown_owner:
+            history.error("load_owner", "outcome without a shared worker collection")
+        if "" in required and any(n > required[""][item] for item, n in observed[""].items()):
+            history.error("load_unexpected", "unexpected outcome in shared xdist selection")
     for scope, expected in required.items():
         for missing in (expected - observed[scope]).elements():
             normalized.append(

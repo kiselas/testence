@@ -39,6 +39,16 @@ reconciles collection inventory with terminal events and exposes one logical
 `run.end`. A started case without a terminal becomes `aborted`; a selected case that
 was never started becomes `not_run`.
 
+In xdist `load`, `loadscope`, `loadfile`, `loadgroup` and `worksteal`,
+compare the ordered project, case, variant and node IDs in every worker's
+collection. Each occurrence requires one final outcome across the shared
+queue. The worker executing an item can change. A repeated attempt cannot
+pay for a second item. Different collections keep the union of obligations
+for diagnosis and mark the run incomplete. Check the declared worker count
+against the collectors. A controller crash record for an existing collector
+can account for an extra full collection from a replacement. Unmarked
+historical ledgers retain the shared counts without the xdist protocol.
+
 In xdist `each` mode, check the selected copies by worker and variant.
 A matching total can hide a missing copy on one worker and an extra copy
 on another. An interrupted retry keeps its own evidence. A later success

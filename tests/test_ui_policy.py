@@ -215,6 +215,19 @@ def test_each_integrity_is_not_hidden_by_all_visible_results(project, real, code
     assert ui_plan_errors(run, approved) == [missing]
 
 
+def test_shared_collection_drift_blocks_ui_review_after_visible_success(project, real):
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    assert not ui_plan_errors(run, approved)
+    run.integrity_errors = [
+        {"code": code, "error": "private text"}
+        for code in ("load_workers", "load_inventory", "load_inventory", "load_private")
+    ]
+    assert ui_plan_errors(run, approved) == [
+        "run: inconsistent shared xdist collections (load_inventory, load_workers, other)"
+    ]
+
+
 def test_missing_retry_history_fails_direct_review_even_after_visible_success(project, real):
     from testence.evidence.reconcile import reconcile_events
 

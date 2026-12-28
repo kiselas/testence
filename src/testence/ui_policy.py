@@ -507,6 +507,17 @@ _EACH_ERRORS = {
     "each_unexpected",
     "each_handoff",
 }
+_LOAD_ERRORS = {
+    "load_mode",
+    "load_worker",
+    "load_workers",
+    "load_count",
+    "load_selection",
+    "load_inventory",
+    "load_owner",
+    "load_unexpected",
+    "load_identity",
+}
 _RETRY_ERRORS = {"retry_count", "invalid_retry", "incomplete_retry"}
 
 
@@ -519,10 +530,15 @@ def _run_evidence_issues(run: LoadedRun) -> list[str]:
     each = sorted(_EACH_ERRORS & observed)
     if any(code.startswith("each_") and code not in _EACH_ERRORS for code in observed):
         each.append("other")
+    shared = sorted(_LOAD_ERRORS & observed)
+    if any(code.startswith("load_") and code not in _LOAD_ERRORS for code in observed):
+        shared.append("other")
     retries = sorted(_RETRY_ERRORS & observed)
     errors = []
     if each:
         errors.append(f"run: incomplete xdist each worker evidence ({', '.join(each)})")
+    if shared:
+        errors.append(f"run: inconsistent shared xdist collections ({', '.join(shared)})")
     if retries:
         errors.append(f"run: inconsistent pytest retry evidence ({', '.join(retries)})")
     return errors
