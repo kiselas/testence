@@ -1,5 +1,14 @@
 # Roadmap
 
+## S8-507 · Reuse UI step boundaries for action review
+
+[Across 22 archived runs](../audits/2026-12-23/playwright-diagnostics/ui-timeline.md)
+all 184 messages and diagnostic details matched. Median plan review on
+two 1,000-case runs fell from 268.91 to 248.04 ms and on six NextDish
+runs from 245.60 to 232.49 ms. Only in-memory review was timed.
+Run the 58 new cases on the test host. Next separate link readiness
+from Playwright lookup delays using S8-504.
+
 ## S8-506 · Strict UI evidence at both step boundaries
 
 [All 2,744 verdicts across 181 archives](../audits/2026-12-23/playwright-diagnostics/step-weakenings.md)

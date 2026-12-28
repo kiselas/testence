@@ -11,6 +11,7 @@ from ._outcome_labels import OutcomeLabels
 from .assurance import (
     UI_CHECKS,
     UI_READ_METHODS,
+    StepTimeline,
     assertion_inventory,
     attempt_scope,
     index_ui_attempt,
@@ -220,67 +221,49 @@ def ui_rules(plan: PlanSpec) -> dict[str, Any]:
     return dict(rules)
 
 
-_ActionKey = tuple[str | None, str | None, str | None, str, str]
+_ActionKey = tuple[str, str]
 _Span = tuple[int, int]
-_RequestPosition = tuple[int, int]  # Event offset and one-based api.request number.
+
+
+class _ActionIndex(NamedTuple):
+    spans: dict[int, _Span]
+    actions: dict[_ActionKey, list[_Span]]
+    writes: list[tuple[int, int]]
+    single_attempt: bool
 
 
 def _action_index(
-    events: list[dict[str, Any]],
-    *,
-    writes: list[_RequestPosition] | None = None,
-    single_attempt: bool = False,
-) -> tuple[dict[int, _Span], dict[_ActionKey, list[_Span]]]:
-    """Pair steps once per attempt. Retain both ends to exclude straddling actions."""
+    events: list[dict[str, Any]], timeline: StepTimeline, *, single_attempt: bool
+) -> _ActionIndex:
+    """Reuse the UI stack's offsets. Only a fully validated attempt can skip scope checks."""
     spans: dict[int, _Span] = {}
     actions: dict[_ActionKey, list[_Span]] = defaultdict(list)
-    opened = {}
-    requests = 0
-    for index, e in enumerate(events):
-        kind = e["kind"]
-        if kind == "api.request":
-            requests += 1
-            if writes is not None and e.get("method") not in UI_READ_METHODS:
-                writes.append((index, requests))
+    for pair in timeline.pairs:
+        start, end = events[pair[0]], events[pair[1]]
+        op = end.get("operation")
+        if not isinstance(op, dict) or op.get("method") not in _ORDERED_METHODS:
+            spans[id(start)] = pair
             continue
-        if kind not in ("step.start", "step.end") or not e.get("step"):
+        method = op["method"]
+        if method == "select" and op.get("by") not in ("value", "label"):
             continue
-        # index_attempt already compared every edge with the attempt identity.
-        # Keep the full key for broken ledgers and independent callers.
-        key = (
-            e["step"]
-            if single_attempt
-            else (e.get("worker"), e.get("test"), e.get("attempt_id"), e["step"])
-        )
-        if kind == "step.start":
-            opened[key] = (index, e)
-        elif key in opened:
-            first, start = opened.pop(key)
-            spans[id(start)] = (first, index)
-            op = e.get("operation")
-            if not isinstance(op, dict) or op.get("method") not in _ORDERED_METHODS:
-                continue
-            method = op["method"]
-            if method == "select" and op.get("by") not in ("value", "label"):
-                continue
-            if (
-                start.get("operation") == {**op, "dispatch": "not_called"}
-                and op.get("producer") == f"testence.dsl.steps.Actions.{method}"
-                and op.get("dispatch") == "returned"
-                and isinstance(op.get("engine_type"), str)
-                and op["engine_type"] in BUILTIN_ENGINE_TYPES
-                and e.get("status") == "ok"
-                and isinstance(start.get("target"), str)
-                and start["target"]
-                and strict_step_edge(start)
-                and strict_step_edge(e)
-            ):
-                actions[
-                    e.get("worker"), e.get("test"), e.get("attempt_id"), method, start["target"]
-                ].append((first, index))
+        if (
+            start.get("operation") == {**op, "dispatch": "not_called"}
+            and op.get("producer") == f"testence.dsl.steps.Actions.{method}"
+            and op.get("dispatch") == "returned"
+            and isinstance(op.get("engine_type"), str)
+            and op["engine_type"] in BUILTIN_ENGINE_TYPES
+            and end.get("status") == "ok"
+            and isinstance(start.get("target"), str)
+            and start["target"]
+            and strict_step_edge(start)
+            and strict_step_edge(end)
+        ):
+            actions[method, start["target"]].append(pair)
+    # Pairs arrive in closing order. Nested gestures may open in the opposite order.
     for entries in actions.values():
         entries.sort()
-    return spans, actions
+    return _ActionIndex(spans, actions, timeline.writes, single_attempt)
 
 
 def _same_attempt(first: dict[str, Any], other: dict[str, Any]) -> bool:
@@ -359,13 +342,12 @@ def _action_error(
     step: dict[str, Any],
     steps: dict[str, dict[str, Any]],
     seen: dict[str, dict[str, Any]],
-    spans: dict[int, _Span],
-    actions: dict[_ActionKey, list[_Span]],
+    index: _ActionIndex,
     events: list[dict[str, Any]],
     *,
-    writes: list[_RequestPosition],
     failed_check: bool = False,
 ) -> str | _ActionGap | None:
+    spans, actions, writes, single_attempt = index
     stop = spans.get(id(step))
     if not stop:
         return None if failed_check else "missing UI check boundaries"
@@ -382,7 +364,7 @@ def _action_error(
         if transition:
             context = contexts[owner][0]
     required_edges: list[int] = []
-    scope = attempt_scope(step)
+    scope = None if single_attempt else attempt_scope(step)
     first = None
     if previous:
         anchor = steps.get(previous)
@@ -392,7 +374,7 @@ def _action_error(
             and boundary is not None
             and boundary[1] < stop[0]
             and (not context or anchor["operation"].get("browser_context") == context)
-            and _same_attempt(anchor, step)
+            and (single_attempt or attempt_scope(anchor) == scope)
         )
         prior_outcome = seen.get(previous, {}).get("outcome")
         if not earlier or prior_outcome != "passed":
@@ -415,16 +397,7 @@ def _action_error(
             ref = action.get("context_from", owner)
             context, earliest = contexts[ref]
             cursor = max(cursor, earliest)
-        entries = actions.get(
-            (
-                step.get("worker"),
-                step.get("test"),
-                step.get("attempt_id"),
-                action["method"],
-                action["target"],
-            ),
-            [],
-        )
+        entries = actions.get((action["method"], action["target"]), [])
         pos = bisect_left(entries, (cursor, -1))
         while pos < len(entries) and entries[pos][1] < stop[0]:
             start, end = entries[pos]
@@ -432,7 +405,10 @@ def _action_error(
             if (
                 (not context or op.get("browser_context") == context)
                 and (action["method"] != "select" or op.get("by") == action["by"])
-                and attempt_scope(events[start]) == scope == attempt_scope(events[end])
+                and (
+                    single_attempt
+                    or attempt_scope(events[start]) == scope == attempt_scope(events[end])
+                )
             ):
                 break
             pos += 1
@@ -453,11 +429,11 @@ def _action_error(
     # Protect the whole approved window, including the gap after the last
     # gesture. ui_steps separately handles writes inside the result check.
     if writes and first is not None:
-        index = bisect_left(writes, (first, 0))
-        if index < len(writes) and writes[index][0] < stop[0]:
+        write_pos = bisect_left(writes, (first, 0))
+        if write_pos < len(writes) and writes[write_pos][0] < stop[0]:
             return (
                 "unexpected test API request during reviewed UI actions"
-                f" (api.request #{writes[index][1]} in attempt)"
+                f" (api.request #{writes[write_pos][1]} in attempt)"
             )
     if transition:
         assert first is not None
@@ -868,8 +844,9 @@ def _review_plan(
                 errors.append((test, f": {problem}"))
             interrupted: dict[str, dict[str, Any]] = {}
             rejected: dict[str, str] = {}
+            timeline = StepTimeline() if needs_actions else None
             evidence, steps = index_ui_attempt(
-                events, starts[0], interrupted=interrupted, rejected=rejected
+                events, starts[0], interrupted=interrupted, rejected=rejected, timeline=timeline
             )
             if evidence.error:
                 errors.append((test, f": {evidence.error}"))
@@ -885,7 +862,9 @@ def _review_plan(
                 # assertions need not run, but every prerequisite must hold.
                 if bound_attempt:
                     key = attempt_coordinates(start) or test.nodeid
-                    failures = _control_failures(specs, rules, declared, seen, steps, events)
+                    failures = _control_failures(
+                        specs, rules, declared, seen, steps, events, timeline
+                    )
                     eligible.update((key, aid) for aid in failures)
                 continue
             if persistence:
@@ -900,10 +879,9 @@ def _review_plan(
                         errors.append((test, f" / {aid}: unverified persistence: {reason}"))
             # Retain chronology for later action windows, never as proof.
             boundaries = steps | interrupted if interrupted else steps
-            writes: list[_RequestPosition] = []
             index = (
-                _action_index(events, writes=writes, single_attempt=evidence.error is None)
-                if needs_actions
+                _action_index(events, timeline, single_attempt=evidence.error is None)
+                if timeline is not None
                 else None
             )
             first_failure = None
@@ -923,6 +901,25 @@ def _review_plan(
                     )
                 if spec.id in rejected:
                     errors.append((test, f" / {spec.id}: {rejected[spec.id]}"))
+                    # Preserve the reason for the broken stack and also identify
+                    # the missing gesture. These offsets cannot earn proof or
+                    # structured failure credit, even for an intended negative.
+                    if (
+                        bound_attempt
+                        and approved
+                        and timeline is not None
+                        and timeline.diagnostic_steps
+                        and index is not None
+                        and (closed := timeline.diagnostic_steps.get(spec.id))
+                        and (check_rule := rules.get(spec.id))
+                        and check_rule.get("actions")
+                        and not _binding_error(check_rule, closed, observation)
+                    ):
+                        gap = _action_error(
+                            check_rule, closed, timeline.diagnostic_steps, seen, index, events
+                        )
+                        if isinstance(gap, _ActionGap) and gap.kind == "missing_action":
+                            errors.append((test, f" / {spec.id}: {gap.message}"))
                     continue
                 matches = (
                     observation.get("claim_id") == spec.claim_id
@@ -989,9 +986,8 @@ def _review_plan(
                         step,
                         boundaries,
                         seen,
-                        *index,
+                        index,
                         events,
-                        writes=writes,
                         failed_check=failed,
                     )
                     if isinstance(error, _ActionGap):
@@ -1044,12 +1040,12 @@ def _control_failures(
     seen: dict[str, dict[str, Any]],
     steps: dict[str, dict[str, Any]],
     events: list[dict[str, Any]],
+    timeline: StepTimeline | None,
 ) -> Iterator[str]:
     # Process in observation order, not declaration order. Passing a missing
     # or substituted prerequisite must not unlock a later failed result.
     required = {a.id: a for a in specs if a.oracle == "ui"}
     passed: dict[str, dict[str, Any]] = {}
-    writes: list[_RequestPosition] = []
     index = None
     for aid, observation in seen.items():
         spec = required.get(aid)
@@ -1071,10 +1067,11 @@ def _control_failures(
             continue
         if rule.get("actions") or "context_from" in rule:
             if index is None:
-                index = _action_index(events, writes=writes, single_attempt=True)
+                assert timeline is not None
+                index = _action_index(events, timeline, single_attempt=True)
             # Unlike diagnostic review, a missing earlier state or context
             # must reject credit even if the result itself failed.
-            if _action_error(rule, step, passed, seen, *index, events, writes=writes):
+            if _action_error(rule, step, passed, seen, index, events):
                 continue
         if observation["outcome"] == "passed":
             passed[aid] = step

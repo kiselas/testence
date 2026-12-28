@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import re
@@ -377,6 +378,16 @@ def _record_weakenings(event: dict[str, Any], names: set[str] | None) -> str | N
     return None
 
 
+@dataclasses.dataclass(slots=True)
+class StepTimeline:
+    """Attempt-local offsets for action review, in the original event sequence."""
+
+    pairs: list[tuple[int, int]] = dataclasses.field(default_factory=list)
+    # Event offset and one-based request number.
+    writes: list[tuple[int, int]] = dataclasses.field(default_factory=list)
+    diagnostic_steps: dict[str, dict[str, Any]] | None = None
+
+
 def ui_steps(
     events: list[dict[str, Any]],
     *,
@@ -395,20 +406,26 @@ def _ui_steps(
     interrupted: dict[str, dict[str, Any]] | None,
     rejected: dict[str, str] | None,
     single_attempt: bool,
+    timeline: StepTimeline | None = None,
 ) -> dict[str, dict[str, Any]]:
     steps: dict[str, dict[str, Any]] = {}
     grouped: dict[str, dict[str, Any]] = {}
     tables: dict[str, dict[str, Any]] = {}
-    stack: list[tuple[dict[str, Any], list[dict[str, Any]], int, int]] = []
+    stack: list[tuple[dict[str, Any], list[dict[str, Any]], int, int, int]] = []
     open_ids: set[str] = set()
     boundary_error = ""
     started = 0
     writes = 0
+    requests = 0
     planned = False
-    for event in events:
+    for offset, event in enumerate(events):
         kind = event.get("kind")
-        if kind == "api.request" and event.get("method") not in UI_READ_METHODS:
-            writes += 1
+        if kind == "api.request":
+            requests += 1
+            if event.get("method") not in UI_READ_METHODS:
+                writes += 1
+                if timeline is not None:
+                    timeline.writes.append((offset, requests))
             continue
         if kind == "test.end":
             break
@@ -444,19 +461,21 @@ def _ui_steps(
             else:
                 open_ids.add(step)
             started += 1
-            stack.append((event, [], writes, started))
+            stack.append((event, [], writes, started, offset))
         elif kind == "assertion" and stack:
             stack[-1][1].append(event)
         elif kind == "step.end":
             if not stack:
                 boundary_error = boundary_error or "unexpected UI step end"
                 continue
-            start, observations, initial, ordinal = stack.pop()
+            start, observations, initial, ordinal, first = stack.pop()
             opening = start.get("step")
             if isinstance(opening, str):
                 open_ids.discard(opening)
             if opening != event.get("step"):
                 boundary_error = boundary_error or "mismatched UI step end"
+            elif timeline is not None and not boundary_error:
+                timeline.pairs.append((first, offset))
             # Wrappers and actions still count as nested steps and contribute
             # writes to their parents, but cannot supply an assertion here.
             if not observations:
@@ -613,6 +632,11 @@ def _ui_steps(
     # A closed leaf is not sufficient when the enclosing steps are corrupt.
     # Keep the independent observations and any more specific rejections.
     if stack or boundary_error:
+        # A missing action end invalidates the attempt. Preserve the closed
+        # checks for an additional ordering diagnostic only if pairing up
+        # to this point was unambiguous. Never return them as proof.
+        if timeline is not None and not boundary_error:
+            timeline.diagnostic_steps = steps
         if rejected is not None:
             for aid in steps:
                 rejected.setdefault(aid, boundary_error or "unclosed UI step")
@@ -765,6 +789,7 @@ def index_ui_attempt(
     rejected: dict[str, str],
     terminal: dict[str, Any] | None = None,
     weakenings: set[str] | None = None,
+    timeline: StepTimeline | None = None,
 ) -> tuple[AttemptEvidence, dict[str, dict[str, Any]]]:
     """Reuse strict membership only for the same, fully indexed event stream."""
     if weakenings is None:
@@ -775,6 +800,7 @@ def index_ui_attempt(
         interrupted=interrupted,
         rejected=rejected,
         single_attempt=evidence.error is None and not weakenings,
+        timeline=timeline,
     )
     return evidence, steps
 

@@ -377,6 +377,11 @@ order. Remaining messages count as `other`. One assertion can have both
 a recorded failure and a missing action. These counts do not measure
 the number of product defects.
 
+If a gesture has no closing event, review can report both `unclosed UI step`
+and the missing ordered action. Both messages count as `other`. The latter
+helps locate the incomplete gesture. Checks in the broken sequence cannot
+establish UI proof or qualify a negative control.
+
 In `findings`, use `first_in_attempt` for the first failed assertion in
 event order. It may be absent when that failure cannot be identified
 reliably. For a dependent check, `requires` names its prerequisite.
