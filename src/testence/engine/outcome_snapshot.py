@@ -8,6 +8,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from json.encoder import encode_basestring_ascii as quote_selector
 
 from playwright.sync_api import FrameLocator, Locator, Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -16,6 +17,7 @@ from testence.engine.playwright_wait import (
     ScanArm,
     is_scan_css,
     page_selector,
+    plain_page_locators,
     scan_arms,
     scan_css_syntax,
     simple_css_syntax,
@@ -250,21 +252,21 @@ def _rows(
     # path is exactly the strict ancestors of the innermost matching one.
     # Pass only the simple _ITEM captured by _OWNER, never marker text.
     token = "ancestors" if container is None else f"above:{container}"
+    # The parsed row and marker are literal CSS parts of an already checked
+    # page selector. A Locator child still has to belong to the same frame.
+    if plain_page_locators(scope):
+        # Playwright uses json.dumps on strings with default ASCII escaping.
+        base = f"{marker} >> testence_scan={token} >> internal:and={quote_selector(row)}"
+        if child is None:
+            return scope.locator(base)
+        if isinstance(child, str):
+            return scope.locator(f"{base} >> {child} >> internal:and={quote_selector(child)}")
+        selector = page_selector(scope, child)
+        if type(selector) is str:
+            return scope.locator(f"{base} >> internal:chain={quote_selector(selector)}")
     mark = scope.locator(marker)
     rows = scope.locator(row)
-    # Playwright 1.62 encodes both and_ and a Locator child as a JSON
-    # selector. A CSS child instead needs the original descendant and
-    # intersection, in that order. Keep native frame checks on other paths.
     field = scope.locator(child) if isinstance(child, str) else child
-    if page_selector(scope, mark) == marker and page_selector(scope, rows) == row:
-        base = f"{marker} >> testence_scan={token} >> internal:and={json.dumps(row)}"
-        if field is None:
-            return scope.locator(base)
-        selector = page_selector(scope, field)
-        if type(selector) is str:
-            if isinstance(child, str):
-                return scope.locator(f"{base} >> {child} >> internal:and={json.dumps(selector)}")
-            return scope.locator(f"{base} >> internal:chain={json.dumps(selector)}")
     matches = mark.locator(f"testence_scan={token}").and_(rows)
     if isinstance(child, str) and field is not None:
         return matches.locator(child).and_(field)
@@ -343,7 +345,7 @@ def _fingerprint_scan(scope: Page, locator: Locator, token: str) -> Locator:
     # on the owning page. Playwright still executes the same selector.
     selector = page_selector(scope, locator)
     if type(selector) is str:
-        arm = json.dumps(f"{selector} >> nth=0 >> {token}")
+        arm = quote_selector(f"{selector} >> nth=0 >> {token}")
         return scope.locator(f"testence_scan=sample >> internal:or={arm}")
     return scope.locator("testence_scan=sample").or_(locator.first.locator(token))
 

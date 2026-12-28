@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-520 · Prepare diagnostic locators after row actions
+
+[6,984 projected queries](../audits/2026-12-23/playwright-diagnostics/row-factories.md) retained the same selectors and frames.
+Python preparation fell by 6.2–17.2% on 2,208 scoped actions across two
+processes, or 2.4–7.1 ms per thousand such queries. Verify the 31 new
+controls and whole interactions in the lab. Next separate actionability
+from input on frequent button clicks after entering the section.
+
 ## S8-519 · Measure through button confirmation
 
 [144 archived paths](../audits/2026-12-23/playwright-diagnostics/path-gaps.md) include both inter-step gaps. Together they

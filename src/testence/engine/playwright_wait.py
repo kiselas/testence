@@ -15,6 +15,54 @@ except ImportError:
 
 _VISIBLE_FILTER = "visible" in signature(Locator.filter).parameters
 _MAIN_FRAME = Page.main_frame
+
+
+def _locator_factories() -> tuple[tuple[type, Any], ...] | None:
+    # Only the audited chain forwards a plain CSS string verbatim. Keep
+    # private imports optional, including on future Playwright versions.
+    if _driver_version != "1.62.0":
+        return None
+    try:
+        from playwright._impl._frame import Frame as ImplFrame
+        from playwright._impl._page import Page as ImplPage
+
+        layers = (Page, ImplPage, ImplFrame)
+        if any(
+            cls.locator.__module__ != cls.__module__
+            or cls.locator.__qualname__ != f"{cls.__name__}.locator"
+            or hasattr(cls.locator, "__wrapped__")
+            for cls in layers
+        ):
+            return None
+        return tuple((cls, cls.locator) for cls in layers)
+    except (ImportError, AttributeError):
+        return None
+
+
+_FACTORIES = _locator_factories()
+
+
+def plain_page_locators(page: Page) -> bool:
+    """Only fold intermediate CSS locators on an unchanged native page."""
+    if (
+        _driver_version != "1.62.0"
+        or _FACTORIES is None
+        or type(page) is not Page
+        or Page.main_frame is not _MAIN_FRAME
+    ):
+        return False
+    impl = getattr(page, "_impl_obj", None)
+    frame = getattr(impl, "_main_frame", None)
+    for obj, (cls, factory) in zip((page, impl, frame), _FACTORIES, strict=True):
+        if (
+            type(obj) is not cls
+            or getattr(cls, "locator", None) is not factory
+            or "locator" in vars(obj)
+        ):
+            return False
+    return True
+
+
 _TEXT_SELECTOR_META = re.compile(r"""['"\x60\\/>\x00-\x1f\x7f\u2028\u2029\ud800-\udfff]""")
 _COMPOUND = r"[.#]?[A-Za-z_][A-Za-z0-9_-]*(?:[.#][A-Za-z_][A-Za-z0-9_-]*)*"
 # No whitespace, escapes, selector chains or flags inside the attribute. The
