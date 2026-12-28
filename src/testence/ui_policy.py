@@ -14,6 +14,7 @@ from .assurance import (
     assertion_inventory,
     attempt_scope,
     index_ui_attempt,
+    strict_step_edge,
 )
 from .contracts._validation import known_fields, mapping, text
 from .contracts.plan import AssertionSpec, PlanSpec, Scenario
@@ -271,7 +272,8 @@ def _action_index(
                 and e.get("status") == "ok"
                 and isinstance(start.get("target"), str)
                 and start["target"]
-                and not start.get("weakenings")
+                and strict_step_edge(start)
+                and strict_step_edge(e)
             ):
                 actions[
                     e.get("worker"), e.get("test"), e.get("attempt_id"), method, start["target"]

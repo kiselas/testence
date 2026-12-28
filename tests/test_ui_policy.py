@@ -432,7 +432,18 @@ def test_pinned_plan_gate_and_cli_receipt(project, real, tmp_path):
 
 @pytest.mark.parametrize(
     "fault",
-    ["remove_click", "other_button", "after", "weak", "different_check", "text", "api", "fake"],
+    [
+        "remove_click",
+        "other_button",
+        "after",
+        "weak",
+        "weak_end",
+        "invalid_end",
+        "different_check",
+        "text",
+        "api",
+        "fake",
+    ],
 )
 def test_reviewed_action_and_assertion_contract(project, real, fault):
     run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
@@ -452,6 +463,8 @@ def test_reviewed_action_and_assertion_contract(project, real, fault):
             run.events.append(e)
     elif fault == "weak":
         click[0]["weakenings"] = ["fast-actionability"]
+    elif fault in ("weak_end", "invalid_end"):
+        click[-1]["weakenings"] = ["fast-actionability"] if fault == "weak_end" else False
     elif fault == "different_check":
         for e in run.events:
             op = e.get("operation", {})

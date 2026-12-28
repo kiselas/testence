@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, TypeGuard
 from urllib.parse import urlsplit
 
-from .assurance import attempt_scope
+from .assurance import attempt_scope, strict_step_edge
 from .contracts._validation import ContractError, known_fields, mapping, text
 from .engine.protocol import NetworkCaptureError, network_incomplete
 from .identity import parameter_fingerprints
@@ -713,7 +713,8 @@ def persistence_errors(
         op = end.get("operation")
         if (
             click.get("target") != declaration.get("click")
-            or click.get("weakenings")
+            or not strict_step_edge(click)
+            or not strict_step_edge(end)
             or end.get("status") != "ok"
             or not isinstance(op, dict)
             or op.get("method") != "click"

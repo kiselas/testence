@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-506 · Strict UI evidence at both step boundaries
+
+[All 2,744 verdicts across 181 archives](../audits/2026-12-23/playwright-diagnostics/step-weakenings.md)
+were preserved. Closing flags now affect reviewed actions, UI checks,
+fresh reads and wall-time comparisons. The archives contain no malformed
+flags. Run the 101 new cases on the test host. No consistent speed gain.
+Next measure repeated action analysis in reports with reviewed UI plans.
+
 ## S8-505 · Compare step identities with less work
 
 [Replay of 181 archives](../audits/2026-12-23/playwright-diagnostics/step-identities.md)

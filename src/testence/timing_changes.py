@@ -10,6 +10,7 @@ from operator import itemgetter
 from typing import Any, NamedTuple
 
 from ._repeated_steps import RepeatedSteps
+from .assurance import strict_step_edge
 from .profiling import OP_HINTS
 from .timing_bindings import selection_mode
 
@@ -27,6 +28,7 @@ _DIAGNOSTIC = {
     "assurance_gap",
     "unsuccessful_run",
     "unknown_network_mock_origin",
+    "non_strict_step",
 }
 
 
@@ -86,8 +88,8 @@ def _position_sample(
         or type(end["depth"]) is not int
         or depth != end["depth"]
         or type(children) is not int
-        or ("weakenings" in start and start["weakenings"] != [])
-        or ("weakenings" in end and end["weakenings"] != [])
+        or not strict_step_edge(start)
+        or not strict_step_edge(end)
     ):
         return None
     intent, target = start["intent"], start.get("target")

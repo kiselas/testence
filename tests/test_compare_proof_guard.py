@@ -64,6 +64,7 @@ def replay(tmp_path, monkeypatch, name, variants, *, mode=None):
                 step="private-foreign" if change == "foreign" else step,
                 status="ok",
                 operation={**op, "dispatch": "not_called" if change == "dispatch" else "returned"},
+                **({"weakenings": ["fast-actionability"]} if change == "weak-end" else {}),
             )
 
         if kind == "step.start" and change not in ("late", "during"):
@@ -115,6 +116,12 @@ def replay(tmp_path, monkeypatch, name, variants, *, mode=None):
             [(v, dict(failed=() if v == "green" else ("keyboard",))) for v in variants],
             mode=mode,
         )
+
+
+def test_same_red_variant_records_closing_weakening(tmp_path, monkeypatch):
+    before = replay(tmp_path, monkeypatch, "strict", {"red": "normal"})
+    after = replay(tmp_path, monkeypatch, "weakened", {"red": "weak-end"})
+    assert compare_runs(before, after)["counts"] == {"ui_actions_changed": 1}
 
 
 @pytest.mark.parametrize("mode", [None, "load"])

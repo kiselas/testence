@@ -139,6 +139,7 @@ class _UiPath:
                     op.get("dispatch"),
                     event.get("status"),
                     start.get("weakenings"),
+                    event.get("weakenings", []),
                 )
             )
         else:

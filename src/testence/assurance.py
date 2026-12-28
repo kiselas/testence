@@ -361,6 +361,22 @@ def _result_error(
     return None
 
 
+def strict_step_edge(event: dict[str, Any]) -> bool:
+    """Only omission (legacy writers) or an empty JSON array permits strict credit."""
+    flags = event.get("weakenings", _MISSING)
+    return flags is _MISSING or (isinstance(flags, list) and not flags)
+
+
+def _record_weakenings(event: dict[str, Any], names: set[str] | None) -> str | None:
+    """Keep the original labels only for a well-formed list. Never echo malformed data."""
+    flags = event["weakenings"]
+    if not isinstance(flags, list) or not all(isinstance(s, str) and s.strip() for s in flags):
+        return "invalid step weakenings"
+    if names is not None:
+        names.update(flags)
+    return None
+
+
 def ui_steps(
     events: list[dict[str, Any]],
     *,
@@ -452,10 +468,18 @@ def _ui_steps(
             op = event.get("operation")
             if not isinstance(op, dict):
                 continue
-            # Direct callers have no attempt index. A malformed member
-            # invalidates the whole observation, including its siblings.
-            if not single_attempt and any(assertion_errors(e) for e in observations):
-                continue
+            # Only a fully validated, strict attempt can reuse the index.
+            # A malformed member invalidates its siblings in the same check.
+            if not single_attempt:
+                if any(assertion_errors(e) for e in observations):
+                    continue
+                if destination is steps and not (
+                    strict_step_edge(start) and strict_step_edge(event)
+                ):
+                    if rejected is not None:
+                        for observation in observations:
+                            rejected[observation["assertion_id"]] = "non-strict UI check"
+                    continue
             if op.get("method") == "expect_together":
                 # The declared child count alone cannot exclude a nested
                 # operation between two supposedly simultaneous checks.
@@ -656,6 +680,7 @@ def index_attempt(
     *,
     ui: bool,
     terminal: dict[str, Any] | None = None,
+    weakenings: set[str] | None = None,
 ) -> AttemptEvidence:
     """Bind the entire check to its attempt, including independent observations."""
     # Older standalone non-UI streams carry digests only on test.start.
@@ -720,6 +745,11 @@ def index_attempt(
             observed.setdefault(key, []).append(event)
             if issue:
                 invalid.add(key)
+        elif not strict_step_edge(event):
+            # Only step.start and step.end remain. Collect here so every attempt
+            # checks both edges without another traversal of the event stream.
+            problem = _record_weakenings(event, weakenings)
+            issue = issue or problem
         error = error or issue
     if scope_error := _scope_error(start):
         error = error or scope_error
@@ -734,11 +764,17 @@ def index_ui_attempt(
     interrupted: dict[str, dict[str, Any]],
     rejected: dict[str, str],
     terminal: dict[str, Any] | None = None,
+    weakenings: set[str] | None = None,
 ) -> tuple[AttemptEvidence, dict[str, dict[str, Any]]]:
     """Reuse strict membership only for the same, fully indexed event stream."""
-    evidence = index_attempt(events, start, ui=True, terminal=terminal)
+    if weakenings is None:
+        weakenings = set()
+    evidence = index_attempt(events, start, ui=True, terminal=terminal, weakenings=weakenings)
     steps = _ui_steps(
-        events, interrupted=interrupted, rejected=rejected, single_attempt=evidence.error is None
+        events,
+        interrupted=interrupted,
+        rejected=rejected,
+        single_attempt=evidence.error is None and not weakenings,
     )
     return evidence, steps
 
@@ -774,13 +810,21 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
     interrupted: dict[str, dict[str, Any]] = {}
     rejected: dict[str, str] = {}
     steps: dict[str, dict[str, Any]] = {}
+    flags: set[str] = set()
     if ui:
         evidence, steps = index_ui_attempt(
-            events, start, interrupted=interrupted, rejected=rejected, terminal=terminal
+            events,
+            start,
+            interrupted=interrupted,
+            rejected=rejected,
+            terminal=terminal,
+            weakenings=flags,
         )
         observed, invalid, integrity = evidence
     elif declared:
-        observed, invalid, integrity = index_attempt(events, start, ui=False, terminal=terminal)
+        observed, invalid, integrity = index_attempt(
+            events, start, ui=False, terminal=terminal, weakenings=flags
+        )
     else:
         # Unbound recordings have no assurance contract. Preserve their diagnostics.
         observed, invalid, integrity = {}, set(), None
@@ -788,6 +832,9 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
             if event.get("kind") == "assertion":
                 aid = event.get("assertion_id")
                 observed.setdefault(aid if isinstance(aid, str) else "", []).append(event)
+            elif event.get("kind") in ("step.start", "step.end") and not strict_step_edge(event):
+                problem = _record_weakenings(event, flags)
+                integrity = integrity or problem
     read_errors: dict[str, str] = {}
     if persistence:
         from .persistence import persistence_errors
@@ -848,14 +895,7 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
         digest_errors.append("policy_digest")
 
     reasons: list[str] = []
-    weakenings = sorted(
-        {
-            str(weakening)
-            for event in events
-            if event.get("kind") == "step.start"
-            for weakening in (event.get("weakenings") or ())
-        }
-    )
+    weakenings = sorted(flags)
     if weakenings:
         reasons.append("actionability weakened: " + ", ".join(weakenings))
     if not inventory:

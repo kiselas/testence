@@ -78,6 +78,22 @@ def test_green_shortcuts_fail_assurance_with_and_without_external_review(tmp_pat
         )
 
 
+@pytest.mark.parametrize("kind", ["step.start", "step.end"])
+@pytest.mark.parametrize("bad", [False, ["fast-actionability"]])
+def test_fresh_read_requires_a_strict_click(successful, kind, bad):
+    rows = _events(successful[1])
+    write = next(e for e in rows if e["kind"] == "persistence.write")
+    edge = next(e for e in rows if e["kind"] == kind and e.get("step") == write["step"])
+    edge["weakenings"] = bad
+    result = evaluate_attempt(rows, rows[-1])
+    assert result["assurance"] == "unverified"
+    assert result["observed_required_assertions"] == 1
+    assert (
+        "unverified persistence a.stored: missing approved browser click"
+        in result["assurance_reasons"]
+    )
+
+
 def test_one_api_event_or_two_even_when_polling(successful):
     _, events = successful
     for name in ("reference", "helper", "delayed", "stable"):

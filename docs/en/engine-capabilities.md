@@ -19,6 +19,11 @@ frames, popups and tabs, upload/download, dialogs, fake timers (`browser.clock`,
 multiple matches fail unless the author deliberately supplies `Target(..., nth=N)`.
 `fast=True` is an explicit actionability weakening. It is recorded on `step.start` and
 changes an otherwise verified attempt to `unverified` for review.
+Both `step.start` and `step.end` must omit `weakenings` or record `[]` for strict
+credit. A weakened UI check loses all observations in that check. A weakened
+click cannot anchor a fresh read, even when the API returns the expected value.
+An independent decisive failure can still establish a violation. Malformed
+flags invalidate proof with `invalid step weakenings`. The pytest status is preserved.
 
 `ex.expect_settled(target, intent=None, *, timeout_ms=None)` (`browser.dom`) waits
 until the target's `getBoundingClientRect` is the same in two consecutive

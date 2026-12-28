@@ -11,6 +11,7 @@ from operator import itemgetter
 from statistics import median
 from typing import Any, NamedTuple
 
+from .assurance import strict_step_edge
 from .evidence.events import is_count
 from .identity import EVIDENCE_SCHEMA
 from .timing_bindings import binding_digest, selection_mode
@@ -222,6 +223,8 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
                 issues.add("invalid_operations")
                 continue
             if kind != "api.request":
+                if not strict_step_edge(e):
+                    issues.add("non_strict_step")
                 step = e.get("step")
                 if not isinstance(step, str) or not step:
                     issues.add("invalid_operations")

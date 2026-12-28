@@ -657,7 +657,10 @@ case, variant, step, revisions, source line, nesting depth, child count,
 sanitized labels and operation identity qualify. Labels longer than 1,024
 characters combined and missing details can exclude positions. If either
 `step.start` or `step.end` records `weakenings`, only an empty list is
-accepted for that position. Ambiguous attempts, broken pairing or more than 250,000
+accepted for that position. A nonempty or malformed field also blocks the
+wall-time percentage for the run (`non_strict_step`), even if the recorded
+verdict still says `verified`. Other strict positions remain available for diagnosis.
+Ambiguous attempts, broken pairing or more than 250,000
 positions per run withhold the section. These are local diagnostics.
 Matching positions in a failed run do not establish equal work or a
 speedup. Check the separate workload verdict.
