@@ -337,6 +337,20 @@ step events and test API calls belong to that worker's active attempt.
 Independent workers may use the same step ID. Session API calls without
 a test belong outside the worker's active attempts.
 
+The comparison checks the active worker, test and node ID, project, case,
+variant, attempt and proof for each wait summary, assertion, recorded oracle
+poll, network summary, mock and WebSocket gate. Supplied run IDs and plan,
+test and policy digests must match the attempt start. A direct writer may
+omit the proof ID on both records. An explicit null cannot replace it.
+See `invalid_wait_owner`, `invalid_assertion_owner`, `invalid_oracle_owner`
+and `invalid_network_owner` for the event family to inspect.
+
+The pytest fixture combines secondary engine and browserless API waits into
+one `test.waits` record. An attempt can have none. A second summary for
+the same attempt raises `duplicate_wait_summary` even for disjoint groups.
+Any ownership issue or duplicate withholds the wall percentage. Recompute
+both comparisons from the original journals to apply these checks.
+
 The `nesting` digest compares recorded step and API call depths within
 each variant, reconstructed from step boundaries. Moving a call into
 a wrapper can change the workload even when completion order stays the

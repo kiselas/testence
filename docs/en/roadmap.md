@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-526 · Match summaries to the worker's active attempt
+
+[The ownership audit](../audits/2026-12-23/playwright-diagnostics/timing-owners.md) found one orphan assertion in a damaged
+ledger and preserved the other 180 reports. Duplicate wait summaries
+and misattributed observations withhold the wall percentage. Timings
+varied by order. Run the 110 controls and check non-network wait outcomes.
+
 ## S8-525 · Match recorded dispatch before reporting a speedup
 
 [Overall and position comparisons](../audits/2026-12-23/playwright-diagnostics/timing-dispatch.md) now check both boundaries,

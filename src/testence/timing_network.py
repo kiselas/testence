@@ -7,8 +7,7 @@ from typing import Any
 
 from .timing_waits import WaitOutcomes
 
-_WAITS = frozenset({"wait_for_request", "wait_for_response", "wait_for_ws"})
-_OWNER = ("project_id", "case_id", "variant_id", "attempt_id", "proof_id", "nodeid", "test")
+NETWORK_WAITS = frozenset({"wait_for_request", "wait_for_response", "wait_for_ws"})
 Event = dict[str, Any]
 
 
@@ -16,41 +15,15 @@ class NetworkWorkload:
     """Track only per-attempt work. The caller hashes rows before returning a report."""
 
     def __init__(self) -> None:
-        self.active: dict[str, Event] = {}
         self.rows: list[tuple[str, ...]] = []
         self.issues: set[str] = set()
         self.seen: set[tuple[str, ...]] = set()
         self.markers: Counter[tuple[str, ...]] = Counter()
         self.writes = self.waits = self.interventions = 0
 
-    def observe(self, event: Event) -> None:
+    def observe(self, event: Event, owner: tuple[str, str, str]) -> None:
+        """Receive a row bound to the same active attempt as the DSL steps."""
         kind = event["kind"]
-        worker = event.get("worker") or "controller"
-        if not isinstance(worker, str):
-            self.issues.add("invalid_network_owner")
-            return
-        if kind == "test.start":
-            self.active[worker] = event
-            return
-        if kind == "test.end":
-            self.active.pop(worker, None)
-            return
-        if kind == "test.waits":
-            by_op = event.get("by_op")
-            if not isinstance(by_op, dict) or _WAITS.isdisjoint(by_op):
-                return
-        start = self.active.get(worker)
-        if (
-            start is None
-            or not event.get("test")
-            or any(start.get(k) != event.get(k) for k in _OWNER)
-        ):
-            self.issues.add("invalid_network_owner")
-            return
-        owner = tuple(event.get(k, "") for k in _OWNER[:3])
-        if not all(isinstance(part, str) and part for part in owner):
-            self.issues.add("invalid_network_owner")
-            return
         prefix = (*owner, kind)
         if kind in {"net", "test.waits"}:
             if prefix in self.seen:
@@ -98,7 +71,7 @@ class NetworkWorkload:
             self.issues.add("invalid_network_waits")
             return
         for name, group in event["by_op"].items():
-            if name not in _WAITS:
+            if name not in NETWORK_WAITS:
                 continue
             self.waits += group["n"]
             for result, part in group.get("outcomes", {"unknown": group}).items():

@@ -7,6 +7,7 @@ import json
 import math
 from collections import Counter, defaultdict
 from collections.abc import Iterable
+from dataclasses import dataclass
 from operator import itemgetter
 from statistics import median
 from typing import Any, NamedTuple
@@ -21,7 +22,7 @@ from .timing_bindings import (
     step_context,
     valid_dispatch,
 )
-from .timing_network import NetworkWorkload
+from .timing_network import NETWORK_WAITS, NetworkWorkload
 from .timing_polling import Polling
 
 Event = dict[str, Any]
@@ -56,6 +57,9 @@ _STEP_FIELDS = (
     "worker",
 )
 _step_values = itemgetter(*_STEP_FIELDS)
+_SUMMARY_EXTRA = ("run_id", "plan_digest", "test_digest", "policy_digest")
+_summary_values = itemgetter(*_STEP_FIELDS, *_SUMMARY_EXTRA)
+_SUMMARY_TYPES = (str,) * (len(_STEP_FIELDS) + len(_SUMMARY_EXTRA))
 _ABSENT = object()
 
 
@@ -80,11 +84,25 @@ class _Collection(NamedTuple):
     nodeids: tuple[str, ...] | None
 
 
-class _Attempt(NamedTuple):
+@dataclass(slots=True)
+class _Attempt:
     scope: tuple[Any, ...]
     steps: dict[str, Event]
     owner: tuple[str, str, str] | None
     contexts: dict[str, int]
+    envelope: tuple[Any, ...]
+    waits_seen: bool = False
+
+    def owns(self, event: Event) -> bool:
+        try:
+            return self.envelope == _summary_values(event)
+        except KeyError:
+            # Standalone writers can omit proof_id on both edges. Revisions
+            # may be absent from their summaries, but never override a start.
+            return self.scope == _step_scope(event) and all(
+                k not in event or event[k] == self.envelope[i]
+                for i, k in enumerate(_SUMMARY_EXTRA, len(_STEP_FIELDS))
+            )
 
 
 class ShardSummary:
@@ -166,6 +184,27 @@ class ShardSummary:
             self.issues.add("incomplete_run")
 
 
+def _wait_operations(
+    owner: tuple[str, str, str],
+    by_op: Any,
+    operations: list[tuple[Any, ...]],
+    issues: set[str],
+) -> None:
+    """Include engine counts without treating them as proof of a claim."""
+    if not isinstance(by_op, dict) or not by_op:
+        issues.add("invalid_operations")
+        return
+    for name, stats in by_op.items():
+        if not isinstance(name, str) or not name.strip():
+            issues.add("invalid_operations")
+            continue
+        n = stats.get("n") if isinstance(stats, dict) else None
+        if type(n) is not int or not 0 < n < 10**15:
+            issues.add("invalid_operations")
+        elif name.startswith("expect_") or name in ("click", "fill", "click(fast)", "fill(fast)"):
+            operations.append(owner + ("test.waits", name, str(n)))
+
+
 def describe(raw: list[Event], events: list[Event]) -> dict[str, Any]:
     """Keep the original shard ends as well as the reconciled assurance verdicts."""
     shards = ShardSummary()
@@ -216,15 +255,6 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
             continue
         if kind == "test.phase":
             continue
-        if kind in {
-            "test.start",
-            "test.end",
-            "net",
-            "test.waits",
-            "network.mocked",
-            "websocket.gated",
-        }:
-            network.observe(e)
         if kind == "run.end" and e.get("run_status") != "passed":
             issues.add("unsuccessful_run")
         if kind in ("step.start", "step.end", "api.request"):
@@ -317,47 +347,54 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
                 contexts = current.contexts
                 context = contexts.setdefault(token, len(contexts))
             paired[signature].append((*owner, ordinal, target, context))
-        elif kind == "test.waits" and e.get("test"):
-            # Unbound checks can have identical step records. Compare engine
-            # counts per variant too, without treating them as proof of a claim.
-            by_op = e.get("by_op")
-            if not isinstance(by_op, dict):
-                issues.add("invalid_operations")
-                continue
-            owner = _owner(e)
-            for name, stats in by_op.items():
-                if not isinstance(name, str):
-                    issues.add("invalid_operations")
-                    continue
-                if not name.startswith("expect_") and name not in (
-                    "click",
-                    "fill",
-                    "click(fast)",
-                    "fill(fast)",
-                ):
-                    continue
-                n = stats.get("n") if isinstance(stats, dict) else None
-                if type(n) is not int or n < 1:
-                    issues.add("invalid_operations")
+        elif kind in {"test.waits", "net", "network.mocked", "websocket.gated", "assertion"} or (
+            kind == "oracle" and "observation" in e
+        ):
+            worker = str(e.get("worker"))
+            current = active.get(worker)
+            if current is None or current.owner is None or not current.owns(e):
+                if kind == "test.waits":
+                    issues.add("invalid_wait_owner")
+                    by_op = e.get("by_op")
+                    if isinstance(by_op, dict) and not NETWORK_WAITS.isdisjoint(by_op):
+                        issues.add("invalid_network_owner")
+                elif kind in ("assertion", "oracle"):
+                    issues.add(f"invalid_{kind}_owner")
                 else:
-                    operations.append(owner + (kind, name, str(n)))
-        elif kind == "oracle" and e.get("test") and "observation" in e:
-            owner = _owner(e)
-            checks[owner] += 1
-            detail = e["observation"]
-            per_worker[str(e.get("worker"))].observe(detail)
-            n = detail.get("attempts") if isinstance(detail, dict) else None
-            polling.append(owner + (kind, str(ordinals.get(owner, 0)), str(checks[owner]), str(n)))
-        elif kind == "assertion":
-            observations.append(
-                _owner(e)
-                + (
-                    str(e.get("claim_id") or ""),
-                    str(e.get("assertion_id") or ""),
-                    str(e.get("oracle_kind") or ""),
-                    str(e.get("outcome") or ""),
+                    issues.add("invalid_network_owner")
+                continue
+            owner = current.owner
+            if kind == "assertion":
+                observations.append(
+                    owner
+                    + (
+                        str(e.get("claim_id") or ""),
+                        str(e.get("assertion_id") or ""),
+                        str(e.get("oracle_kind") or ""),
+                        str(e.get("outcome") or ""),
+                    )
                 )
-            )
+            elif kind == "oracle":
+                checks[owner] += 1
+                detail = e["observation"]
+                per_worker[worker].observe(detail)
+                n = detail.get("attempts") if isinstance(detail, dict) else None
+                polling.append(
+                    owner + (kind, str(ordinals.get(owner, 0)), str(checks[owner]), str(n))
+                )
+            elif kind == "test.waits":
+                # The fixture merges secondary engines and browserless API
+                # calls before emitting a single top-level wait ledger.
+                by_op = e.get("by_op")
+                if isinstance(by_op, dict) and not NETWORK_WAITS.isdisjoint(by_op):
+                    network.observe(e, owner)
+                if current.waits_seen:
+                    issues.add("duplicate_wait_summary")
+                    continue
+                current.waits_seen = True
+                _wait_operations(owner, by_op, operations, issues)
+            else:
+                network.observe(e, owner)
         elif kind in ("test.start", "test.end"):
             worker = str(e.get("worker"))
             per_worker[worker].first = None
@@ -385,13 +422,29 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
                     )
                 ):
                     issues.add("missing_collection_bindings")
-                scope = _step_scope(e)
-                valid_scope = all(v is _ABSENT or isinstance(v, str) for v in scope)
+                try:
+                    envelope = _summary_values(e)
+                except KeyError:
+                    envelope = _step_scope(e) + tuple(e.get(k, _ABSENT) for k in _SUMMARY_EXTRA)
+                scope = envelope[: len(_STEP_FIELDS)]
+                # The standard writer supplies a full tuple of plain JSON
+                # strings. Keep the missing-field rules for partial writers.
+                valid_scope = tuple(map(type, envelope)) == _SUMMARY_TYPES or all(
+                    v is _ABSENT or isinstance(v, str) for v in envelope
+                )
                 if worker in active or not valid_scope:
                     issues.add("invalid_operations")
                 # Invalid JSON types can compare equal (True == 1) while
                 # producing distinct diagnostics. Keep their original values.
-                active[worker] = _Attempt(scope, {}, owner if valid_scope else None, {})
+                # Check once per attempt. Missing metadata stays distinct from
+                # an explicit null, including in the partial-envelope path.
+                valid_owner = (
+                    valid_scope
+                    and all(owner)
+                    and bool(e.get("test", "").strip())
+                    and ("proof_id" not in e or bool(e["proof_id"].strip()))
+                )
+                active[worker] = _Attempt(scope, {}, owner if valid_owner else None, {}, envelope)
                 starts.append(key)
                 started_cases.append(e)
                 specs = e.get("assertions", [])
