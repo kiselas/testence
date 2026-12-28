@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-518 · Dispatch an SPA route in one Playwright call
+
+[Mount check and route dispatch](../audits/2026-12-23/playwright-diagnostics/route-dispatch.md) share a browser call and wake on
+the first DOM mutation. The 181 folders have no recorded SPA dispatch.
+Run 38 new controls and measure route latency on the lab host. Include
+the 1,161 ms gap across six CORE-460 visits in the S8-508 comparison.
+
 ## S8-517 · Detect impossible capture before a write
 
 [Playwright capture policy](../audits/2026-12-23/playwright-diagnostics/capture-preflight.md) now prevents an action when its required

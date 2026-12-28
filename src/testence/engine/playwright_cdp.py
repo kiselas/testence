@@ -162,6 +162,13 @@ def _under(url: str, base: str) -> bool:
     here, root = urlsplit(url), urlsplit(base)
     if (here.scheme, here.netloc) != (root.scheme, root.netloc) or not url.startswith(base):
         return False
+    # A browser resolves parent segments (also encoded dots) and treats
+    # backslashes as separators. Leave ambiguous paths to document navigation.
+    if root.path and (
+        "\\" in here.path
+        or any(part.lower().replace("%2e", ".") == ".." for part in here.path.split("/"))
+    ):
+        return False
     rest = url[len(base) :]
     return not rest or base.endswith("/") or rest[0] in "/?#"
 
@@ -237,27 +244,6 @@ RECORDING_POLICIES = ("off", "on", "retain-on-failure")
 #: route; a router reacts in the same task or within a few frames.
 _ROUTER_REACTION_MS = 500
 
-#: open(): push the route, announce it as popstate, and report whether the document
-#: changed in response, which is the only sign that a router took the navigation.
-_PUSH_ROUTE_JS = """([target, waitMs]) => new Promise((resolve) => {
-    let changed = false;
-    const observer = new MutationObserver(() => { changed = true; });
-    observer.observe(document.documentElement,
-        {subtree: true, childList: true, characterData: true, attributes: true});
-    history.pushState({}, '', target);
-    window.dispatchEvent(new PopStateEvent('popstate'));
-    const deadline = performance.now() + waitMs;
-    const check = () => {
-        if (changed || performance.now() >= deadline) {
-            observer.disconnect();
-            resolve(changed);
-            return;
-        }
-        setTimeout(check, 16);
-    };
-    setTimeout(check, 0);
-})"""
-
 #: The page shows a rendered application: a known SPA root (or the body) holds text
 #: or a meaningful control. wait_until_rendered waits for it; open() asks it once.
 _RENDERED_JS = """() => {
@@ -275,6 +261,33 @@ _RENDERED_JS = """() => {
         );
     });
 }"""
+
+# Mount check and dispatch share one document and one Playwright call. Only
+# the mount check may fail before dispatch and safely request a document load.
+_PUSH_ROUTE_JS = """async ([target, waitMs]) => {
+    try {
+        if (!(__RENDERED__)()) return 'unmounted';
+    } catch {
+        return 'unmounted';
+    }
+    let timer, observer;
+    try {
+        return await new Promise(resolve => {
+            const deadline = performance.now() + waitMs;
+            observer = new MutationObserver(() => {
+                resolve(performance.now() <= deadline ? 'mutation' : 'fallback');
+            });
+            observer.observe(document.documentElement,
+                {subtree: true, childList: true, characterData: true, attributes: true});
+            timer = setTimeout(() => resolve('fallback'), waitMs);
+            history.pushState({}, '', target);
+            window.dispatchEvent(new PopStateEvent('popstate'));
+        });
+    } finally {
+        observer?.disconnect();
+        if (timer !== undefined) clearTimeout(timer);
+    }
+}""".replace("__RENDERED__", _RENDERED_JS)
 
 #: expect_settled, in the page: resolve once the element's box is the same in two
 #: consecutive animation frames and lies wholly inside the viewport. A timer guards
@@ -1430,7 +1443,7 @@ class PlaywrightCdpEngine(Engine):
         distinction is the price of the speed, and it is deliberate rather than
         hidden.
         """
-        full = url if url.startswith(("http", "file:")) else f"{self.base_url}{url}"
+        full = url if _URL_SCHEME.match(url) else f"{self.base_url}{url}"
         page = self._require_page()
         current = page.url
         same_origin = (
@@ -1449,7 +1462,7 @@ class PlaywrightCdpEngine(Engine):
                     history.pushState({}, '', target);
                     window.dispatchEvent(new PopStateEvent('popstate'));
                 }""",
-                path,
+                full,
             )
         return True
 
@@ -1502,32 +1515,24 @@ class PlaywrightCdpEngine(Engine):
         """
         absolute = bool(_URL_SCHEME.match(url))
         full = url if absolute else f"{self.base_url}{url}"
-        page = self._page
-        if (
-            page is not None
-            and self.base_url
-            and _under(page.url, self.base_url)
-            and _under(full, self.base_url)
-            and self._app_mounted()
-        ):
+        # A deferred render probe can run across a redirect. Read the
+        # current URL only after the probe has returned.
+        page = self._require_page()
+        if self.base_url and _under(page.url, self.base_url) and _under(full, self.base_url):
             path = full[len(self.base_url) :] or "/"
             with self._timed("open(navigate)", path) as probe:
-                reacted = bool(page.evaluate(_PUSH_ROUTE_JS, [path, _ROUTER_REACTION_MS]))
-                probe["router_probe"] = "mutation" if reacted else "fallback"
-            if reacted:
+                result = page.evaluate(_PUSH_ROUTE_JS, [full, _ROUTER_REACTION_MS])
+                if result == "unmounted":
+                    probe["op"] = "open(unmounted)"
+                elif result in ("mutation", "fallback"):
+                    probe["router_probe"] = result
+                else:
+                    raise RuntimeError("invalid router observation after open")
+            if result == "mutation":
                 return "navigate"
-            # The URL changed but nothing on the page did: no router listens to popstate.
-            # A document load is the only way to show the route.
+            # No mounted app or no timely reaction to popstate.
         self.goto(url)
         return "goto"
-
-    def _app_mounted(self) -> bool:
-        """Whether the page shows a rendered application right now (no waiting)."""
-        try:
-            # A probe still due runs first (_require_page): the document may be booting.
-            return bool(self._require_page().evaluate(_RENDERED_JS))
-        except Exception:  # noqa: BLE001 - a page that cannot answer is not mounted
-            return False
 
     def settle(self, timeout_ms: int = 1_500) -> bool:
         """Wait for network quiet. Short and optional by design: apps that poll or

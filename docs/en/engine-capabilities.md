@@ -58,6 +58,15 @@ Otherwise the engine loads the document (`goto`). The first visit, a page
 without rendered content, or a route outside the base goes straight to
 `goto`. The return value also appears in `step.end.navigation`.
 
+For a base such as `https://example.test/app`, both `open("/next")`
+and `navigate("/next")` keep the `/app` prefix. A parent path segment
+under a subdirectory base selects a document load. On eligible pages,
+`open` checks for mounted content and pushes the route in one Playwright
+call. The 500 ms window includes dispatch and ends on the first observed
+mutation or timeout. The `open(navigate)` timer includes the mount check.
+`open(unmounted)` records a check without a push. If the driver loses
+the result, the step fails because the push may already have occurred.
+
 A background clock can change the DOM while the old screen remains visible.
 Always assert a visible value specific to the destination, such as the
 invoice number from the test seed. The URL and `navigate` alone cannot

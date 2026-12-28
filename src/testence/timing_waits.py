@@ -16,6 +16,7 @@ OPERATIONS = frozenset(OP_HINTS) | {
     "fill",
     "goto",
     "navigate(spa)",
+    "open(unmounted)",
     "reload",
     "type",
     "check",
