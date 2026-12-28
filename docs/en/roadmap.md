@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-528 · Lower peak memory during timing projection
+
+[All 181 archived reports](../audits/2026-12-23/playwright-diagnostics/wait-storage.md) retained their values and order.
+Peak traced memory for 1,000 cases fell from 12.71 to 9.41 MB.
+Wait summaries took 17–23% less time. Full NextDish timings varied.
+Next measure workload validation and profiling separately. The 19 new
+controls and serial browser checks await execution.
+
 ## S8-527 · Compare outcomes within each variant
 
 [The new comparison](../audits/2026-12-23/playwright-diagnostics/timing-outcomes.md) distinguished an extra settle in a negative

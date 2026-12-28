@@ -181,6 +181,7 @@ def _from_reconciled(
             if isinstance(op, dict) and op.get("method") == "expect_together":
                 group_failures += 1
     rows = sorted(tests.values(), key=lambda t: t.total_ms, reverse=True)
+    tests.clear()
     complete = (
         not incomplete
         and wall_ms is not None
@@ -213,7 +214,7 @@ def _from_reconciled(
             details["slowest_waits"] = (
                 peaks.result() if valid and not attempts.invalid and not attempts.active else None
             )
-    return {
+    result: dict[str, Any] = {
         "schema": SCHEMA,
         "run_id": run_id,
         "run_dir": str(run_dir),
@@ -242,7 +243,14 @@ def _from_reconciled(
             and not profile["unpaired_or_invalid"]
             and not profile.get("id_collisions")
         ),
-        "by_test": [
+    }
+    # All totals are final. Release each accumulator as its report row
+    # takes its place, preserving the stable order even for equal times.
+    by_test: list[dict[str, Any]] = []
+    rows.reverse()
+    while rows:
+        t = rows.pop()
+        by_test.append(
             {
                 "test": t.test,
                 "status": t.status,
@@ -250,7 +258,7 @@ def _from_reconciled(
                 "attempt_timing": t.attempts.row(complete=complete),
                 **{phase: round(t.phases.get(phase, 0.0), 1) for phase in PHASES},
                 "api_calls": t.api_calls,
-                "browser_reads": browser_row([browser[t.test]], complete=complete)
+                "browser_reads": browser_row([browser.pop(t.test)], complete=complete)
                 if t.test in browser
                 else None,
                 "polling": polling_row([t.polling], complete=complete),
@@ -261,9 +269,9 @@ def _from_reconciled(
                 if t.waits is not None
                 else None,
             }
-            for t in rows
-        ],
-    }
+        )
+    result["by_test"] = by_test
+    return result
 
 
 def compare_runs(

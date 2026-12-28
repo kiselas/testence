@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from typing import Any
 
 from . import timing_deadlines, timing_rows, timing_state, timing_visibility
@@ -95,20 +96,24 @@ def _sample(row: Any) -> tuple[int, int] | None:
     return n, round(ms * 10)
 
 
-class WaitOutcomes:
-    """Only publish a partition when both counts and durations reconcile."""
+_DETAIL_KEYS = frozenset(timing_visibility.PROBE_OPS) | {
+    "state_probes",
+    "field_probes",
+    "row_samples",
+    "row_cost",
+}
 
-    def __init__(self) -> None:
-        self.counts: Counter[tuple[str, str]] = Counter()
-        self.tenths: Counter[tuple[str, str]] = Counter()
-        self.conditions: Counter[str] = Counter()
-        self.condition_tenths: Counter[str] = Counter()
-        self.deadlines: dict[str, timing_deadlines.Summary] | None = {}
-        self.probes: dict[str, Counter[str] | None] = {}
-        self.states: dict[str, Counter[str]] | None = {}
-        self.rows: Counter[str] | None = Counter()
-        self.row_cost: Counter[str] | None = Counter()
-        self.invalid = False
+
+@dataclass(slots=True)
+class _Details:
+    """Optional diagnostics. None on a counter denotes persistent damage."""
+
+    conditions: Counter[str] = field(default_factory=Counter)
+    condition_tenths: Counter[str] = field(default_factory=Counter)
+    probes: dict[str, Counter[str] | None] = field(default_factory=dict)
+    states: dict[str, Counter[str]] | None = field(default_factory=dict)
+    rows: Counter[str] | None = field(default_factory=Counter)
+    row_cost: Counter[str] | None = field(default_factory=Counter)
 
     def _merge_probes(self, key: str, values: dict[str, int] | None) -> None:
         # Allocate only for observed metrics. Damage to one family is sticky
@@ -120,7 +125,7 @@ class WaitOutcomes:
         elif (totals := self.probes[key]) is not None:
             totals.update(values)
 
-    def _read_conditions(self, group: dict[str, Any], ok: Any) -> bool:
+    def read_conditions(self, group: dict[str, Any], ok: Any) -> bool:
         # A failed read has no trustworthy observation. Only partition the
         # returned calls, with explicit unknowns for pre-partition journals.
         if ok is None:
@@ -140,6 +145,71 @@ class WaitOutcomes:
             duration += elapsed
         return _sample(ok) == (n, duration)
 
+    def read(self, op: str, group: dict[str, Any], successful: tuple[int, int] | None) -> None:
+        if "visibility_probes" in group or "hidden_probes" in group or "text_probes" in group:
+            # Check even misplaced keys. Otherwise a damaged aggregate
+            # could leave partial totals for a different operation.
+            for key in timing_visibility.PROBE_OPS:
+                if key in group:
+                    probes = group[key]
+                    valid = timing_visibility.read(op, probes, successful, key=key)
+                    self._merge_probes(key, probes if valid else None)
+        if self.states is not None and ("state_probes" in group or "field_probes" in group):
+            if not timing_state.read(self.states, op, group, successful):
+                self.states = None
+        if "row_samples" in group and self.rows is not None:
+            if timing_rows.read(op, group):
+                self.rows.update(group["row_samples"])
+            else:
+                self.rows = None
+        if "row_cost" in group and self.row_cost is not None:
+            if (
+                self.rows is not None
+                and "row_samples" in group
+                and timing_rows.read_cost(group, successful)
+            ):
+                self.row_cost.update(group["row_cost"])
+            else:
+                self.row_cost = None
+
+    def merge(self, sample: _Details) -> None:
+        if sample.conditions:
+            self.conditions.update(sample.conditions)
+            self.condition_tenths.update(sample.condition_tenths)
+        for key, probes in sample.probes.items():
+            self._merge_probes(key, probes)
+        if sample.states is None:
+            self.states = None
+        elif self.states is not None and sample.states:
+            for op, state in sample.states.items():
+                if op not in self.states:
+                    self.states[op] = Counter()
+                self.states[op].update(state)
+        if sample.rows is None:
+            self.rows = None
+        elif self.rows is not None and sample.rows:
+            self.rows.update(sample.rows)
+        if sample.row_cost is None:
+            self.row_cost = None
+        elif self.row_cost is not None and sample.row_cost:
+            self.row_cost.update(sample.row_cost)
+
+
+class WaitOutcomes:
+    """Only publish a partition when both counts and durations reconcile."""
+
+    def __init__(self) -> None:
+        self.counts: Counter[tuple[str, str]] = Counter()
+        self.tenths: Counter[tuple[str, str]] = Counter()
+        self.deadlines: dict[str, timing_deadlines.Summary] | None = {}
+        self.details: _Details | None = None
+        self.invalid = False
+
+    def _details(self) -> _Details:
+        if self.details is None:
+            self.details = _Details()
+        return self.details
+
     def observe(self, event: dict[str, Any]) -> None:
         groups = event.get("by_op")
         if not isinstance(groups, dict) or not groups:
@@ -156,7 +226,7 @@ class WaitOutcomes:
                 self.invalid = True
                 return
             name = op if op in OPERATIONS else "other"
-            if op in _GROUPED and not self._read_conditions(group, parts.get("ok")):
+            if op in _GROUPED and not self._details().read_conditions(group, parts.get("ok")):
                 self.invalid = True
                 return
             if len(parts) == 1 and "ok" in parts:
@@ -204,31 +274,8 @@ class WaitOutcomes:
             if "deadlines" in group and self.deadlines is not None:
                 if not timing_deadlines.read(self.deadlines, op, group["deadlines"], successful):
                     self.deadlines = None
-            if "visibility_probes" in group or "hidden_probes" in group or "text_probes" in group:
-                # Check even misplaced keys. Otherwise a damaged aggregate
-                # could leave partial totals for a different operation.
-                for key in timing_visibility.PROBE_OPS:
-                    if key in group:
-                        probes = group[key]
-                        valid = timing_visibility.read(op, probes, successful, key=key)
-                        self._merge_probes(key, probes if valid else None)
-            if self.states is not None and ("state_probes" in group or "field_probes" in group):
-                if not timing_state.read(self.states, op, group, successful):
-                    self.states = None
-            if "row_samples" in group and self.rows is not None:
-                if timing_rows.read(op, group):
-                    self.rows.update(group["row_samples"])
-                else:
-                    self.rows = None
-            if "row_cost" in group and self.row_cost is not None:
-                if (
-                    self.rows is not None
-                    and "row_samples" in group
-                    and timing_rows.read_cost(group, successful)
-                ):
-                    self.row_cost.update(group["row_cost"])
-                else:
-                    self.row_cost = None
+            if not _DETAIL_KEYS.isdisjoint(group):
+                self._details().read(op, group, successful)
             total_n += n
             total_time += duration
         if _sample({"n": event.get("ops"), "ms": event.get("waited_ms")}) != (total_n, total_time):
@@ -250,26 +297,8 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
             return None
         merged.counts.update(sample.counts)
         merged.tenths.update(sample.tenths)
-        if sample.conditions:
-            merged.conditions.update(sample.conditions)
-            merged.condition_tenths.update(sample.condition_tenths)
-        for key, probes in sample.probes.items():
-            merged._merge_probes(key, probes)
-        if sample.states is None:
-            merged.states = None
-        elif merged.states is not None and sample.states:
-            for op, state in sample.states.items():
-                if op not in merged.states:
-                    merged.states[op] = Counter()
-                merged.states[op].update(state)
-        if sample.rows is None:
-            merged.rows = None
-        elif merged.rows is not None and sample.rows:
-            merged.rows.update(sample.rows)
-        if sample.row_cost is None:
-            merged.row_cost = None
-        elif merged.row_cost is not None and sample.row_cost:
-            merged.row_cost.update(sample.row_cost)
+        if sample.details is not None:
+            merged._details().merge(sample.details)
         if sample.deadlines is None:
             merged.deadlines = None
         elif merged.deadlines is not None:
@@ -281,36 +310,39 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
 def _report(sample: WaitOutcomes) -> dict[str, Any] | None:
     """Project fresh output without updating any input counters."""
     counts, tenths = sample.counts, sample.tenths
-    conditions, condition_tenths = sample.conditions, sample.condition_tenths
-    states = sample.states
-    rows, row_cost, deadlines = sample.rows, sample.row_cost, sample.deadlines
+    details, deadlines = sample.details, sample.deadlines
     if not counts:
         return None
     by_op = {}
+    calls = dict.fromkeys(_OUTCOMES, 0)
+    elapsed = dict.fromkeys(_OUTCOMES, 0)
     for name in sorted({op for op, _ in counts}):
-        by_op[name] = {
-            key: {"n": counts[name, key], "ms": tenths[name, key] / 10} for key in _OUTCOMES
-        }
-    totals = {
-        key: {
-            "n": sum(counts[name, key] for name in by_op),
-            "ms": sum(tenths[name, key] for name in by_op) / 10,
-        }
-        for key in _OUTCOMES
-    }
+        buckets = {}
+        for key in _OUTCOMES:
+            index = name, key
+            n = counts.get(index, 0)
+            duration = tenths.get(index, 0)
+            buckets[key] = {"n": n, "ms": duration / 10}
+            calls[key] += n
+            elapsed[key] += duration
+        by_op[name] = buckets
+    totals = {key: {"n": calls[key], "ms": elapsed[key] / 10} for key in _OUTCOMES}
     result: dict[str, Any] = {**totals, "by_op": by_op}
-    if sample.probes:
+    if details and details.probes:
         for metric, operation in timing_visibility.PROBE_OPS.items():
-            if totals_probes := sample.probes.get(metric):
+            if totals_probes := details.probes.get(metric):
                 result[metric] = timing_visibility.report(totals_probes, counts[operation, "ok"])
-    if states:
+    if details and details.states:
         result["state_probes"] = {
-            op: timing_state.report(state, counts[op, "ok"]) for op, state in sorted(states.items())
+            op: timing_state.report(state, counts[op, "ok"])
+            for op, state in sorted(details.states.items())
         }
-    if rows:
-        result["row_samples"] = timing_rows.report(rows, counts["observe_together", "ok"])
-        if row_cost:
-            result["row_cost"] = timing_rows.cost_report(row_cost, counts["observe_together", "ok"])
+    if details and details.rows:
+        result["row_samples"] = timing_rows.report(details.rows, counts["observe_together", "ok"])
+        if details.row_cost:
+            result["row_cost"] = timing_rows.cost_report(
+                details.row_cost, counts["observe_together", "ok"]
+            )
     if deadlines:
         result["deadlines"] = {
             op: {
@@ -323,9 +355,10 @@ def _report(sample: WaitOutcomes) -> dict[str, Any] | None:
             }
             for op, row in sorted(deadlines.items())
         }
-    if conditions:
+    if details and details.conditions:
         result["together_conditions"] = {
-            key: {"n": conditions[key], "ms": condition_tenths[key] / 10} for key in _CONDITIONS
+            key: {"n": details.conditions[key], "ms": details.condition_tenths[key] / 10}
+            for key in _CONDITIONS
         }
     return result
 
