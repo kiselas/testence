@@ -544,6 +544,11 @@ with durations in milliseconds. Review the numbers before sharing.
   measurement in an older run yields null, even if a pack exists. Inspect
   the status counts. An interrupted or unpaired attempt can suppress the
   whole timing block. See [attempt boundaries](evidence-schema.md#failure-capture-time).
+  The optional `attempt_timing.failure_capture.settle` reports the sum of
+  measured pack settle calls in `ms`, with counts for `settled`,
+  `unconfirmed` and `unmeasured` among saved and failed captures. The
+  block is omitted if none are measured, a sample is inconsistent or the
+  enclosing capture total is unavailable. Never add this to capture time.
 - `polling` appears for the run and each worker. Compare `api_events`
   (including untimed requests) with `api_calls` to see how many calls
   the API client made. During a poll only the first and last calls are

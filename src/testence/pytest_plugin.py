@@ -1678,6 +1678,7 @@ def _failure_pack(
             error=error,
             oracle_diff=state.writer.last_oracle_diff(test_id),
             heal=heal,
+            diagnostics=diagnostics,
         )
         path = str(pack_dir.relative_to(state.writer.run_dir))
         status = "saved"

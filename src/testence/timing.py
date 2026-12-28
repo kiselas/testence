@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ._repeated_steps import RepeatedSteps, render_repeats
-from .timing_attempts import AttemptTimes, render_attempts
+from .timing_attempts import AttemptTimes, render_attempts, render_settle
 from .timing_browser import BrowserReads, browser_row, render_browser
 from .timing_deadlines import ranked as ranked_deadlines
 from .timing_fingerprints import FingerprintReads, render_fingerprints
@@ -417,6 +417,7 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
                 detail += (
                     ", capture unavailable" if duration is None else f", capture {duration:.1f} ms"
                 )
+                detail += render_settle(capture)
         lines.append(
             f"  {_s(row['ms']):>8}  {_s(row['setup'])} / {_s(row['call'])} / {_s(row['teardown'])}"
             f"{detail}, api {_api_line(row)}, waits {_s(row['waited_ms'])}"

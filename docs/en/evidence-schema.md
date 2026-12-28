@@ -275,6 +275,14 @@ two states contribute zero. A missing field in older ledgers represents
 unknown cost. Never infer this value from phase differences or the name
 of an operation. The field has no effect on execution or assurance.
 
+When the pack's own `engine.settle()` returns a boolean, the runner adds
+`failure_capture.settle` with that boolean in `settled` and the duration in
+`duration_ms` rounded to tenths. False means the engine did not confirm
+stability. It cannot identify a timeout on its own. A later error saving
+the pack can leave this measurement on a `failed` capture. An exception
+in the call itself leaves it unmeasured. The duration is already included
+in capture time and may also occur in the attempt's wait ledger.
+
 ## Execution and assurance
 
 Bound assertions must carry all seven fields in the assertion row above,

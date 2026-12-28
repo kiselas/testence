@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -210,6 +211,8 @@ def assemble_pack(
     error: str,
     oracle_diff: list[dict[str, Any]] | None = None,
     heal: Any = None,
+    *,
+    diagnostics: dict[str, Any] | None = None,
 ) -> Path:
     pack_dir = writer.test_dir(test_id) / "pack"
     pack_dir.mkdir(parents=True, exist_ok=True)
@@ -223,7 +226,13 @@ def assemble_pack(
 
     # Let in-flight requests land first: a snapshot taken mid-fetch describes a
     # page that never existed for the user, and that misleads triage.
+    started = time.perf_counter() if diagnostics is not None else 0.0
     settled = engine.settle()
+    if diagnostics is not None and type(settled) is bool:
+        diagnostics["settle"] = {
+            "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+            "settled": settled,
+        }
     try:
         write_section("aria", "aria.txt", engine.aria_snapshot())
     except Exception as exc:  # page may be gone — that fact is evidence too

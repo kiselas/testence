@@ -1,5 +1,11 @@
 # Roadmap
 
+## S8-483 · Settling during failure capture
+
+[Measure the pack's settle call directly](../audits/2026-12-23/playwright-diagnostics/pack-settle.md) and distinguish its
+result from other waits in the attempt. All 85 older reports matched.
+Next run the live two-wait control and compare raw, test and worker costs.
+
 ## S8-482 · Attempt accounting
 
 [All 85 archived runs](../audits/2026-12-23/playwright-diagnostics/attempt-scopes.md) retained the same test and worker reports.

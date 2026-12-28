@@ -53,17 +53,28 @@ class AttemptTimes:
             return
         duration = measured_ms(event.get("duration_ms"))
         capture = None
+        settle = None
         for scope in scopes:
             if scope.active.pop(worker, None) != identity or duration is None:
                 scope.invalid = True
                 continue
             if capture is None:
                 capture = _capture(event, duration)
+                if capture[0] in ("saved", "failed"):
+                    settle = _settle(event["failure_capture"], capture[1])
+                elif (
+                    capture[0] in ("not_requested", "no_engine")
+                    and "settle" in event["failure_capture"]
+                ):
+                    settle = ("invalid_settle", 0)
             status, ms = capture
             scope.completed += 1
             scope.elapsed += duration
             scope.capture_ms += ms
             scope.counts[status] += 1
+            if settle is not None:
+                scope.counts[settle[0]] += 1
+                scope.counts["settle_tenths"] += settle[1]
 
     def row(self, *, complete: bool) -> dict[str, Any] | None:
         if not complete or self.invalid or self.active or not self.completed:
@@ -86,6 +97,18 @@ def _capture(event: dict[str, Any], duration: float) -> tuple[str, float]:
     if status not in ("saved", "failed") or ms is None or ms > duration:
         return "invalid", 0.0
     return status, ms
+
+
+def _settle(capture: dict[str, Any], elapsed: float) -> tuple[str, int] | None:
+    """Only the call made while assembling the pack can supply this measurement."""
+    if "settle" not in capture:
+        return None
+    sample = capture["settle"]
+    if isinstance(sample, dict) and type(sample.get("settled")) is bool:
+        ms = measured_ms(sample.get("duration_ms"))
+        if ms is not None and ms <= elapsed and ms == round(ms, 1):
+            return ("settled" if sample["settled"] else "unconfirmed"), round(ms * 10)
+    return "invalid_settle", 0
 
 
 def attempt_row(groups: Iterable[AttemptTimes], *, complete: bool) -> dict[str, Any] | None:
@@ -111,14 +134,27 @@ def attempt_row(groups: Iterable[AttemptTimes], *, complete: bool) -> dict[str, 
 def _report(
     completed: int, elapsed: float, capture_ms: float, counts: Counter[str]
 ) -> dict[str, Any]:
-    return {
-        "completed": completed,
-        "ms": round(elapsed, 1),
-        "failure_capture": {
-            **{s: counts[s] for s in _STATUSES},
-            "ms": None if counts["invalid"] or counts["missing"] else round(capture_ms, 1),
-        },
-    }
+    capture: dict[str, Any] = {s: counts[s] for s in _STATUSES}
+    capture["ms"] = None if counts["invalid"] or counts["missing"] else round(capture_ms, 1)
+    if "settle_tenths" in counts and not counts["invalid_settle"] and capture["ms"] is not None:
+        measured = counts["settled"] + counts["unconfirmed"]
+        capture["settle"] = {
+            "ms": counts["settle_tenths"] / 10,
+            "settled": counts["settled"],
+            "unconfirmed": counts["unconfirmed"],
+            "unmeasured": counts["saved"] + counts["failed"] - measured,
+        }
+    return {"completed": completed, "ms": round(elapsed, 1), "failure_capture": capture}
+
+
+def render_settle(capture: dict[str, Any]) -> str:
+    if not (sample := capture.get("settle")):
+        return ""
+    return (
+        f", including pack settle {sample['ms']:.1f} ms "
+        f"({sample['settled']} settled, {sample['unconfirmed']} unconfirmed, "
+        f"{sample['unmeasured']} unmeasured)"
+    )
 
 
 def render_attempts(row: dict[str, Any] | None) -> str:
@@ -132,4 +168,5 @@ def render_attempts(row: dict[str, Any] | None) -> str:
         f"{row['completed']} {noun}, {row['ms'] / 1000:.1f} s summed, "
         f"failure capture {time} ({capture['saved']} saved, {capture['failed']} failed, "
         f"{capture['no_engine']} without engine, {capture['missing'] + capture['invalid']} unknown)"
+        f"{render_settle(capture)}"
     )
