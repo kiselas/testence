@@ -322,7 +322,7 @@ def persistence_errors(
     steps: dict[str, dict[str, Any]],
 ) -> dict[str, str]:
     """Resolve links inside a single attempt. Never infer a read from proximity."""
-    from .assurance import READ_ONLY_API_METHODS
+    from .assurance import READ_ONLY_API_METHODS, strict_action_metadata
     from .engine import BUILTIN_ENGINE_TYPES
 
     start = next((e for e in events if e["kind"] == "test.start"), {})
@@ -332,7 +332,8 @@ def persistence_errors(
     positions = {}
     by_id: dict[str, dict[str, Any]] = {}
     opened: dict[str, dict[str, Any]] = {}
-    closed: dict[str, dict[str, Any]] = {}
+    closed: dict[str, tuple[dict[str, Any], dict[str, Any] | None]] = {}
+    last_edge: dict[str, Any] | None = None
     observed = {}
     oracles = {}
     reads: dict[str, list[str]] = {}
@@ -350,6 +351,11 @@ def persistence_errors(
         # make an intervening test-client write safe to ignore.
         if kind == "api.request" and e.get("method") not in READ_ONLY_API_METHODS:
             client_writes.append(pos)
+        # Remember every intervening step, even one with incomplete identity.
+        # Notes and network observations can legitimately occur inside a click.
+        previous_edge = last_edge
+        if kind in ("step.start", "step.end"):
+            last_edge = e
         try:
             if _attempt_identity(e) != identity:
                 continue
@@ -361,11 +367,14 @@ def persistence_errors(
             return dict.fromkeys(rules, "ambiguous event identity")
         by_id[key] = e
         step = e.get("step")
-        if kind in ("step.start", "step.end") and isinstance(step, str):
-            index = opened if kind == "step.start" else closed
-            if step in index:
+        if kind == "step.start" and isinstance(step, str):
+            if step in opened:
                 return dict.fromkeys(rules, "ambiguous action step")
-            index[step] = e
+            opened[step] = e
+        elif kind == "step.end" and isinstance(step, str):
+            if step in closed:
+                return dict.fromkeys(rules, "ambiguous action step")
+            closed[step] = e, previous_edge
         if kind == "assertion" and isinstance(e.get("assertion_id"), str):
             observed[e["assertion_id"]] = e
         if kind == "oracle" and isinstance(e.get("persistence"), dict):
@@ -431,11 +440,12 @@ def persistence_errors(
         if not isinstance(step, str):
             return "missing click ID"
         click = opened.get(step, {})
-        end = closed.get(step, {})
+        end, preceding = closed.get(step, ({}, None))
         op = end.get("operation")
         if (
             click.get("target") != declaration.get("click")
-            or click.get("weakenings")
+            or preceding is not click
+            or not strict_action_metadata(click, end)
             or end.get("status") != "ok"
             or not isinstance(op, dict)
             or op.get("method") != "click"

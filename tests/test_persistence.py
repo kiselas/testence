@@ -132,6 +132,77 @@ def test_preserved_first_poll_is_checked_on_replay(successful, variant, damage):
         assert any("a.stored" in r and "first fresh read" in r for r in reasons)
 
 
+@pytest.mark.parametrize("variant", ["reference", "helper", "delayed", "stable"])
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "missing-flags",
+        "false-flags",
+        "invalid-flags",
+        "closing-flag",
+        "closing-null",
+        "closing-false",
+        "missing-count",
+        "false-count",
+        "float-count",
+        "positive-count",
+        "nested",
+        "empty-end",
+    ],
+)
+def test_save_requires_one_strict_leaf_click(successful, variant, damage):
+    root, events = successful
+    rows = _events(events, variant)
+    header = next(e for e in events if e["kind"] == "run.start")
+    write = next(e for e in rows if e["kind"] == "persistence.write")
+    start, end = [
+        e for e in rows if e["kind"] in ("step.start", "step.end") and e["step"] == write["step"]
+    ]
+    if damage == "missing-flags":
+        del start["weakenings"]
+    elif damage == "false-flags":
+        start["weakenings"] = False
+    elif damage == "invalid-flags":
+        start["weakenings"] = True
+    elif damage == "closing-flag":
+        end["weakenings"] = ["fast-actionability"]
+    elif damage == "closing-null":
+        end["weakenings"] = None
+    elif damage == "closing-false":
+        end["weakenings"] = False
+    elif damage == "missing-count":
+        del end["children"]
+    elif damage == "false-count":
+        end["children"] = False
+    elif damage == "float-count":
+        end["children"] = 0.0
+    elif damage == "positive-count":
+        end["children"] = 1
+    elif damage == "nested":
+        pos = rows.index(end)
+        rows[pos:pos] = [
+            dict(edge, step="s999", target="other", operation={}, depth=1, event_id=f"nested:{i}")
+            for i, edge in enumerate((start, end))
+        ]
+    else:
+        end["weakenings"] = []
+    result = evaluate_attempt(rows, rows[-1])
+    run = LoadedRun.from_events([header, *rows])
+    errors = ui_plan_errors(run, load_plan(root / "plan.json"))
+    assert run.tests[0].status == "passed" and result["required_assertions"] == 2
+    if damage == "empty-end":
+        assert result["assurance"] == run.tests[0].assurance == "verified"
+        assert not errors and result["observed_required_assertions"] == 2
+        return
+    assert result["assurance"] == run.tests[0].assurance == "unverified"
+    assert result["observed_required_assertions"] == 1
+    for reasons in (errors, result["assurance_reasons"]):
+        assert any("a.stored" in r and "missing approved browser click" in r for r in reasons)
+    assert any("a.visible: missing ordered UI action click" in e for e in errors)
+    if damage == "closing-flag":
+        assert result["weakenings"] == ["fast-actionability"]
+
+
 def test_legacy_poll_checks_first_request_without_requiring_new_fields(successful):
     root, events = successful
     rows = _events(events, "delayed")

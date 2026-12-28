@@ -247,6 +247,21 @@ def _same_ui_values(data: Any, reference: dict[str, Any]) -> bool:
     )
 
 
+def strict_action_metadata(start: dict[str, Any], end: dict[str, Any]) -> bool:
+    """Check declared actionability and leaf count on a paired gesture.
+
+    Writers always declare flags on the opening edge. A closing declaration
+    is optional, but cannot contradict it. Callers also check the actual
+    step boundaries, since the reported child count alone is insufficient.
+    """
+    return (
+        start.get("weakenings") == []
+        and ("weakenings" not in end or end["weakenings"] == [])
+        and type(end.get("children")) is int
+        and end["children"] == 0
+    )
+
+
 def ui_steps(
     events: list[dict[str, Any]],
     *,
@@ -520,14 +535,22 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
         digest_errors.append("policy_digest")
 
     reasons: list[str] = []
-    weakenings = sorted(
-        {
-            str(weakening)
-            for event in events
-            if event.get("kind") == "step.start"
-            for weakening in (event.get("weakenings") or ())
-        }
-    )
+    labels: set[str] = set()
+    invalid_flags = False
+    for event in events:
+        if "weakenings" not in event or event.get("kind") not in ("step.start", "step.end"):
+            continue
+        flags = event["weakenings"]
+        if not isinstance(flags, list):
+            invalid_flags = True
+        elif flags:
+            if all(isinstance(flag, str) and flag.strip() for flag in flags):
+                labels.update(flags)
+            else:
+                invalid_flags = True
+    if invalid_flags:
+        reasons.append("invalid step weakenings")
+    weakenings = sorted(labels)
     if weakenings:
         reasons.append("actionability weakened: " + ", ".join(weakenings))
     if not inventory:
@@ -569,7 +592,7 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
     if execution_status in {"aborted", "not_run", "skipped"}:
         assurance = "inconclusive"
         reasons.append(f"execution ended as {execution_status}")
-    elif integrity or unsupported or read_errors or action_writes:
+    elif integrity or unsupported or read_errors or action_writes or invalid_flags:
         assurance = "unverified"
     elif any(event.get("outcome") == "failed" for event in valid_events):
         if duplicates or unknown or binding_errors or digest_errors:

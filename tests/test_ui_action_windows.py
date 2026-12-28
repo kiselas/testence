@@ -293,6 +293,31 @@ def test_approved_gestures_require_complete_leaf_evidence(project, both, method,
     )
 
 
+@pytest.mark.parametrize("method", ["fill", "click"])
+@pytest.mark.parametrize(
+    "flags", [["fast-actionability"], False, "", None, {}, [""], [{"private": "not a label"}]]
+)
+def test_closing_action_flags_cannot_hide_behind_a_clean_start(project, both, method, flags):
+    events = load_run(Path(both["run_dir"]))
+    end = [
+        e
+        for e in events
+        if e["kind"] == "step.end" and e.get("operation", {}).get("method") == method
+    ][-1]
+    end["weakenings"] = flags
+    run = LoadedRun.from_events(events)
+    (test,) = run.tests
+    assert test.status == "passed" and test.assurance == "unverified"
+    if flags == ["fast-actionability"]:
+        assert "actionability weakened: fast-actionability" in test.assurance_reasons
+    else:
+        assert "invalid step weakenings" in test.assurance_reasons
+        assert "not a label" not in str(test.assurance_reasons)
+    errors = ui_plan_errors(run, load_plan(project / "approved.json"))
+    assert any(f"a.two: missing ordered UI action {method}" in e for e in errors)
+    assert not any("a.one:" in e for e in errors)
+
+
 @pytest.mark.parametrize("method", ["click", "fill", "upload", "click_with"])
 def test_client_write_is_detected_inside_a_typed_gesture(project, both, method):
     from testence.assurance import evaluate_attempt

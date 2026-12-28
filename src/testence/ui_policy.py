@@ -7,7 +7,13 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .assurance import READ_ONLY_API_METHODS, UI_CHECKS, attempt_evidence_error, ui_steps
+from .assurance import (
+    READ_ONLY_API_METHODS,
+    UI_CHECKS,
+    attempt_evidence_error,
+    strict_action_metadata,
+    ui_steps,
+)
 from .contracts._validation import known_fields, mapping, text
 from .contracts.plan import PlanSpec
 from .engine import BUILTIN_ENGINE_TYPES
@@ -239,9 +245,7 @@ def _action_index(
                 # A gesture is a leaf. Verify the journal as well as the
                 # count so a nested action cannot pass as its parent.
                 and first == previous_edge
-                and start.get("weakenings") == []
-                and type(e.get("children")) is int
-                and e["children"] == 0
+                and strict_action_metadata(start, e)
             ):
                 actions[
                     e.get("worker"), e.get("test"), e.get("attempt_id"), method, start["target"]
