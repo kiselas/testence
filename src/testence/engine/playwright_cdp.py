@@ -50,6 +50,7 @@ from testence.engine.playwright_wait import (
     is_default_test_id,
     is_field_css,
     is_scan_css,
+    is_scoped_role,
     is_simple_css,
     visible_only,
     wait_text_candidate,
@@ -3419,7 +3420,7 @@ class PlaywrightCdpEngine(Engine):
             elif (
                 main
                 and (target.within is not None or target.kind != "testid")
-                and outcome_snapshot.supports(target)
+                and (outcome_snapshot.supports(target) or is_scoped_role(locator, target))
             ):
                 fingerprint = outcome_snapshot.fingerprint(self._require_page(), locator)
             else:

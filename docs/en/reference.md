@@ -12,6 +12,20 @@ explains it. A test checks that every `ex` step and every command is listed here
 another Target; `nth` picks one of legitimate repeats. Two matches fail a step and are
 named in its message. [Engine capabilities](engine-capabilities.md)
 
+When the scenario names a particular form, scope the button to that form.
+On a long page this can reduce the cost of resolving its accessible name.
+
+```python
+checkout = Target("css", "#checkout")
+save = Target("role", "button", name="Save", within=checkout)
+ex.click(save)
+```
+
+Use `save.describe()` for the action in the reviewed UI plan. Adding a
+scope changes which buttons count as duplicates. Keep page-wide checks
+when the requirement applies to the whole page. A duplicate inside the
+form still fails the click. Check the visible result separately.
+
 ## Steps of `ex`
 
 Every step takes an `intent` (what the user does or sees) and records it.

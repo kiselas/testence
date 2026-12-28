@@ -665,6 +665,7 @@ def test_semantic_snapshots_follow_live_native_matches(browser, target, monkeypa
         Target("css", 'section:has(strong:text-is("Wanted")) h2'),
         Target("css", 'section[data-key="chosen"] > h2'),
         Target("role", "heading", name="Order", within=Target("testid", "chosen")),
+        Target("role", "heading", name="Order", within=Target("css", 'section[data-key="chosen"]')),
         Target("text", "Order", exact=True, within=Target("role", "region", name="Selected")),
     ],
 )
@@ -728,13 +729,106 @@ def test_raw_or_positional_diagnostics_stay_out_of_isolated_scan(browser, target
     assert browser.element_fingerprint(target)["id"] == "current"
 
 
-def test_scoped_diagnostic_never_replays_after_context_loss(browser, monkeypatch):
+@pytest.mark.parametrize("scope", ["#checkout", "section.panel"])
+def test_scoped_role_fingerprint_follows_replacement_after_click(browser, monkeypatch, scope):
+    from playwright.sync_api import Error, Locator
+
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content("""<button id="outside">Save</button>
+        <section id="checkout" class="panel"><button id="before">Save</button></section>
+        <script>
+        window.clicks = 0;
+        document.addEventListener("click", event => {
+            if (!event.isTrusted) return;
+            window.clicks++;
+            const copy = event.target.cloneNode(true);
+            copy.id = 'after';
+            event.target.replaceWith(copy);
+        });
+        </script>""")
+    target = Target("role", "button", name="Save", within=Target("css", scope))
+    browser.click(target)
+    assert page.evaluate("window.clicks") == 1
+    original = Locator.get_attribute
+    reads = []
+
+    def record(locator, attribute, **kwargs):
+        reads.append(attribute)
+        return original(locator, attribute, **kwargs)
+
+    monkeypatch.setattr(Locator, "get_attribute", record)
+    monkeypatch.setattr(
+        Locator, "evaluate_all", lambda *args: pytest.fail("unexpected main-world read")
+    )
+    assert browser.element_fingerprint(target)["id"] == "after"
+    page.locator("#after").evaluate("el => el.after(el.cloneNode(true))")
+    with pytest.raises(Error, match="strict mode violation"):
+        browser.click(target)
+    page.locator("section").evaluate("el => el.replaceChildren()")
+    assert browser.element_fingerprint(target) == {}
+    assert reads == ["data-scan", "data-scan"]
+    assert page.evaluate("window.clicks") == 1
+
+
+@pytest.mark.parametrize(
+    "case", ["raw", "chain", "nested", "nth", "parent-nth", "trace", "version", "frame"]
+)
+def test_scoped_role_fingerprint_fallback(browser, monkeypatch, case):
+    from contextlib import nullcontext
+
+    from testence.engine import outcome_snapshot, playwright_wait
+
+    monkeypatch.setattr(
+        playwright_wait, "_driver_version", "unknown" if case == "version" else "1.62.0"
+    )
+    page = browser.native_page()
+    page.goto("about:blank")
+    html = '<section><button id="inside">Save</button></section>'
+    page.set_content(f"<iframe srcdoc='{html}'></iframe>" if case == "frame" else html)
+    selector = {"raw": "css=section", "chain": "body >> section"}.get(case, "section")
+    scope = Target(
+        "css",
+        selector,
+        nth=0 if case == "parent-nth" else None,
+        within=Target("css", "body") if case == "nested" else None,
+    )
+    target = Target("role", "button", name="Save", within=scope, nth=0 if case == "nth" else None)
+    monkeypatch.setattr(browser, "_tracing", case == "trace")
+    monkeypatch.setattr(outcome_snapshot, "fingerprint", lambda *a: pytest.fail("unexpected scan"))
+    with browser.frame(Target("css", "iframe")) if case == "frame" else nullcontext():
+        assert browser.element_fingerprint(target)["id"] == "inside"
+
+
+def test_scoped_role_scan_requires_the_original_native_chain(browser, monkeypatch):
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    target = Target("role", "button", name="Save", within=Target("css", "#checkout"))
+    locator = browser._locate(target)
+    assert playwright_wait.is_scoped_role(locator, target)
+    assert not playwright_wait.is_scoped_role(browser._locate(SAVE), target)
+    assert not playwright_wait.is_scoped_role(locator.first, target)
+    assert not playwright_wait.is_scoped_role(locator.locator("span"), target)
+    other = Target("role", "button", name="Save", within=Target("css", "#other"))
+    assert not playwright_wait.is_scoped_role(browser._locate(other), target)
+
+
+@pytest.mark.parametrize("scope", [Target("testid", "chosen"), Target("css", "section")])
+def test_scoped_diagnostic_never_replays_after_context_loss(browser, monkeypatch, scope):
     from playwright.sync_api import Locator
+
+    from testence.engine import playwright_wait
 
     page = browser.native_page()
     page.goto("about:blank")
     page.set_content("<section data-testid=chosen><h2 id=current>Order</h2></section>")
-    target = Target("role", "heading", name="Order", within=Target("testid", "chosen"))
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    target = Target("role", "heading", name="Order", within=scope)
     calls = []
 
     def broken(*args, **kwargs):

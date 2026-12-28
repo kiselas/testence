@@ -5,6 +5,8 @@ from inspect import signature
 
 from playwright.sync_api import Locator
 
+from .protocol import Target
+
 try:
     from playwright._repo_version import version as _driver_version
 except ImportError:
@@ -41,6 +43,29 @@ def is_simple_css(locator: Locator, value: str) -> bool:
         and type(locator) is Locator
         and getattr(getattr(locator, "_impl_obj", None), "_selector", None) == value
         and _SIMPLE_CSS.fullmatch(value) is not None
+    )
+
+
+def is_scoped_role(locator: Locator, target: Target) -> bool:
+    """Only nest a native role under one unchanged CSS scope in a diagnostic scan."""
+    scope = target.within
+    if (
+        target.kind != "role"
+        or target.nth is not None
+        or scope is None
+        or scope.kind != "css"
+        or scope.nth is not None
+        or scope.within is not None
+        or _driver_version != "1.62.0"
+        or type(locator) is not Locator
+        or not _SIMPLE_CSS.fullmatch(scope.value)
+    ):
+        return False
+    selector = getattr(getattr(locator, "_impl_obj", None), "_selector", None)
+    return (
+        isinstance(selector, str)
+        and selector.startswith(f"{scope.value} >> internal:role=")
+        and selector.count(">>") == 1
     )
 
 
