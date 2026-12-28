@@ -14,6 +14,10 @@ MODES = (
     "template",
     "create",
     "late",
+    "hidden-link",
+    "replace-link",
+    "reinsert-link",
+    "restore-href",
     "stale",
     "two",
     "wrong",
@@ -43,17 +47,35 @@ def document(mode, caption):
         "disabled": "disabled",
     }.get(mode, "")
     result = f"<button {attr}>{label}</button>" * (2 if mode == "two" else 1)
+    delayed = mode in ("hidden-link", "replace-link", "reinsert-link", "restore-href")
     return f"""<!doctype html><meta charset="utf-8">
-    <a href="/banquets">Банкеты</a>
+    <a href="/banquets" {"hidden" if delayed else ""}>Банкеты</a>
     <main class="banquet-page">{button if mode == "stale" else ""}</main>
     <script>
-    document.querySelector("a").onclick = e => {{
+    let link = document.querySelector("a");
+    link.onclick = e => {{
       e.preventDefault();
       if ({json.dumps(mode)} !== "route") history.pushState({{}}, "", "/banquets");
       document.querySelector("main").innerHTML = {json.dumps(result)};
       if ({json.dumps(mode)} === "late")
         setTimeout(() => {{ document.querySelector('button').disabled=false; }}, 80);
     }};
+    if (link.hidden) setTimeout(() => {{
+      const fault = {json.dumps(mode)};
+      if (fault === "replace-link") {{
+        const clone = link.cloneNode(true);
+        clone.onclick = link.onclick;
+        link.replaceWith(clone);
+        link = clone;
+      }} else if (fault === "reinsert-link") {{
+        link.remove();
+        document.body.prepend(link);
+      }} else if (fault === "restore-href") {{
+        link.removeAttribute("href");
+        link.setAttribute("href", "/banquets");
+      }}
+      link.hidden = false;
+    }}, 160);
     </script>"""
 
 
@@ -62,7 +84,7 @@ def exercise(browser, folder, mode):
     context = browser.new_context(service_workers="block")
     create = mode == "create"
     case, number, caption = (460, 10, "Создать банкет") if create else (442, 8, "Новый шаблон")
-    valid = mode in ("create", "template", "late")
+    valid = mode in ("create", "template", "late", "hidden-link")
     try:
 
         def local(route):
@@ -134,6 +156,8 @@ def exercise(browser, folder, mode):
     assert row["host"] > 0 and row["input_to_button"] >= 0
     if mode == "late":
         assert row["input_to_button"] >= 70
+    if mode == "hidden-link":
+        assert row["match_to_link"] >= 130
 
 
 def main(root):

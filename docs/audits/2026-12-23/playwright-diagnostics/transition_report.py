@@ -5,9 +5,11 @@ import sys
 from math import ceil
 from pathlib import Path
 from statistics import median
+from uuid import UUID
 
 from dashboard_report import samples, targets
 
+from testence.assurance import strict_step_edge
 from testence.evidence import read_serial_ledger
 
 OWNER = (
@@ -40,7 +42,7 @@ def steps(events, expected):
         assert b["case_id"] == f"banquets.ru.core-{case}"
         assert all(type(b[k]) is str and b[k].strip() for k in OWNER)
         for i, event in enumerate((a, b, c, d)):
-            assert type(event["seq"]) is int and not event.get("weakenings")
+            assert type(event["seq"]) is int and strict_step_edge(event)
             assert all(event[k] == b[k] for k in OWNER)
             assert type(event["depth"]) is int and event["depth"] == int(case == 460)
             assert event["kind"] == ("step.end" if i % 2 else "step.start")
@@ -54,8 +56,20 @@ def steps(events, expected):
                 assert (
                     type(event["duration_ms"]) in (int, float) and 0 <= event["duration_ms"] < 1e8
                 )
-        assert a["operation"]["method"] == "click" and a["operation"]["dispatch"] == "not_called"
-        assert b["operation"]["method"] == "click" and b["operation"]["dispatch"] == "returned"
+        assert a["target"] == "css='a[href=\"/banquets\"]'"
+        operation = dict(
+            method="click",
+            producer="testence.dsl.steps.Actions.click",
+            engine_type="testence.engine.playwright_cdp.PlaywrightCdpEngine",
+        )
+        if case == 463:
+            context = a["operation"].get("browser_context")
+            assert isinstance(context, str) and len(context) == 32
+            token = UUID(context)
+            assert token.version == 4 and token.hex == context
+            operation["browser_context"] = context
+        assert a["operation"] == dict(operation, dispatch="not_called")
+        assert b["operation"] == dict(operation, dispatch="returned")
         assert c["target"] == target and c["intent"] == f"expect {target} enabled"
         assert c.get("operation") is None and d.get("operation") is None
         fp = d["fingerprint"]
@@ -68,17 +82,22 @@ def spans(data, dashboard, run, pairs):
     assert set(data) == {"run", "rows", "pending", "errors"} and data["run"] == run
     assert type(data["pending"]) is int and data["pending"] == 0 and data["errors"] == []
     assert type(data["rows"]) is list and len(data["rows"]) == len(pairs)
-    clocks = {r[0]: r for r in dashboard["rows"] if r[3] == 2}
+    menus = [r for r in dashboard["rows"] if r[3] == 2]
+    clocks = {r[0]: r for r in menus}
+    assert len(clocks) == len(menus)
     assert list(clocks) == list(pairs)
     result = []
     for (seq, (case, click, enabled)), row in zip(pairs.items(), data["rows"], strict=True):
         assert type(row) is list
-        left, right, span, tail, hit, read, code, ready = row
+        left, right, span, tail, hit, read, code, ready, matched = row
         assert all(type(v) is int and 0 < v < 2**63 for v in (left, right, span, tail, code))
         assert left == seq and right == seq + 2 and code == (2 if case == 460 else 1)
-        assert all(type(v) in (float, int) for v in (hit, read, ready))
+        assert all(type(v) in (float, int) for v in (hit, read, ready, matched))
         assert 0 <= hit <= ready <= read < 1e8
-        _, owner, rtt, _, _, first, at, sampled, _ = clocks[seq]
+        key, owner, rtt, kind, begin, first, at, sampled, count = clocks[seq]
+        assert all(type(v) is int for v in (key, owner, kind, count)) and count == 1
+        assert all(type(v) in (float, int) for v in (begin, first, at, sampled))
+        assert begin == 0 <= matched <= first <= at
         assert type(rtt) is int and 0 < rtt < 2**63
         assert owner == case and (hit, read) == (at, sampled)
         # 0.1 ms rounding of the two step durations. The span includes their gap.
@@ -94,6 +113,8 @@ def spans(data, dashboard, run, pairs):
                 click=click,
                 enabled=enabled,
                 link_to_input=hit - first,
+                match_to_link=first - matched,
+                match_to_input=hit - matched,
                 input_to_button=ready - hit,
                 link_to_button=ready - first,
                 remaining_min=upper - rtt / 1e6 - 4,

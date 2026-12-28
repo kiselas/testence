@@ -93,7 +93,7 @@ def observe(folder, mode=None, *, transition=False):
                 probe.finish(event.seq, start)
             if (
                 type(values) is list
-                and len(values) == (8 if delayed else 6)
+                and len(values) == (9 if delayed else 6)
                 and all(type(v) in (float, int) and 0 <= v < 1e8 for v in values)
             ):
                 seq = event.seq

@@ -1,5 +1,14 @@
 # Roadmap
 
+## S8-508 · Link presence, geometry and the enabled result
+
+[Six pinned archives](../audits/2026-12-23/playwright-diagnostics/seek-pairs.md)
+show 11 of 35 shorter pre-attempt intervals without a shorter three-step
+path. Eleven other paths improved without a shorter search. The lab records
+the first sampled match separately from geometry. Compare both execution
+orders, p95, total path and driver CPU before changing the lookup schedule.
+The new browser measurement is pending.
+
 ## S8-507 · Reuse UI step boundaries for action review
 
 [Across 22 archived runs](../audits/2026-12-23/playwright-diagnostics/ui-timeline.md)

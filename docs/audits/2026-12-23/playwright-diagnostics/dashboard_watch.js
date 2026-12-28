@@ -10,12 +10,16 @@
   let ready = null;
   let begin = heading ? null : 0;
   let first = null, node = null, hit = null, count = 0, invalid = false;
+  let link = null, matched = null;
   let frame, expire;
   const observer = new MutationObserver(sample);
   function checkRemoved(records) {
+    const tracked = node ?? link;
+    if (!tracked) return;
     for (const record of records) {
+      if (record.type === 'attributes' && record.target === link) invalid = true;
       for (const child of record.removedNodes) {
-        if (child === node || child.contains(node)) invalid = true;
+        if (child === tracked || child.contains(tracked)) invalid = true;
       }
     }
   }
@@ -44,6 +48,17 @@
       : [...document.querySelectorAll(selector)];
     if (matches.length > 1) invalid = true;
     const el = matches[0];
+    if (menu && goal) {
+      // Observe the existing query before its first geometry read. A hidden
+      // link can resolve strictly long before it is usable for input.
+      if (link && el !== link) invalid = true;
+      if (!link && el) {
+        matched = performance.now();
+        link = el;
+        removed.observe(document, {subtree:true, childList:true});
+        removed.observe(link, {attributes:true, attributeFilter:['href']});
+      }
+    }
     if (!el) return null;
     const rect = el.getBoundingClientRect();
     const style = getComputedStyle(el);
@@ -109,6 +124,8 @@
       hit = at;
       removed.disconnect();
       if (goal) {
+        if (link !== el || matched === null) invalid = true;
+        link = null;
         if (button()) invalid = true; // No stale result from a previous transition.
         node = null;
         observer.observe(document, {
@@ -133,7 +150,7 @@
       delete window.__testenceDashboard371;
       if (invalid || count !== 1 || first === null || begin === null) return null;
       const result = [heading ? 1 : 2, begin, first, heading ? read : hit, read, count];
-      if (menu && goal) result.push(goal, ready);
+      if (menu && goal) result.push(goal, ready, matched);
       return result;
     }
   });
