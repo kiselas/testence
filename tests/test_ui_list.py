@@ -258,6 +258,9 @@ def test_review(replay):
         "action",
         "context",
         "count-target",
+        "api-count",
+        "api-inside",
+        "api-instead",
     ],
 )
 def test_false_proof_is_rejected(replay, fault):
@@ -266,6 +269,25 @@ def test_false_proof_is_rejected(replay, fault):
     count = next(e for e in events if e["kind"] == "assertion" and e["assertion_id"] == "count")
     if fault == "missing":
         events.remove(count)
+    if fault == "api-count":
+        count["oracle_kind"] = "api"
+    if fault in ("api-inside", "api-instead"):
+        event = count
+        if fault == "api-instead":
+            event = next(e for e in events if e.get("operation", {}).get("method") == "click")
+        index = events.index(event)
+        write = {
+            k: event[k]
+            for k in ("test", "case_id", "variant_id", "attempt_id", "proof_id", "worker")
+        }
+        write.update(kind="api.request", method="POST", status=201, url="/orders")
+        if fault == "api-instead":
+            assert events[index + 1]["kind"] == "step.end"
+            events[index : index + 2] = [write]
+        else:
+            events.insert(index, write)
+        for i, e in enumerate(events, 1):
+            e["seq"] = i
     if fault in ("expected", "actual"):
         count[fault]["count"] = True
     if fault in ("declared", "count-target"):
@@ -287,3 +309,49 @@ def test_false_proof_is_rejected(replay, fault):
                 else:
                     e["operation"]["browser_context"] = "another"
     assert ui_plan_errors(LoadedRun.from_events(events), plan)
+
+
+def test_counted_scan_counts_before_filters_and_resets_across_documents(browser, monkeypatch):
+    from testence.engine import playwright_wait, row
+    from testence.engine.protocol import RowCheck
+
+    page = browser.native_page()
+    items = list(FIELDS.items()) + [
+        (tag, Target("css", ROW + " " + tag)) for tag in ("b", "i", "em")
+    ]
+    checks = [
+        RowCheck(
+            key,
+            "return",
+            "expect_count" if key == "count" else "expect_text",
+            target,
+            VALUES.get(key, key),
+        )
+        for key, target in items
+    ]
+    children = {t: page.locator(t.value) for _, t in items}
+    document = page.locator("html")
+    query = row.build_scan(page, document, children, checks)
+    with monkeypatch.context() as legacy:
+        legacy.setattr(playwright_wait, "_driver_version", "unknown")
+        reference = row.build_scan(page, document, children, checks)
+    assert "testence_scan=c8" not in str(reference)
+    if playwright_wait._driver_version == "1.62.0":
+        assert "testence_scan=c8" in str(query)
+        assert "testence_scan=d8" not in str(query)
+    good = MARKUP.replace("</article>", "<b>b</b><i>i</i><em>em</em></article>")
+    flags = "row," + ",".join(f"v{i}" for i in range(8))
+    for markup, expected in [
+        (good, flags),
+        (
+            good.replace("<em>", "<em hidden>other</em><em>").replace(
+                "</main>", "<h1 hidden>other</h1></main>"
+            ),
+            "d1,d8," + flags,
+        ),
+        (good.replace("<em>em</em>", ""), flags[:-3]),
+        (good, flags),
+    ]:
+        page.set_content(markup)
+        for scan in (query, reference):
+            assert scan.get_attribute("data-scan", timeout=2000) == expected

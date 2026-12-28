@@ -19,7 +19,7 @@ from testence.engine.protocol import Target
 # need no accumulator. Other scans reset theirs at the start of each query.
 SELECTOR = """(() => {
     const fingerprint = __CURRENT_FINGERPRINT__;
-    let events, count;
+    let events, count, seen, duplicates;
     function queryAll(root, token) {
         if (token === 'ancestors') {
             const result = [];
@@ -32,12 +32,30 @@ SELECTOR = """(() => {
                 result.setAttribute("data-scan", JSON.stringify(fingerprint(root)));
             return [result];
         }
-        if (token === 'start' || token === 'preview') {
+        if (token === 'start' || token === 'preview' || token === 'list') {
             events = [];
+            seen = token === 'list' ? 0 : undefined;
+            duplicates = 0;
             count = token === 'preview' ? 0 : undefined;
             return [];
         }
         if (!events) throw new Error('incomplete outcome scan');
+        if (seen !== undefined) {
+            // Remember only occupied and repeated positions, never elements.
+            if (/^c[0-8]$/.test(token)) {
+                const bit = 1 << Number(token[1]);
+                duplicates |= seen & bit;
+                seen |= bit;
+                return [root];
+            }
+            if (token === 'end') {
+                for (let i = 8; i >= 0; --i)
+                    if (duplicates & (1 << i)) events.unshift('d' + i);
+            } else {
+                const index = token === 'row' ? 0 : /^v[0-7]$/.test(token) ? Number(token[1]) + 1 : -1;
+                if (index < 0 || !(seen & (1 << index))) throw new Error('invalid list marker');
+            }
+        }
         if (token === 'end' || token === 'summary') {
             const result = root.createElement("span");
             const data = count === undefined ? events.join(",") : JSON.stringify([count, events]);

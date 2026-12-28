@@ -9,9 +9,34 @@ import time
 from playwright.sync_api import FrameLocator, Locator, Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from .playwright_wait import visible_only
+from testence.together import counted_list
+
+from .playwright_wait import is_scan_css, visible_only
 from .protocol import RowCheck, Target
 from .rendered_text import rendered_text
+
+
+def _count_in_place(
+    scope: Page | FrameLocator,
+    row: Locator,
+    children: dict[Target, Locator],
+    checks: list[RowCheck],
+) -> bool:
+    # Counting relies on Playwright visiting each unfiltered result exactly once
+    # before the next selector part. Limit this to the tested driver and grammar.
+    if (
+        not any(c.method == "expect_count" for c in checks)
+        or type(scope) is not Page
+        or not 2 <= len(checks) <= 8
+        or not is_scan_css(row, "html")
+        or list(children) != [c.target for c in checks]
+        or not all(is_scan_css(loc, t.value) for t, loc in children.items())
+    ):
+        return False
+    try:
+        return counted_list([dict(target=c.target.describe(), check=c.method) for c in checks])
+    except ValueError:
+        return False
 
 
 def build_scan(
@@ -31,14 +56,21 @@ def build_scan(
         and c.method == "expect_text"
         for c in checks
     )
-    scan = scope.locator("testence_scan=start")
-    for i, element in enumerate((row, *children.values())):
-        scan = scan.or_(element.nth(1).locator(f"testence_scan=d{i}"))
+    inline = _count_in_place(scope, row, children, checks)
+    if inline:
+        scan = scope.locator("testence_scan=list")
+        row = row.locator("testence_scan=c0")
+    else:
+        scan = scope.locator("testence_scan=start")
+        for i, element in enumerate((row, *children.values())):
+            scan = scan.or_(element.nth(1).locator(f"testence_scan=d{i}"))
     parent = row if headings else visible_only(row)
     scan = scan.or_(parent.first.locator("testence_scan=row"))
     buttons = {c.target for c in checks if c.method in ("expect_enabled", "expect_disabled")}
     for i, check in enumerate(checks):
         candidate = children[check.target]
+        if inline:
+            candidate = candidate.locator(f"testence_scan=c{i + 1}")
         if check.method == "expect_text":
             if not check.expected:
                 raise ValueError("missing exact row text")
