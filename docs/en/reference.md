@@ -671,6 +671,18 @@ and their signed sum `delta_ms`. For example, −46.5 ms then +41.7 ms
 gives −4.8 ms combined. Pairs can overlap. Do not sum rows or infer a
 cause or wall time from them. Missing start sequences exclude pairs only.
 
+The optional `step_changes.click_pairs` section shows recurring costs even
+when the two runs have identical timings. It takes adjacent clicks followed
+by a non-click step, both with explicit targets. Within a project, positions
+with matching sanitized labels and operation metadata on both steps form a
+group. A group needs two matched occurrences. `--top` ranks groups by the
+larger of their two combined exclusive totals. Each row splits the totals
+into click and next step and gives one pair of event numbers per run.
+An untyped next step stays untyped. Labels can coincide after redaction.
+Check the sample before inferring which action to investigate. The first
+4,096 distinct keys are retained. `omitted_pairs` counts observations of
+other keys. These sums omit gaps and can include work on parallel workers.
+
 `profile.preparation` groups browser timings by `scope` (`test` or `worker`),
 `phase` and `nested_in`. For example, `page.create`, `page.emulation`,
 `motion.script`, `page.observers` and `trace.start` are already included in

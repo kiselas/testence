@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-503 · Repeated costs after clicks
+
+[Six NextDish comparisons](../audits/2026-12-23/playwright-diagnostics/adjacent-costs.md)
+yielded 45 groups covering 371 pairs each. Prioritize the 23 transitions
+to the enabled template button, then the 44 recurring dialog closes.
+Measure the sum and p95 of the full pair with one click and the original
+assertions. The comparison runs offline. Live validation is pending.
+
 ## S8-502 · Individual Playwright waits during login
 
 [Of 144 logins](../audits/2026-12-23/playwright-diagnostics/native-waits.md), 118 used three calls and 26 used two.

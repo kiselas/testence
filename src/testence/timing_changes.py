@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from dataclasses import dataclass
 from heapq import heappush, heappushpop, nlargest
 from operator import itemgetter
 from typing import Any, NamedTuple
@@ -44,6 +45,13 @@ class _Sample(NamedTuple):
     ticks: int
     method: str | None
     previous: Position | None
+
+    @property
+    def label(self) -> tuple[Any, ...] | None:
+        # Position matching already checked revision, depth and child count.
+        # Across positions require an explicit target and keep method metadata.
+        target = self.signature[4]
+        return self.signature[3:] if target and target.strip() else None
 
 
 def _position_sample(
@@ -206,6 +214,77 @@ def _row(a: _Sample, b: _Sample) -> Event:
     }
 
 
+@dataclass(slots=True)
+class _ClickGroup:
+    sample: tuple[_Sample, _Sample, _Sample, _Sample]
+    count: int = 0
+    click_before: int = 0
+    click_after: int = 0
+    next_before: int = 0
+    next_after: int = 0
+
+    @property
+    def weight(self) -> int:
+        return max(self.click_before + self.next_before, self.click_after + self.next_after)
+
+    def row(self) -> Event:
+        x, y, a, b = self.sample
+        before = self.click_before + self.next_before
+        after = self.click_after + self.next_after
+        return {
+            "count": self.count,
+            "next_method": a.method if a.method in OP_HINTS else None,
+            "click_before_ms": self.click_before / 10,
+            "click_after_ms": self.click_after / 10,
+            "next_before_ms": self.next_before / 10,
+            "next_after_ms": self.next_after / 10,
+            "before_ms": before / 10,
+            "after_ms": after / 10,
+            "delta_ms": (after - before) / 10,
+            "sample": {
+                "before_worker": x.worker,
+                "before_seq": [x.seq, a.seq],
+                "after_worker": y.worker,
+                "after_seq": [y.seq, b.seq],
+            },
+        }
+
+
+class _ClickPairs:
+    """Pool repeated adjacent labels without inferring the purpose of an untyped step."""
+
+    def __init__(self, capacity: int) -> None:
+        self.capacity = capacity
+        self.groups: dict[tuple[Any, ...], _ClickGroup] = {}
+        self.omitted = 0
+
+    def add(self, project: str, x: _Sample, y: _Sample, a: _Sample, b: _Sample) -> None:
+        first, second = x.label, a.label
+        if first is None or second is None:
+            return
+        key = (project, first, second)
+        group = self.groups.get(key)
+        if group is None:
+            if len(self.groups) >= self.capacity:
+                self.omitted += 1
+                return
+            group = self.groups[key] = _ClickGroup((x, y, a, b))
+        group.count += 1
+        group.click_before += x.ticks
+        group.click_after += y.ticks
+        group.next_before += a.ticks
+        group.next_after += b.ticks
+
+    def report(self, result: Event, limit: int) -> None:
+        repeated = [g for g in self.groups.values() if g.count >= 2]
+        if repeated or self.omitted:
+            result["click_pairs"] = {
+                "groups": len(repeated),
+                "omitted_pairs": self.omitted,
+                "rows": [g.row() for g in nlargest(limit, repeated, key=lambda g: g.weight)],
+            }
+
+
 def changes(before: ComparedSteps, after: ComparedSteps, document: Event, limit: int) -> Event:
     result: Event = {
         "before_ok": before.successful,
@@ -228,23 +307,26 @@ def changes(before: ComparedSteps, after: ComparedSteps, document: Event, limit:
     # breaks ties in ledger order without comparing labels or private IDs.
     limit = max(1, limit)
     offsets: list[tuple[int, int, _Sample, _Sample, _Sample, _Sample]] = []
-    result["adjacent"] = result["opposing"] = 0
+    clicks = _ClickPairs(min(before.capacity, after.capacity))
 
     def candidates() -> Iterator[tuple[_Sample, _Sample]]:
         last: dict[str, tuple[Position, _Sample, _Sample]] = {}
+        matched = adjacent = opposing = 0
         for key, a in before.samples.items():
             b = after.samples.get(key)
             if a is None or b is None or a.line != b.line or a.signature != b.signature:
                 continue
-            result["matched"] += 1
+            matched += 1
             prior = last.get(a.worker)
             if prior is not None and a.previous == b.previous == prior[0]:
-                result["adjacent"] += 1
+                adjacent += 1
                 _, x, y = prior
+                if x.method == "click" and a.method != "click":
+                    clicks.add(key[0], x, y, a, b)
                 left, right = y.ticks - x.ticks, b.ticks - a.ticks
                 if left * right < 0:
-                    result["opposing"] += 1
-                    entry = (min(abs(left), abs(right)), -result["matched"], x, y, a, b)
+                    opposing += 1
+                    entry = (min(abs(left), abs(right)), -matched, x, y, a, b)
                     if len(offsets) < limit:
                         heappush(offsets, entry)
                     else:
@@ -252,6 +334,7 @@ def changes(before: ComparedSteps, after: ComparedSteps, document: Event, limit:
             last[a.worker] = (key, a, b)
             if a.ticks != b.ticks:
                 yield a, b
+        result.update(matched=matched, adjacent=adjacent, opposing=opposing)
 
     for a, b in nlargest(limit, candidates(), key=lambda pair: abs(pair[1].ticks - pair[0].ticks)):
         result["rows"].append(_row(a, b))
@@ -264,6 +347,7 @@ def changes(before: ComparedSteps, after: ComparedSteps, document: Event, limit:
         }
         for offset, _, x, y, a, b in sorted(offsets, reverse=True)
     ]
+    clicks.report(result, limit)
     return result
 
 
@@ -294,5 +378,23 @@ def render_changes(report: Event, top: int) -> list[str]:
                 f"{b['method'] or 'step'} line {b['source_line']} {b['delta_ms']:+.1f} ms  "
                 f"step.end {a['before_worker']} seq={a['before_seq']},{b['before_seq']} -> "
                 f"{a['after_worker']} seq={a['after_seq']},{b['after_seq']}"
+            )
+    if clicks := report.get("click_pairs"):
+        lines.append(
+            f"Repeated click pairs ({clicks['groups']} groups, "
+            f"{clicks['omitted_pairs']} pairs over capacity). Exclusive totals by label."
+        )
+        for row in clicks["rows"][:top]:
+            sample = row["sample"]
+            x, a_seq = sample["before_seq"]
+            y, b_seq = sample["after_seq"]
+            lines.append(
+                f"  {row['count']}x click {row['click_before_ms']:.1f} -> "
+                f"{row['click_after_ms']:.1f} ms then {row['next_method'] or 'step'} "
+                f"{row['next_before_ms']:.1f} -> {row['next_after_ms']:.1f} ms  "
+                f"combined {row['before_ms']:.1f} -> {row['after_ms']:.1f} ms "
+                f"({row['delta_ms']:+.1f} ms)  sample step.end "
+                f"{sample['before_worker']} seq={x},{a_seq} -> "
+                f"{sample['after_worker']} seq={y},{b_seq}"
             )
     return lines
