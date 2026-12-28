@@ -144,3 +144,95 @@ def test_router_probes_separate_fallback_from_initial_and_client_routes(ex, brow
         ("goto", None),
         ("open(navigate)", "mutation"),
     ]
+
+
+@pytest.mark.parametrize("operation", ["open", "navigate"])
+@pytest.mark.parametrize("route", ["/next?id=2#tab", "?id=3", "", "//inner"])
+def test_spa_route_keeps_the_application_prefix(ex, browser, server, monkeypatch, operation, route):
+    base = server + "/app"
+    monkeypatch.setattr(browser, "base_url", base)
+    ex.goto("/first")
+    ex.expect_text(ROOT, "route /app/first")
+    loads = browser.eval_js("window.__loads")
+    if operation == "open":
+        assert ex.open(route) == "navigate"
+    else:
+        assert ex.navigate(route) is True
+    expected = "/app" + route.partition("?")[0]
+    ex.expect_text(ROOT, "route " + expected)
+    assert browser.eval_js("document.getElementById('root').innerText") == "route " + expected
+    assert browser.eval_js("location.href") == base + route
+    assert browser.eval_js("window.__loads") == loads
+
+
+@pytest.mark.parametrize("delay", [0, 501])
+def test_mutation_must_arrive_inside_the_original_window(ex, browser, delay):
+    ex.goto("/r/before")
+    ex.expect_text(ROOT, "route /r/before")
+    loads = browser.eval_js("window.__loads")
+    # Advance only the in-page observation clock during the synchronous
+    # handler. The real timer has no chance to run before this mutation.
+    browser.eval_js(
+        """() => {
+            const now = performance.now.bind(performance);
+            let extra = 0;
+            performance.now = () => now() + extra;
+            addEventListener('popstate', () => { extra = __DELAY__; }, {once: true});
+        }""".replace("__DELAY__", str(delay))
+    )
+    assert ex.open("/r/after") == ("goto" if delay else "navigate")
+    ex.expect_text(ROOT, "route /r/after")
+    assert browser.eval_js("window.__loads") == loads + int(bool(delay))
+    probes = [w["router_probe"] for w in browser.wait_ledger() if w["op"] == "open(navigate)"]
+    assert probes == ["fallback" if delay else "mutation"]
+
+
+def test_async_router_wakes_observer_once_and_releases_timer(ex, browser):
+    ex.goto("/s/start")
+    ex.expect_text(ROOT, "static /s/start")
+    browser.eval_js(
+        """() => {
+            window.stats = {events: 0, disconnected: 0, cleared: 0};
+            const later = window.setTimeout.bind(window);
+            const cancel = window.clearTimeout.bind(window);
+            let timer;
+            window.setTimeout = (fn, delay) => {
+                if (delay === 500) timer = later(fn, delay);
+                else return later(fn, delay);
+                return timer;
+            };
+            window.clearTimeout = id => {
+                if (id === timer) stats.cleared++;
+                cancel(id);
+            };
+            window.MutationObserver = class extends MutationObserver {
+                disconnect() { stats.disconnected++; super.disconnect(); }
+            };
+            addEventListener('popstate', () => {
+                stats.events++;
+                later(() => { document.querySelector('#root').textContent = 'async ' + location.pathname; }, 8);
+            });
+        }"""
+    )
+    assert ex.open("/r/async") == "navigate"
+    assert browser.eval_js("window.stats") == {"events": 1, "disconnected": 1, "cleared": 1}
+    ex.expect_text(ROOT, "async /r/async")
+
+
+def test_push_failure_disconnects_and_does_not_load_again(ex, browser):
+    ex.goto("/r/start")
+    ex.expect_text(ROOT, "route /r/start")
+    browser.eval_js(
+        """() => {
+            window.stats = {push: 0, disconnected: 0};
+            window.MutationObserver = class extends MutationObserver {
+                disconnect() { stats.disconnected++; super.disconnect(); }
+            };
+            history.pushState = () => { stats.push++; throw new Error('push refused'); };
+        }"""
+    )
+    with pytest.raises(AssertionError, match="push refused"):
+        ex.open("/r/unreachable")
+    assert browser.eval_js("window.stats") == {"push": 1, "disconnected": 1}
+    ex.expect_text(ROOT, "route /r/start")
+    assert [w["op"] for w in browser.wait_ledger()].count("goto") == 1

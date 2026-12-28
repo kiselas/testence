@@ -4,55 +4,128 @@ import json
 
 from playwright.sync_api import FrameLocator, Locator, Page
 
+from testence.engine.playwright_wait import page_selector
 from testence.engine.protocol import Target
+
+# json.dumps(..., ensure_ascii=False) constructs an encoder on every call.
+# Reuse only the configuration. Never retain a label, selector or DOM result.
+_encode_text = json.JSONEncoder(ensure_ascii=False).encode
 
 # Playwright's has_text reads text content, including hidden descendants.
 # Keep that matcher, then require laid-out text on the same scoped locator.
 # For collections, ambiguity must be checked before discarding hidden text.
 # The expected value is selector data, never interpolated into the script.
 SELECTOR = r"""(() => {
-    function painted(node, checked) {
-        // A bare text node inherits visibility from its slot in the flat tree.
-        const el = node.nodeType === Node.TEXT_NODE
-            ? node.assignedSlot || node.parentElement || node.parentNode?.host : node;
+    // Named form controls can shadow traversal properties. Keep only the
+    // native getters, never a document, computed style or resolved node.
+    const getter = (type, key) => Object.getOwnPropertyDescriptor(type.prototype, key).get;
+    const parentOf = getter(Node, 'parentNode');
+    const slotOf = getter(Element, 'assignedSlot');
+    const firstOf = getter(Node, 'firstChild');
+    const nextOf = getter(Node, 'nextSibling');
+    const shadowOf = getter(Element, 'shadowRoot');
+    const contentOf = getter(Node, 'textContent');
+    const renderedOf = getter(HTMLElement, 'innerText');
+
+    // At a soft wrap the browser may give a single space no ink box.
+    // Prove the line change on the two neighbours in this very sample.
+    function wrappedSpace(node, style, sample) {
+        const parent = node.parentElement;
+        const left = node.previousSibling, right = node.nextSibling;
+        if (!(parent instanceof HTMLElement) || !left || !right || node.assignedSlot ||
+                shadowOf.call(parent) ||
+                style.writingMode !== 'horizontal-tb' || !(parseFloat(style.fontSize) > 0) ||
+                style.textWrapMode === 'nowrap')
+            return false;
+        // Moving a word down with CSS is not evidence of a line break.
+        for (const word of [left, right]) {
+            if (word.nodeType === Node.TEXT_NODE) continue;
+            if (word.nodeType !== Node.ELEMENT_NODE) return false;
+            const css = getComputedStyle(word);
+            if (css.display !== 'inline' || css.position !== 'static' ||
+                    css.verticalAlign !== 'baseline') return false;
+        }
+        const range = sample.range;
+        range.selectNodeContents(left);
+        const before = range.getClientRects();
+        range.selectNodeContents(right);
+        const after = range.getClientRects();
+        const a = before[before.length - 1], b = after[0];
+        if (!a || !b || !(a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0) ||
+                a.top + a.height / 2 >= b.top || a.bottom > b.top + b.height / 2)
+            return false;
+        // Require independent rendered spelling too. Layout alone could
+        // describe two blocks. Never recover a hidden or substituted space.
+        if (sample.wrapParent !== parent) {
+            sample.wrapParent = parent;
+            sample.wrapMatch = renderedOf.call(parent).trim() === contentOf.call(parent).trim();
+        }
+        return sample.wrapMatch;
+    }
+
+    function painted(node, sample) {
+        const text = node.nodeType === Node.TEXT_NODE;
+        const parent = text ? node.assignedSlot || node.parentNode : node;
+        const el = parent instanceof ShadowRoot ? parent.host : parent;
         const style = el && getComputedStyle(el);
         if (style && style.visibility !== 'visible') return false;
-        for (let p = el; p; p = p.assignedSlot || p.parentNode || p.host) {
-            if (p.nodeType !== Node.ELEMENT_NODE || checked?.has(p)) continue;
-            if ((p === el ? style : getComputedStyle(p)).opacity === '0') return false;
-            checked?.add(p);
+        const slot = text && node.assignedSlot;
+        let crossedRoot = false;
+        // Only a real shadow root can lead back to a host. A document
+        // may expose a named form as document.host and create a cycle.
+        for (let p = slot || el; p instanceof Element; ) {
+            // Share only the verified opacity chain from this exact root up.
+            // Each descendant keeps its own visibility, slot and range checks.
+            if (sample && p === sample.root) {
+                if (sample.clear && p !== slot) break;
+                crossedRoot = true;
+            }
+            const current = p === el ? style : getComputedStyle(p);
+            if (current.opacity === '0' || (p === slot && current.visibility !== 'visible')) return false;
+            const next = slotOf.call(p) || parentOf.call(p);
+            p = next instanceof ShadowRoot ? next.host : next;
         }
-        const range = document.createRange();
-        if (node.nodeType === Node.TEXT_NODE) range.selectNodeContents(node);
+        if (crossedRoot) sample.clear = true;
+        const range = sample ? sample.range : document.createRange();
+        if (text) range.selectNodeContents(node);
         else range.selectNode(node);
-        return Array.from(range.getClientRects()).some(r => r.width > 0 && r.height > 0);
+        const rects = range.getClientRects();
+        for (let i = 0; i < rects.length; ++i) {
+            const r = rects[i];
+            if (r.width > 0 && r.height > 0) return true;
+        }
+        return !!(text && sample && node.data === ' ' && wrappedSpace(node, style, sample));
     }
     function collect(node, fragments, needle) {
         if (node.nodeType === Node.TEXT_NODE) {
             const value = node.data;
             // A whole substring in one rendered node suffices. Capital sigma
             // can lowercase differently when adjacent fragments are joined.
-            if (needle && !value.includes('\u03a3') && normalize(value).includes(needle)
-                    && painted(node)) return true;
+            if (needle && !value.includes('\u03a3') && normalize(value).includes(needle))
+                return painted(node);
             fragments.push(node);
             return false;
         }
-        if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.DOCUMENT_FRAGMENT_NODE)
+        if (!(node instanceof Element) && node.nodeType !== Node.DOCUMENT_FRAGMENT_NODE)
             return false;
         if (['STYLE','SCRIPT','NOSCRIPT'].includes(node.nodeName)) return false;
         if (node.nodeName === 'INPUT' && ['button','submit','reset'].includes(node.type)) {
             fragments.push(node);
             return false;
         }
-        // Read distributed children in slot order, excluding unused fallback
-        // content and light DOM nodes that did not get a slot.
-        if (node.shadowRoot) return collect(node.shadowRoot, fragments, needle);
-        let children = node.childNodes;
-        if (node.nodeName === 'SLOT' && node.assignedNodes) {
+        // Traverse the flat tree. Unassigned light DOM and unused slot
+        // fallback text are not evidence of a rendered result.
+        const shadow = node instanceof Element && shadowOf.call(node);
+        if (shadow) return collect(shadow, fragments, needle);
+        if (node instanceof HTMLSlotElement) {
             const assigned = node.assignedNodes();
-            if (assigned.length) children = assigned;
+            if (assigned.length) {
+                for (const child of assigned)
+                    if (collect(child, fragments, needle)) return true;
+                return false;
+            }
         }
-        for (const child of children)
+        for (let child = firstOf.call(node); child; child = nextOf.call(child))
             if (collect(child, fragments, needle)) return true;
         return false;
     }
@@ -75,22 +148,37 @@ SELECTOR = r"""(() => {
             depth = next;
             return root;
         }
-        if (root.nodeType !== Node.ELEMENT_NODE) return null;
+        if (!(root instanceof Element)) return null;
         const expected = JSON.parse(token.slice(1));
+        const exact = token[0] === 'x';
+        const child = firstOf.call(root);
+        // A single literal needs neither fragment collection nor concatenation.
+        // Leave shadow content and non-text sources on the complete traversal.
+        if (exact && child && child.nodeType === Node.TEXT_NODE && !child.nextSibling
+                && !shadowOf.call(root) && !['STYLE','SCRIPT','NOSCRIPT','INPUT'].includes(root.nodeName)) {
+            const value = child.data.trim();
+            return value === expected.trim() && (!value || painted(child)) ? root : null;
+        }
         const fragments = [];
-        const needle = token[0] === 'x' ? '' : normalize(expected);
+        const needle = exact ? '' : normalize(expected);
         if (collect(root, fragments, needle)) return root;
-        // Only skip repeated opacity reads within this synchronous query.
-        // Keep walking past checked nodes: a higher ancestor may be transparent.
-        const checked = fragments.length > 1 ? new Set() : null;
         const parts = [];
-        for (const node of fragments) {
-            if (node.nodeType === Node.TEXT_NODE) {
-                if (!node.data.trim() || painted(node, checked)) parts.push(node.data);
-            } else if (painted(node, checked)) parts.push(node.value);
+        // Only this synchronous sample owns the range. Even a whitespace-only
+        // separator can originate in a hidden node between two visible words.
+        let start = 0, end = fragments.length;
+        while (start < end && fragments[start].nodeType === Node.TEXT_NODE
+                && !fragments[start].data.trim()) ++start;
+        while (end > start && fragments[end-1].nodeType === Node.TEXT_NODE
+                && !fragments[end-1].data.trim()) --end;
+        const sample = end - start > 1
+            ? {root, range: document.createRange(), clear: false} : null;
+        for (let i = start; i < end; ++i) {
+            const node = fragments[i];
+            if (painted(node, sample))
+                parts.push(node.nodeType === Node.TEXT_NODE ? node.data : node.value);
         }
         const actual = parts.join('');
-        const matches = token[0] === 'x'
+        const matches = exact
             ? actual.trim() === expected.trim()
             : normalize(actual).includes(needle);
         return matches ? root : null;
@@ -121,7 +209,7 @@ SELECTOR = r"""(() => {
 
 def rendered_text(text: str, exact: bool) -> str:
     mode = "x" if exact else "s"
-    return f"testence_rendered={mode}{json.dumps(text, ensure_ascii=False)}"
+    return f"testence_rendered={mode}{_encode_text(text)}"
 
 
 def text_collection(
@@ -139,7 +227,15 @@ def text_collection(
             break
         target = target.within
     mode = "x" if exact else "s"
-    finish = f"testence_rendered=f{mode}{json.dumps(text, ensure_ascii=False)}"
+    finish = f"testence_rendered=f{mode}{_encode_text(text)}"
+    selector = page_selector(scope, candidates)
+    if type(selector) is str:
+        # Match both native or_ calls, including the second level of
+        # JSON quoting around the final rendered-text predicate.
+        add = json.dumps(f"{selector} >> testence_rendered=add")
+        return scope.locator(
+            f"testence_rendered=start >> internal:or={add} >> internal:or={json.dumps(finish)}"
+        )
     return (
         scope.locator("testence_rendered=start")
         .or_(candidates.locator("testence_rendered=add"))

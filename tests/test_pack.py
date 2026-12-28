@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ from testence.evidence.sanitize import RedactionPolicy
 from testence.identity import TestIdentity as Identity
 from testence.identity import proof_id
 from testence.triage import assemble_pack
+from testence.triage import history as pack_history
 from testence.triage.heal import HealProposal
 
 
@@ -85,6 +87,48 @@ def test_triage_opens_with_the_failure_and_ends_with_the_judge(tmp_path):
     assert "screenshot.png" not in person and "heal.json" not in person
     assert judge.startswith("You are the judge for a failed browser test.")
     assert "You are the judge" not in person
+
+
+def test_summary_counts_only_the_capture_written_before_screenshot(tmp_path):
+    class LiveLogs(FakeEngine):
+        capture_screenshots = True
+
+        def __init__(self):
+            super().__init__()
+            self.network = super().network_log()
+            self.console = super().console_log()
+            self.reads = []
+
+        def network_log(self):
+            self.reads.append("network")
+            return list(self.network)
+
+        def console_log(self):
+            self.reads.append("console")
+            return list(self.console)
+
+        def screenshot(self, path):
+            super().screenshot(path)
+            self.network[0].status = 503
+            self.network.append(NetRecord("GET", "/api/late", 500, 0.0, 3.0))
+            self.console[0]["level"] = "warning"
+            self.console.append({"level": "error", "text": "late event"})
+            self.console.append({"level": "error", "text": "another late event"})
+
+    engine = LiveLogs()
+    with EvidenceWriter(tmp_path, worker="") as writer:
+        pack = assemble_pack(engine, writer, "test_logs", error="original failure")
+    assert len(engine.network) == len(engine.console) == 3
+    assert engine.reads == ["network", "console"]
+    lines = (pack / "network.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["status"] for line in lines] == [200, 500]
+    assert (pack / "console.txt").read_text(
+        encoding="utf-8"
+    ) == "[error] TypeError: x is not a function"
+    triage = (pack / "TRIAGE.md").read_text(encoding="utf-8")
+    assert "`network.jsonl`: 2 request(s) to the API, 1 failed" in triage
+    assert "`console.txt`: 1 error(s)" in triage
+    assert "original failure" in triage
 
 
 def test_pack_contains_every_section_an_agent_needs(tmp_path):
@@ -347,11 +391,114 @@ def test_history_budgets_keep_valid_json_and_report_omissions(tmp_path, mode):
     validate_document(history, "pack-events.schema.json")
     assert estimate_tokens(raw) <= budgets_for("events")
     assert history["status"] == "partial"
+    triage = (pack / "TRIAGE.md").read_text(encoding="utf-8").split("## For an agent")[0]
+    assert "every step" not in triage
+    assert "`status`" in triage and "`omitted`" in triage
     assert history["events"][-1]["event"]["step"] == f"s{count - 1}"
     if mode == "source":
         assert history["omitted"]["source_prefix_bytes"] > 0
     else:
         assert history["omitted"]["events"] > 0
+
+
+@pytest.mark.parametrize(
+    "available,matched,keep",
+    [
+        (0, 0, 0),
+        (1, 1, 0),
+        (9, 9, 9),
+        (16, 16, 15),
+        (17, 17, 17),
+        (64, 64, 64),
+        (64, 64, 63),
+        (64, 64, 55),
+        (64, 64, 54),
+        (64, 114, 15),
+        (64, 114, 14),
+        (64, 407, 11),
+    ],
+)
+def test_history_keeps_exact_maximal_suffix_at_budget_boundary(
+    tmp_path, monkeypatch, available, matched, keep
+):
+    from testence.evidence import estimate_tokens
+
+    source = deque()
+    records = []
+    for i in range(matched - available, matched):
+        event = {"kind": "step.start", "step": f"s{i}", "intent": 'План "Зал"\n🍽' * (1 + i % 4)}
+        line = json.dumps(event).encode() + b"\n"
+        source.append((i * 1000, line, event))
+        records.append(
+            dict(
+                offset=i * 1000,
+                bytes=len(line),
+                sha256=hashlib.sha256(line).hexdigest(),
+                event=event,
+            )
+        )
+
+    def reference(n):
+        result = {
+            "status": "partial" if matched > n else "complete",
+            "omitted": {"events": matched - n},
+            "events": records[len(records) - n :],
+        }
+        return json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+    expected = reference(keep)
+    budget = estimate_tokens(expected)
+    if keep < available:
+        assert estimate_tokens(reference(keep + 1)) > budget
+    monkeypatch.setattr(pack_history, "budgets_for", lambda section: budget)
+    document = {"status": "complete", "omitted": {"events": 0}, "events": []}
+    with EvidenceWriter(tmp_path, worker="") as writer:
+        actual = pack_history._bounded_history(writer, document, source, matched)
+    assert actual == expected
+
+
+def test_long_history_checks_early_damage_and_only_projects_recent_matches(tmp_path, monkeypatch):
+    with EvidenceWriter(tmp_path, worker="gw1") as writer:
+        _bind_history(writer)
+        for index in range(120):
+            writer.emit("step.start", test="test_toggle", step=f"s{index}", intent="Щ" * 800)
+        writer.emit("step.end", test="test_other", step="foreign", status="ok")
+        raw = b'{"v":"testence/2","test":"test_toggle","kind":[]}\n' + writer.path.read_bytes()
+        checkpoint = {
+            "path": writer.path.name,
+            "bytes": len(raw),
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        }
+        monkeypatch.setattr(writer, "ledger_checkpoint", lambda: checkpoint)
+        original = Path.open
+
+        def with_damage(path, mode="r", *args, **kwargs):
+            if path == writer.path and mode == "rb":
+                return io.BytesIO(raw)
+            return original(path, mode, *args, **kwargs)
+
+        projected = []
+        sanitize = writer.sanitized
+
+        def count_projection(value, **kwargs):
+            if isinstance(value, dict) and value.get("kind") == "step.start":
+                projected.append(value["step"])
+            return sanitize(value, **kwargs)
+
+        monkeypatch.setattr(Path, "open", with_damage)
+        monkeypatch.setattr(writer, "sanitized", count_projection)
+        pack = assemble_pack(FakeEngine(), writer, "test_toggle", error="original failure")
+    doc = loads_document((pack / "events.json").read_bytes())
+    validate_document(doc, "pack-events.schema.json")
+    assert doc["status"] == "partial" and doc["omitted"]["invalid_records"] == 1
+    n = len(doc["events"])
+    assert 0 < n < 16
+    assert doc["omitted"]["events"] == 120 - n
+    assert [r["event"]["step"] for r in doc["events"]] == [f"s{i}" for i in range(120 - n, 120)]
+    assert projected == [f"s{i}" for i in range(119, 103, -1)]
+    for record in doc["events"]:
+        line = raw[record["offset"] : record["offset"] + record["bytes"]]
+        assert hashlib.sha256(line).hexdigest() == record["sha256"]
 
 
 @pytest.mark.parametrize("damage", ["missing", "shortened", "changed", "corrupt-record"])

@@ -623,6 +623,14 @@ Shell is a separate build. Before adopting it for a suite, check the same
 reviewed plan, negative controls, permissions, session isolation and
 recordings. Keep visual baselines separate. The default remains `chromium`.
 
+For fully bound runs, compare each pair with
+`testence inspect runs/SECOND --compare-all runs/FIRST`. Verify known
+control failures even when the report shows no changes. In the
+[1,000-variant experiment](../audits/2026-12-23/playwright-diagnostics/scale.md)
+every variant opened a fresh page. For your own suite, measure the share
+of time spent creating pages and waiting for the application. The overall
+savings depend on that mix.
+
 For long scenarios on one page, measure immediate and delayed writes
 separately. An earlier UI confirmation can move the first independent
 read ahead of the write becoming visible. Run

@@ -39,8 +39,19 @@ def tick():
     return time.monotonic_ns() / 1e6
 
 
+class InvoiceServer(LoopbackHTTPServer):
+    args: argparse.Namespace
+    form: str
+    revisions: Counter[str]
+    controls: bool
+    barrier: threading.Barrier
+    posts: list[dict[str, int | float]]
+
+
 class TimedOrders(Orders):
     """Keep control pauses outside the state lock shared by all requests."""
+
+    server: InvoiceServer
 
     def do_POST(self):
         entered = tick()
@@ -275,7 +286,7 @@ def validate_variant(number, events, args):
             started = None
             click_step = None
             oracle = None
-    expected = []
+    expected: list[str | tuple[str, str, str]] = []
     for i in range(1, last + 1):
         fault = args.mode if i == last else "healthy"
         expected.extend(("fill", "click"))
@@ -319,7 +330,7 @@ def validate(root, run_id, args):
     assert assurance == {status: args.cases}
     numbers = {hashlib.sha256(str(i).encode()).hexdigest(): i for i in range(args.cases)}
     grouped = defaultdict(list)
-    variants = {}
+    variants: dict[int, str] = {}
     for event in run.events:
         if "number" in event.get("parameters", {}):
             n = numbers[event["parameters"]["number"]]
@@ -329,7 +340,7 @@ def validate(root, run_id, args):
     samples = []
     fingerprints = {}
     assertions = {}
-    errors = Counter()
+    errors: Counter[str] = Counter()
     workers = {}
     for n, events in grouped.items():
         if args.timeline:
@@ -468,6 +479,16 @@ def scope_invoice(form: str, test: str, scope: str) -> tuple[str, str]:
     """Vary the outcome locators without changing any action or bound assertion."""
     if scope == "page":
         return form, test
+    if scope == "css":
+        # Vary only the three alternatives. Keep the saved test ID in the
+        # following exact assertion and its reviewed plan binding.
+        original = 'outcomes={"ok":saved,"invalid":Target("testid","rejected"),"failed":Target("testid","failed")}'
+        if test.count(original) != 1:
+            raise ValueError("the outcome alternatives changed")
+        return form, test.replace(
+            original,
+            """outcomes={"ok":Target("css",f'[data-testid="saved-{i}"]'),"invalid":Target("css",'[data-testid="rejected"]'),"failed":Target("css",'[data-testid="failed"]')}""",
+        )
     if scope == "mixed":
         marker = 'data-testid="failed" hidden'
         locator = 'Target("testid","failed")'
@@ -502,7 +523,7 @@ def scope_invoice(form: str, test: str, scope: str) -> tuple[str, str]:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--steps", type=int, default=20)
-    parser.add_argument("--scope", choices=("page", "mixed", "frame"), default="page")
+    parser.add_argument("--scope", choices=("page", "mixed", "frame", "css"), default="page")
     parser.add_argument("--cases", type=int, default=12)
     parser.add_argument("--mode", choices=("healthy", "tax", "lost", "conflict"), default="healthy")
     parser.add_argument("--source", type=Path, default=ROOT / "src")
@@ -539,7 +560,7 @@ def main():
     args.save_delays = ()
     args.stale_reads = 0
     args.out.mkdir(parents=True, exist_ok=False)
-    with LoopbackHTTPServer(("127.0.0.1", 0), TimedOrders if args.timeline else Orders) as server:
+    with InvoiceServer(("127.0.0.1", 0), TimedOrders if args.timeline else Orders) as server:
         server.args = args
         if args.timeline:
             server.posts = args.posts

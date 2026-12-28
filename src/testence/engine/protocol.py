@@ -14,6 +14,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, ContextManager, Literal, Protocol, runtime_checkable
 
+from testence._network_json import network_json
+
+from ._fingerprint import FingerprintFailure
 from .ws_match import WsMatch
 
 #: How a Target may address an element. Order reflects preference: semantics first,
@@ -69,7 +72,7 @@ class Target:
         return result
 
 
-class FingerprintIssue(dict[str, Any]):
+class FingerprintIssue(FingerprintFailure):
     """An empty diagnostic carrying a reason for this call only.
 
     Existing engine clients still see an empty mapping. Never carry the
@@ -77,8 +80,14 @@ class FingerprintIssue(dict[str, Any]):
     """
 
     def __init__(self, reason: Literal["timeout", "read-error", "invalid"]) -> None:
-        super().__init__()
+        super().__init__(invalid=reason == "invalid")
         self.reason = reason
+
+
+class SplitRow(list[str | None]):
+    """Last failing sample when every field matched, but never all at once."""
+
+    __slots__ = ()
 
 
 @dataclass(frozen=True)
@@ -125,6 +134,16 @@ class Box:
         )
 
 
+class NetworkCaptureError(RuntimeError):
+    """Missing records prevent a reliable conclusion about a network window."""
+
+
+def network_incomplete(engine: Any, since: int) -> bool:
+    """Optional for old engines. A body-only omission is not a missing request."""
+    check = getattr(engine, "network_incomplete_since", None)
+    return callable(check) and check(since) is not False
+
+
 @dataclass
 class NetRecord:
     """One captured request/response pair (API traffic only, by prefix filter)."""
@@ -149,20 +168,13 @@ class NetRecord:
     mocked: bool = False
 
     def json_body(self) -> Any:
-        """Parsed response body, or ``None`` when absent or not JSON.
+        """Parsed response body, or ``None`` when absent, invalid or ambiguous.
 
-        The tap captures bodies for every mutation and every error, so the record
-        of a POST the UI just made carries the created entity — the id is right
-        here, and reading it beats polling a list endpoint until the row appears.
+        With body capture enabled, an admitted mutation or error response
+        within the size limits can carry the created entity's id. Use it for
+        correlation. A response alone does not establish persistence.
         """
-        if not self.response_body:
-            return None
-        import json
-
-        try:
-            return json.loads(self.response_body)
-        except ValueError:
-            return None
+        return network_json(self.response_body)
 
 
 def dump_net(records: list[NetRecord]) -> str:
@@ -483,13 +495,16 @@ class Engine(Protocol):
         verb; the two are not interchangeable, and passing a verb as the fragment
         raises rather than never matching. Proving a negative costs the full
         timeout by construction, so give such calls a small explicit budget.
+        A capture gap can raise NetworkCaptureError instead of proving absence.
         """
         ...
 
     def net_mark(self) -> int:
         """Position marker in the capture buffer, for scoping response waits.
 
-        Take a mark *before* the action, pass it to ``wait_for_response`` as
+        Use a non-negative position up to the current log length. A mark is
+        local to one capture and expires at reset. Take it *before* the
+        action, pass it to ``wait_for_response`` as
         ``since`` — otherwise an earlier request to the same endpoint (a list
         refetch, a previous save) satisfies the wait and the test synchronizes on
         the wrong round-trip.
@@ -513,11 +528,15 @@ class Engine(Protocol):
         endpoint would show it. Waiting on anything else (network quiet, fixed
         sleeps, polling an oracle) is a race dressed up as a wait. Returns the
         record — its ``json_body()`` typically carries the created/updated entity —
-        or ``None`` on timeout. ``predicate`` binds same-endpoint traffic to an
+        or ``None`` on timeout. The budget includes driver dispatch, body
+        capture and predicate evaluation during the wait. A late match does
+        not confirm a response. ``predicate`` binds same-endpoint traffic to an
         entity, correlation id, or GraphQL operation instead of accepting the first
         coincidental response. Playwright counts page preparation, delivery and
         filtering against the deadline. The returned object is the same record
         as in the capture log, updated in place. A capture reset ends the wait.
+        If the tap lost requests and no match is available,
+        NetworkCaptureError distinguishes missing evidence.
         """
         ...
 
@@ -542,6 +561,10 @@ class Engine(Protocol):
         Live-update events (``...Created``/``...Updated`` pushed by the server) are
         the only push signal for changes made by another session — the correct
         thing to synchronize a live-update case on, instead of sleeping and hoping.
+        Both filters require complete text frames. Use a positive millisecond
+        budget. Capture time determines eligibility, including frames already
+        buffered after the mark. Return None on timeout. A capture limit
+        leaves absence unknown and raises if no match was observed.
         """
         ...
 

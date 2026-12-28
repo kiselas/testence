@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import statistics
@@ -21,9 +22,9 @@ HTML = """<section data-testid="panel">
 </section>"""
 
 
-def measure(engine, shape):
+def measure(engine, shape, *, wait=False):
     page = engine._require_page()
-    frame = shape == "frame"
+    frame = shape in ("frame", "css-frame")
     if frame:
         page.set_content('<iframe data-testid="child"></iframe><p data-testid="saved">Outside</p>')
         doc = page.frames[1]
@@ -37,6 +38,10 @@ def measure(engine, shape):
     targets = {key: Target("testid", key, within=panel) for key in LABELS}
     if shape == "mixed":
         targets["saved"] = Target("role", "status", name="Saved")
+    elif shape in ("css", "css-frame"):
+        targets = {key: Target("css", f'[data-testid="{key}"]') for key in LABELS}
+    elif shape == "css-mixed":
+        targets["error"] = Target("css", 'span[data-testid="error"]')
     samples = []
     with engine.frame(Target("testid", "child")) if frame else nullcontext():
         for i in range(-9, 120):
@@ -49,7 +54,10 @@ def measure(engine, shape):
                 key,
             )
             start = time.perf_counter_ns()
-            result = engine.visible_outcomes(targets)
+            if wait:
+                result = [engine.wait_for_outcome(targets, 2000)]
+            else:
+                result = engine.visible_outcomes(targets)
             elapsed = (time.perf_counter_ns() - start) / 1e6
             if result != [key]:
                 raise AssertionError((shape, i, key, result))
@@ -63,11 +71,25 @@ def measure(engine, shape):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--wait", action="store_true", help="Include the native wake before confirmation"
+    )
+    args = parser.parse_args()
     engine = PlaywrightCdpEngine(headed=False, debug_port=0)
     try:
         engine.start()
-        results = {shape: measure(engine, shape) for shape in ("plain", "mixed", "within", "frame")}
-        print(json.dumps({"source": str(Path(testence.__file__).resolve()), "results": results}))
+        shapes = ("plain", "mixed", "within", "frame", "css", "css-mixed", "css-frame")
+        results = {shape: measure(engine, shape, wait=args.wait) for shape in shapes}
+        print(
+            json.dumps(
+                {
+                    "source": str(Path(testence.__file__).resolve()),
+                    "operation": "wait_for_outcome" if args.wait else "visible_outcomes",
+                    "results": results,
+                }
+            )
+        )
     finally:
         engine.stop()
 

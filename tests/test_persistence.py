@@ -19,7 +19,13 @@ from testence.contracts import PlanSpec, load_plan
 from testence.contracts._validation import ContractError
 from testence.export import LoadedRun
 from testence.metrics import load_run
-from testence.persistence import PersistenceTracker, ReadGuard, Rule, persistence_rules
+from testence.persistence import (
+    PersistenceTracker,
+    ReadGuard,
+    Rule,
+    _read_digest,
+    persistence_rules,
+)
 from testence.ui_policy import ui_plan_errors
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,6 +79,22 @@ def test_green_shortcuts_fail_assurance_with_and_without_external_review(tmp_pat
         assert any(
             f"[{variant}]" in error and "unverified persistence" in error for error in details
         )
+
+
+@pytest.mark.parametrize("kind", ["step.start", "step.end"])
+@pytest.mark.parametrize("bad", [False, ["fast-actionability"]])
+def test_fresh_read_requires_a_strict_click(successful, kind, bad):
+    rows = _events(successful[1])
+    write = next(e for e in rows if e["kind"] == "persistence.write")
+    edge = next(e for e in rows if e["kind"] == kind and e.get("step") == write["step"])
+    edge["weakenings"] = bad
+    result = evaluate_attempt(rows, rows[-1])
+    assert result["assurance"] == "unverified"
+    assert result["observed_required_assertions"] == 1
+    assert (
+        "unverified persistence a.stored: missing approved browser click"
+        in result["assurance_reasons"]
+    )
 
 
 def test_one_api_event_or_two_even_when_polling(successful):
@@ -262,11 +284,12 @@ def test_result_is_a_strict_leaf_inside_optional_groups(successful, damage):
         # a.stored also needs the approved visible result of this specific Save.
         assert state["observed_required_assertions"] == 0
         assert any("a.stored" in e and "missing visible result after click" in e for e in errors)
-        reason = (
-            "nested step inside UI check"
-            if damage in ("before", "after")
-            else "empty weakenings and zero children"
-        )
+        reason = {
+            "before": "nested step inside UI check",
+            "after": "nested step inside UI check",
+            "weak": "non-strict UI check",
+            "missing-flags": "missing UI actionability flags",
+        }.get(damage, "invalid child count for UI check")
         for messages in (errors, state["assurance_reasons"]):
             assert any("a.visible" in e and reason in e for e in messages)
 
@@ -294,6 +317,196 @@ def test_legacy_poll_checks_first_request_without_requiring_new_fields(successfu
     assert any(
         "first fresh read" in r
         for r in ui_plan_errors(LoadedRun.from_events([header, *rows]), plan)
+    )
+
+
+@pytest.mark.parametrize("variant", ["delayed", "stable"])
+@pytest.mark.parametrize(
+    "damage", ["write", "other-url", "folded", "no-result", "both", "bad-status", "no-body"]
+)
+def test_a_matching_final_get_cannot_cover_a_broken_first_poll(successful, variant, damage):
+    _, events = successful
+    rows = _events(events, variant)
+    assert evaluate_attempt(rows, rows[-1])["assurance"] == "verified"
+    first, last = [e for e in rows if e["kind"] == "api.request"]
+    assert first["write_id"] == last["write_id"]
+    if damage == "write":
+        first["method"] = "POST"
+    elif damage == "other-url":
+        first["url"] += "/other"
+    elif damage == "folded":
+        first["attempts"] = 2
+    elif damage == "no-result":
+        del first["status"], first["response"]
+    elif damage == "both":
+        first["error"] = "unavailable"
+    elif damage == "bad-status":
+        first["status"] = 200.0
+    elif damage == "no-body":
+        del first["response"]["body"]
+    result = evaluate_attempt(rows, rows[-1])
+    assert result["assurance"] == "unverified"
+    assert result["observed_required_assertions"] == 1
+    assert (
+        "unverified persistence a.stored: missing or changed first fresh read"
+        in result["assurance_reasons"]
+    )
+
+
+@pytest.mark.parametrize("fault", ["timeout", "unavailable"])
+def test_a_later_fresh_read_can_resolve_a_transient_error(successful, fault):
+    _, events = successful
+    rows = _events(events, "delayed")
+    first, last = [e for e in rows if e["kind"] == "api.request"]
+    assert first["url"] == last["url"]
+    if fault == "timeout":
+        del first["status"], first["response"]
+        first["error"] = "TimeoutError: initial read"
+    else:
+        first["status"] = 503
+    assert evaluate_attempt(rows, rows[-1])["assurance"] == "verified"
+
+
+@pytest.mark.parametrize("damage", ["single-count", "no-url", "no-body", "bad-status", "no-status"])
+def test_a_matching_digest_does_not_make_a_malformed_single_read_valid(successful, damage):
+    _, events = successful
+    rows = _events(events)
+    (read,) = [e for e in rows if e["kind"] == "api.request"]
+    if damage == "single-count":
+        read["attempts"] = 1
+    elif damage == "no-url":
+        del read["url"]
+    elif damage == "no-body":
+        del read["response"]["body"]
+    elif damage == "bad-status":
+        read["status"] = True
+    elif damage == "no-status":
+        del read["status"]
+    for event in rows:
+        if event["kind"] in {"oracle", "assertion"} and "persistence" in event:
+            event["persistence"]["read_digest"] = _read_digest(read)
+    result = evaluate_attempt(rows, rows[-1])
+    assert result["assurance"] == "unverified"
+    assert result["observed_required_assertions"] == 1
+    assert any("unverified persistence a.stored" in r for r in result["assurance_reasons"])
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "two",
+        "too-many",
+        "bool",
+        "short",
+        "over-total",
+        "nonfinite",
+        "no-span",
+        "no-detail",
+        "no-link",
+        "different-window",
+        "no-expected-window",
+        "lost-first",
+    ],
+)
+def test_stable_save_needs_the_final_matching_sequence(successful, damage):
+    _, events = successful
+    rows = _events(events, "stable")
+    oracle = next(e for e in rows if e["kind"] == "oracle")
+    assertion = next(e for e in rows if e.get("assertion_id") == "a.stored")
+    detail = oracle["observation"]
+    assert detail["stable_reads"] == detail["attempts"] >= 3
+    assert detail["stable_ms"] >= 180
+    assert oracle["persistence"]["stability_ms"] == assertion["persistence"]["stability_ms"] == 180
+    assert evaluate_attempt(rows, rows[-1])["assurance"] == "verified"
+    if damage == "two":
+        detail["stable_reads"] = 2
+    elif damage == "too-many":
+        detail["stable_reads"] = detail["attempts"] + 1
+    elif damage == "bool":
+        detail["stable_reads"] = True
+    elif damage == "short":
+        detail["stable_ms"] = 179.99
+    elif damage == "over-total":
+        detail["stable_ms"] = detail["elapsed_ms"] + 1
+    elif damage == "nonfinite":
+        detail["stable_ms"] = float("nan")
+    elif damage == "no-span":
+        del detail["stable_ms"]
+    elif damage == "no-detail":
+        del detail["stable_reads"], detail["stable_ms"]
+    elif damage == "lost-first":
+        first = next(e for e in rows if e["kind"] == "api.request")
+        del first["response"], first["status"]
+        first["error"] = "timeout"
+    else:
+        for event in (oracle, assertion):
+            if damage == "no-link":
+                del event["persistence"]["stability_ms"]
+            elif damage == "different-window":
+                event["persistence"]["stability_ms"] = 1
+            elif damage == "no-expected-window":
+                del event["expected"]["stability_ms"]
+    result = evaluate_attempt(rows, rows[-1])
+    assert result["assurance"] == "unverified"
+    assert result["observed_required_assertions"] == 1
+    assert (
+        "unverified persistence a.stored: inconsistent stability window"
+        in result["assurance_reasons"]
+    )
+
+
+@pytest.mark.parametrize(
+    "damage", ["none", "short", "two", "first-error", "missing", "bool", "negative"]
+)
+def test_legacy_window_still_needs_sufficient_time_and_reads(successful, damage):
+    _, events = successful
+    rows = _events(events, "stable")
+    oracle = next(e for e in rows if e["kind"] == "oracle")
+    assertion = next(e for e in rows if e.get("assertion_id") == "a.stored")
+    detail = oracle["observation"]
+    del detail["stable_reads"], detail["stable_ms"]
+    first, last = [e for e in rows if e["kind"] == "api.request"]
+    if damage in {"two", "first-error"}:
+        last["attempts"] = detail["attempts"] = 2 if damage == "two" else 3
+    if damage == "first-error":
+        del first["response"], first["status"]
+        first["error"] = "timeout"
+    elif damage == "short":
+        detail["elapsed_ms"] = 179.9
+    elif damage == "missing":
+        del detail["elapsed_ms"]
+    for event in (oracle, assertion):
+        link = event["persistence"]
+        del link["stability_ms"]
+        link["calls"] = last["attempts"]
+        link["read_digest"] = _read_digest(last)
+        if damage in {"bool", "negative"}:
+            event["expected"]["stability_ms"] = True if damage == "bool" else -1
+    result = evaluate_attempt(rows, rows[-1])
+    if damage == "none":
+        assert result["assurance"] == "verified"
+    else:
+        assert result["assurance"] == "unverified"
+        assert (
+            "unverified persistence a.stored: inconsistent stability window"
+            in result["assurance_reasons"]
+        )
+
+
+def test_legacy_single_read_cannot_prove_a_window_even_with_a_long_elapsed_time(successful):
+    _, events = successful
+    rows = _events(events)
+    for event in rows:
+        if event["kind"] == "oracle":
+            event["observation"]["elapsed_ms"] = 500
+            event["expected"]["stability_ms"] = 180
+        elif event.get("assertion_id") == "a.stored":
+            event["expected"]["stability_ms"] = 180
+    result = evaluate_attempt(rows, rows[-1])
+    assert result["assurance"] == "unverified"
+    assert (
+        "unverified persistence a.stored: inconsistent stability window"
+        in result["assurance_reasons"]
     )
 
 
@@ -618,6 +831,16 @@ def test_interleaved_diagnostic_does_not_change_explicit_links(successful):
         "fake-click",
         "other-action",
         "oracle-changed",
+        "oracle-failed",
+        "oracle-numeric-ok",
+        "oracle-missing-ok",
+        "oracle-kind",
+        "oracle-bool-calls",
+        "oracle-float-calls",
+        "oracle-numeric-actual",
+        "oracle-numeric-expected",
+        "oracle-missing-null",
+        "oracle-null-expected",
         "another-plan",
         "duplicate-id",
         "missing-link",
@@ -665,6 +888,27 @@ def test_broken_persistence_chain_is_never_proof(successful, damage):
         write["step"] = "s1"
     elif damage == "oracle-changed":
         oracle["actual"] = {"stored": False}
+    elif damage == "oracle-failed":
+        oracle["ok"] = False
+    elif damage == "oracle-numeric-ok":
+        oracle["ok"] = 1
+    elif damage == "oracle-missing-ok":
+        del oracle["ok"]
+    elif damage == "oracle-kind":
+        oracle["oracle_kind"] = "ui"
+    elif damage == "oracle-bool-calls":
+        oracle["persistence"]["calls"] = True
+    elif damage == "oracle-float-calls":
+        oracle["persistence"]["calls"] = 1.0
+    elif damage == "oracle-numeric-actual":
+        oracle["actual"]["stored"] = 1
+    elif damage == "oracle-numeric-expected":
+        oracle["expected"]["fields"]["stored"] = 1
+    elif damage == "oracle-missing-null":
+        observation["actual"] = None
+        del oracle["actual"]
+    elif damage == "oracle-null-expected":
+        observation["expected"] = oracle["expected"] = None
     elif damage == "another-plan":
         write["rule_digest"] = "0" * 64
     elif damage == "duplicate-id":
@@ -745,7 +989,7 @@ def test_wait_only_for_the_original_pending_write(outcome):
         method="POST", url=base + "/save", mocked=outcome == "mocked", failure=None, status=None
     )
     log = [record]
-    engine, writer = Mock(), Mock()
+    engine, writer = Mock(spec=["network_log", "wait_for_response"]), Mock()
     engine.network_log.return_value = log
     tracker.clicked("s1", "button", 0, 0 if outcome == "late" else 1, engine=engine)
 
@@ -756,10 +1000,12 @@ def test_wait_only_for_the_original_pending_write(outcome):
             record.status = 201
         if outcome == "duplicate":
             log.append(deepcopy(record))
-        return record if outcome != "timeout" else None
+        # A successful adapter returns the exact captured record.
+        return record if record.status is not None else None
 
     engine.wait_for_response.side_effect = finish
     guard = tracker.begin("a.stored", engine, writer, "test", pending_ms=123)
+    assert guard is not None
     assert engine.wait_for_response.call_count == int(outcome not in {"mocked", "late"})
     assert writer.emit.call_count == int(outcome == "finished")
     assert bool(guard.error) == (outcome != "finished")

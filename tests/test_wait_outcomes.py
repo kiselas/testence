@@ -13,6 +13,26 @@ from testence.timing_aggregate import load_aggregate
 from testence.timing_waits import summarize_operations
 
 
+def test_table_waits_distinguish_matches_and_failed_assertions(tmp_path):
+    groups = summarize_operations(
+        [
+            {"op": "expect_table", "ms": 3, "ok": True, "condition": "matched"},
+            {"op": "expect_table", "ms": 100, "ok": False, "condition": "mismatch"},
+        ]
+    )
+    raw = {"by_op": groups, "waited_ms": 103, "ops": 2}
+    path = write_run(tmp_path, raw=raw)
+    row = timing.load(path)["wait_outcomes"]
+    assert row == load_aggregate(path)["wait_outcomes"]
+    assert row["by_op"]["expect_table"]["failed"] == {"ms": 100, "n": 1}
+    assert row["together_conditions"]["matched"] == {"ms": 3, "n": 1}
+    assert row["together_conditions"]["mismatch"]["n"] == 0
+    groups["expect_table"]["conditions"]["matched"]["ms"] += 1
+    path = write_run(tmp_path / "inconsistent", raw=raw)
+    assert timing.load(path)["wait_outcomes"] is None
+    assert load_aggregate(path)["wait_outcomes"] is None
+
+
 def test_read_succeeds_when_a_group_does_not_match(tmp_path):
     ledger = [
         {"op": "observe_together", "ms": 10, "ok": True, "condition": "matched"},

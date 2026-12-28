@@ -104,14 +104,8 @@ class _Handler(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def server() -> Iterator[_CountingServer]:
-    httpd = _CountingServer(_Handler)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
-    try:
+    with _CountingServer(_Handler).serving_fixture() as httpd:
         yield httpd
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
 
 
 def _base(server: _CountingServer) -> str:

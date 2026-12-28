@@ -202,6 +202,57 @@ def test_action_window_respects_both_edges_and_attempt(project, both, fault):
 
 
 @pytest.mark.parametrize(
+    "position,method,blocked",
+    [
+        ("setup", "POST", False),
+        ("anchor", "POST", True),
+        ("fill", "PUT", True),
+        ("between", "PATCH", True),
+        ("click", "DELETE", True),
+        ("after_click", "POST", True),
+        ("after_click", None, True),
+        ("after_click", "private-method", True),
+        ("between", "GET", False),
+        ("click", "OPTIONS", False),
+        ("after_click", "HEAD", False),
+        ("cleanup", "DELETE", False),
+    ],
+)
+def test_reviewed_sequence_excludes_test_client_writes(project, both, position, method, blocked):
+    run = LoadedRun.from_events(load_run(Path(both["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    events = run.events
+    edges = [i for i, e in enumerate(events) if (e.get("operation") or {}).get("method") == "fill"]
+    checks = [
+        i for i, e in enumerate(events) if (e.get("operation") or {}).get("method") == "expect_text"
+    ]
+    clicks = [
+        i for i, e in enumerate(events) if (e.get("operation") or {}).get("method") == "click"
+    ]
+    offset = {
+        "setup": edges[0],
+        "anchor": checks[1] + 1,
+        "fill": edges[2] + 1,
+        "between": edges[3] + 1,
+        "click": clicks[2] + 1,
+        "after_click": checks[2],
+        "cleanup": checks[3] + 1,
+    }[position]
+    request = dict(events[edges[2]], kind="api.request", event_id="gw0:9999", url="/private-path")
+    if method:
+        request["method"] = method
+    events.insert(offset, request)
+    errors = ui_plan_errors(run, approved)
+    if blocked:
+        assert len(errors) == 1
+        assert "a.two: unexpected test API request during reviewed UI actions" in errors[0]
+        assert "api.request #1 in attempt" in errors[0]
+        assert "private" not in errors[0]
+    else:
+        assert not errors
+
+
+@pytest.mark.parametrize(
     "fault", ["cycle", "self", "unknown", "api", "other_case", "empty", "optional"]
 )
 def test_anchor_must_be_an_earlier_required_ui_result(tmp_path, fault):

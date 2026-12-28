@@ -26,6 +26,8 @@ import hashlib
 import json
 import re
 import urllib.parse
+from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -122,12 +124,7 @@ def _target_parts(described: str) -> dict[str, str]:
 
 
 def _action(start: dict[str, Any]) -> str:
-    """``click``/``fill`` from the recorded operation, else the intent's verb.
-
-    Only click and fill annotate their steps; any other step on a Target whose intent
-    does not start with an action verb is an observation (``expect_*``) and is listed
-    as ``check``.
-    """
+    """Prefer the recorded operation. Use the intent's verb for older, untyped steps."""
     operation = start.get("operation")
     if isinstance(operation, dict) and operation.get("method"):
         return str(operation["method"])
@@ -152,6 +149,7 @@ def _empty_page(page: str) -> dict[str, Any]:
         "targets": {},
         "api": {},
         "texts": [],
+        "expect_text_samples": [],
         "traps": {},
     }
 
@@ -161,15 +159,76 @@ def _add(values: list[Any], value: Any, limit: int = 20) -> None:
         values.append(value)
 
 
+_Case = tuple[str, str, str, str, str]
+_Attempt = tuple[str, str, str, str, str, str, str]
+_FACT_KINDS = ("step.start", "step.end", "net", "api.request", "test.end")
+
+
+def _case_events(
+    events: list[dict[str, Any]], case_id: str, variant_id: str | None
+) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """Resolve the scope from starts before projecting any screen facts."""
+    starts = [
+        e
+        for e in events
+        if e.get("kind") == "test.start"
+        and e.get("case_id") == case_id
+        and (variant_id is None or e.get("variant_id") == variant_id)
+    ]
+    if not case_id.strip() or not starts:
+        raise InventoryError("no test.start matches the requested case and variant")
+    fields = ("project_id", "case_id", "variant_id", "test", "worker", "attempt_id", "proof_id")
+
+    def identity(event: dict[str, Any]) -> tuple[str, ...]:
+        values: list[str] = []
+        for field_name in fields:
+            value = event.get(field_name)
+            if not isinstance(value, str) or not value.strip():
+                raise InventoryError("case inventory requires complete attempt identities")
+            values.append(value)
+        return tuple(values)
+
+    owners = {identity(e) for e in starts}
+    if len({owner[0] for owner in owners}) != 1:
+        raise InventoryError("case ID occurs in multiple projects")
+    variants = {owner[2] for owner in owners}
+    if len(variants) != 1:
+        choices = ", ".join(sorted(variants)[:10])
+        raise InventoryError(f"multiple variants, specify --variant-id ({choices})")
+    scope = {k: starts[0][k] for k in fields[:3]}
+    proofs = {owner[-1] for owner in owners}
+    selected = []
+    for event in events:
+        if event.get("kind") not in _FACT_KINDS and event.get("kind") != "test.start":
+            continue
+        if event.get("case_id") != case_id or event.get("variant_id") != scope["variant_id"]:
+            proof = event.get("proof_id")
+            if isinstance(proof, str) and proof in proofs:
+                raise InventoryError("unmatched case or variant for selected proof")
+            continue
+        if identity(event) not in owners:
+            raise InventoryError("unmatched attempt identity in case inventory")
+        selected.append(event)
+    return scope, selected
+
+
+@dataclass(slots=True)
+class _Visit:
+    page: str = UNKNOWN_PAGE
+    pack_page: str = UNKNOWN_PAGE
+    pages: set[str] = field(default_factory=set)
+    starts: dict[str, tuple[dict[str, Any], str]] = field(default_factory=dict)
+    then_green: bool = False
+
+
 def collect(events: list[dict[str, Any]], run_dir: Path) -> dict[str, dict[str, Any]]:
     """Per-page facts of one run's events."""
     pages: dict[str, dict[str, Any]] = {}
     run_id = next((str(e["run_id"]) for e in events if e.get("run_id")), run_dir.name)
-    current: dict[str, str] = {}  # attempt -> page
-    attempt_pages: dict[str, set[str]] = {}
-    starts: dict[tuple[str, str], tuple[dict[str, Any], str]] = {}
-    failed_steps: list[tuple[str, str, dict[str, Any], dict[str, Any], str]] = []
-    final_status: dict[str, str] = {}
+    visits: dict[_Attempt, _Visit] = {}
+    retries: dict[_Case, list[_Visit]] = {}
+    failed_steps: list[tuple[_Visit, _Case, dict[str, Any], dict[str, Any], str]] = []
+    network_path = lru_cache(maxsize=512)(template_path)
 
     def page_of(name: str) -> dict[str, Any]:
         if name not in pages:
@@ -179,64 +238,86 @@ def collect(events: list[dict[str, Any]], run_dir: Path) -> dict[str, dict[str, 
 
     for event in events:
         kind = event.get("kind")
+        if kind not in _FACT_KINDS:
+            continue
         test = str(event.get("test") or event.get("nodeid") or "")
-        attempt = f"{test}#{event.get('attempt_id', '')}"
+        attempt = (
+            test,
+            str(event.get("project_id", "")),
+            str(event.get("case_id", "")),
+            str(event.get("variant_id", "")),
+            str(event.get("worker", "")),
+            str(event.get("attempt_id", "")),
+            str(event.get("proof_id", "")),
+        )
+        visit = visits.get(attempt)
+        if visit is None:
+            visits[attempt] = visit = _Visit()
         if kind == "step.start":
             url = _navigation_url(event)
             if url:
                 page = template_path(url)
-                current[attempt] = page
+                visit.page = page
                 _add(page_of(page)["urls"], url)
-            page = current.get(attempt, UNKNOWN_PAGE)
-            attempt_pages.setdefault(attempt, set()).add(page)
-            starts[(attempt, str(event.get("step")))] = (event, page)
+            visit.pages.add(visit.page)
+            visit.starts[str(event.get("step"))] = (event, visit.page)
         elif kind == "step.end":
-            found = starts.get((attempt, str(event.get("step"))))
+            found = visit.starts.pop(str(event.get("step")), None)
             if found is None:
                 continue
             start, page = found
             url = event.get("page_url")
             if isinstance(url, str) and url:
                 page = template_path(url)
-                current[attempt] = page
+                visit.page = page
+                visit.pages.add(page)
                 _add(page_of(page)["urls"], url)
             facts = page_of(page)
             described = start.get("target")
             action = _action(start)
-            fingerprint = (
-                event.get("fingerprint") if isinstance(event.get("fingerprint"), dict) else {}
+            fingerprint = event.get("fingerprint")
+            seen_text = (
+                str(fingerprint.get("text") or "").strip() if isinstance(fingerprint, dict) else ""
             )
-            seen_text = str((fingerprint or {}).get("text") or "").strip()
             if described:
-                entry = facts["targets"].setdefault(
-                    str(described),
-                    {
-                        "target": str(described),
-                        **_target_parts(str(described)),
+                label = str(described)
+                entry = facts["targets"].get(label)
+                if entry is None:
+                    facts["targets"][label] = entry = {
+                        "target": label,
+                        **_target_parts(label),
                         "actions": [],
                         "texts": [],
                         "tests": [],
-                    },
-                )
+                    }
                 _add(entry["actions"], action)
                 _add(entry["tests"], test, limit=10)
                 if seen_text and event.get("status") == "ok":
                     _add(entry["texts"], seen_text[:200], limit=5)
-            if event.get("status") == "ok" and action == "check":
+            if event.get("status") == "ok" and action == "expect_text" and seen_text:
+                operation = event.get("operation")
+                if (
+                    isinstance(operation, dict)
+                    and operation.get("producer") == "testence.dsl.steps.Actions.expect_text"
+                    and operation.get("dispatch") == "returned"
+                    and start.get("operation") == {**operation, "dispatch": "not_called"}
+                ):
+                    _add(facts["expect_text_samples"], seen_text[:200], limit=50)
+            elif event.get("status") == "ok" and action == "check":
                 quoted = _EXPECT_TEXT.match(str(start.get("intent") or ""))
                 text = quoted.group("text") if quoted else seen_text
                 if text:
                     _add(facts["texts"], text[:200], limit=50)
             if event.get("status") == "fail":
-                failed_steps.append((attempt, test, start, event, page))
+                failed_steps.append((visit, attempt[:5], start, event, page))
         elif kind == "net":
-            for page in attempt_pages.get(attempt, {UNKNOWN_PAGE}):
+            for page in visit.pages or (UNKNOWN_PAGE,):
                 api = page_of(page)["api"]
                 for record in list(event.get("reads") or []) + list(event.get("mutations") or []):
                     if not isinstance(record, dict):
                         continue
                     method = str(record.get("method", "GET")).upper()
-                    path = template_path(str(record.get("path", "")))
+                    path = network_path(str(record.get("path", "")))
                     entry = api.setdefault(
                         f"{method} {path}",
                         {"method": method, "path": path, "source": "page", "statuses": []},
@@ -244,31 +325,47 @@ def collect(events: list[dict[str, Any]], run_dir: Path) -> dict[str, dict[str, 
                     if record.get("status") is not None:
                         _add(entry["statuses"], record["status"])
         elif kind == "api.request":
-            page = current.get(attempt, UNKNOWN_PAGE)
+            page = visit.page
             method = str(event.get("method", "GET")).upper()
-            path = template_path(str(event.get("url", "")))
+            path = network_path(str(event.get("url", "")))
             entry = page_of(page)["api"].setdefault(
                 f"test {method} {path}",
                 {"method": method, "path": path, "source": "test", "statuses": []},
             )
             _add(entry["statuses"], event.get("status", "error"))
         elif kind == "test.end":
-            final_status[test] = str(event.get("status", ""))
+            # Only an explicit retry can carry recovery across attempts.
+            case = attempt[:5]
+            del visits[attempt]
+            visit.starts.clear()
+            if event.get("rerun") is True:
+                retries.setdefault(case, []).append(visit)
+            else:
+                pending = retries.pop(case, [])
+                if event.get("status") == "passed":
+                    visit.then_green = True
+                    for prior in pending:
+                        prior.then_green = True
             pack = event.get("pack")
-            if isinstance(pack, str) and current.get(attempt) is None:
+            if isinstance(pack, str) and visit.page == UNKNOWN_PAGE:
                 url = _pack_page_url(run_dir / pack)
                 if url:
-                    current[attempt] = template_path(url)
-                    _add(page_of(current[attempt])["urls"], url)
+                    visit.pack_page = template_path(url)
+                    _add(page_of(visit.pack_page)["urls"], url)
 
-    for attempt, test, start, end, page in failed_steps:
-        if page == UNKNOWN_PAGE and current.get(attempt):
-            page = current[attempt]
-        key = f"{test} :: {start.get('intent')}"
+    for visit, case, start, end, page in failed_steps:
+        if page == UNKNOWN_PAGE:
+            page = visit.pack_page
+        test, project, case_id, variant, worker = case
+        key = json.dumps([*case, start.get("intent"), start.get("target")], ensure_ascii=False)
         trap = page_of(page)["traps"].setdefault(
             key,
             {
                 "test": test,
+                "project_id": project,
+                "case_id": case_id,
+                "variant_id": variant,
+                "worker": worker,
                 "intent": str(start.get("intent") or ""),
                 "target": start.get("target"),
                 "failures": 0,
@@ -277,8 +374,9 @@ def collect(events: list[dict[str, Any]], run_dir: Path) -> dict[str, dict[str, 
             },
         )
         trap["failures"] += 1
-        _add(trap["errors"], str(end.get("error") or "").splitlines()[0][:240], limit=3)
-        trap["then_green"] = trap["then_green"] or final_status.get(test) == "passed"
+        if error := end.get("error"):
+            _add(trap["errors"], str(error).splitlines()[0][:240], limit=3)
+        trap["then_green"] = trap["then_green"] or visit.then_green
     return pages
 
 
@@ -306,15 +404,17 @@ def _merge(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
         target = merged["targets"].setdefault(
             key, {**entry, "actions": [], "texts": [], "tests": []}
         )
-        for field, limit in (("actions", 20), ("texts", 5), ("tests", 10)):
-            for value in entry[field]:
-                _add(target[field], value, limit=limit)
+        for column, limit in (("actions", 20), ("texts", 5), ("tests", 10)):
+            for value in entry[column]:
+                _add(target[column], value, limit=limit)
     for key, entry in new["api"].items():
         call = merged["api"].setdefault(key, {**entry, "statuses": []})
         for status in entry["statuses"]:
             _add(call["statuses"], status)
     for text in new["texts"]:
         _add(merged["texts"], text, limit=50)
+    for text in new.get("expect_text_samples", ()):
+        _add(merged.setdefault("expect_text_samples", []), text, limit=50)
     for key, trap in new["traps"].items():
         known = merged["traps"].setdefault(key, {**trap, "failures": 0, "errors": []})
         known["failures"] += trap["failures"]
@@ -362,6 +462,12 @@ def render(data: dict[str, Any], manual: list[str]) -> str:
         + ", ".join(f"`{run}`" for run in data["runs"])
         + ". Sections marked `<!-- manual -->` are kept on regeneration."
     )
+    if scope := data.get("scope"):
+        lines += [
+            f"Project `{_cell(scope['project_id'])}` · Case `{_cell(scope['case_id'])}` · "
+            f"Variant `{_cell(scope['variant_id'])}`",
+            "",
+        ]
     if page == UNKNOWN_PAGE:
         lines += [
             "",
@@ -403,17 +509,30 @@ def render(data: dict[str, Any], manual: list[str]) -> str:
     else:
         lines.append("No API call was recorded (browser network capture or `testence_api`).")
     lines += ["", "## Texts", ""]
-    lines += [f"- {_cell(text)}" for text in data["texts"]] or [
-        "No green `expect_*` step saw a text."
-    ]
+    samples = data.get("expect_text_samples", [])
+    if samples:
+        lines += ["Element text recorded after successful `expect_text` calls", ""]
+        lines += [f"- {_cell(text)}" for text in samples]
+        lines.append("")
+    if data["texts"]:
+        lines += ["Other check text and legacy intent samples", ""]
+        lines += [f"- {_cell(text)}" for text in data["texts"]]
+    elif not samples:
+        lines.append("No green `expect_*` step saw a text.")
     lines += ["", "## Traps", ""]
     if data["traps"]:
         for trap in sorted(data["traps"].values(), key=lambda t: (-t["failures"], t["intent"])):
             outcome = "then green" if trap["then_green"] else "not green yet"
             target = f" at `{trap['target']}`" if trap.get("target") else ""
+            scope = ", ".join(
+                _cell(trap[k])
+                for k in ("project_id", "case_id", "variant_id", "worker")
+                if trap.get(k)
+            )
+            owner = f"{trap['test']} · {scope}" if scope else trap["test"]
             lines.append(
                 f"- **{_cell(trap['intent'])}**{target}: failed {trap['failures']}x, {outcome} "
-                f"({trap['test']})"
+                f"({_cell(owner)})"
             )
             lines += [f"  - `{_cell(error)}`" for error in trap["errors"]]
     else:
@@ -425,19 +544,34 @@ def render(data: dict[str, Any], manual: list[str]) -> str:
     return out + f"\n<!-- testence:inventory {payload} -->\n"
 
 
-def inventory(run_dir: Path | str, out: Path | str = Path("docs/inventory")) -> dict[str, Any]:
+def inventory(
+    run_dir: Path | str,
+    out: Path | str = Path("docs/inventory"),
+    *,
+    case_id: str | None = None,
+    variant_id: str | None = None,
+) -> dict[str, Any]:
     """Write or merge one Markdown file per page; return a ``testence/inventory/1`` document."""
     from .metrics import load_run
 
     root = Path(run_dir)
+    if case_id is None and variant_id is not None:
+        raise InventoryError("--variant-id requires --case-id")
     try:
         events = load_run(root)
     except (OSError, ValueError) as exc:
         raise InventoryError(str(exc)) from exc
-    pages = collect(events, root)
     target_dir = Path(out)
+    scope = None
+    if case_id is not None:
+        scope, events = _case_events(events, case_id, variant_id)
+        encoded = json.dumps(scope, sort_keys=True).encode("utf-8")
+        target_dir = target_dir / "cases" / hashlib.sha256(encoded).hexdigest()[:20]
+    pages = collect(events, root)
     files: list[dict[str, Any]] = []
     for page, data in sorted(pages.items()):
+        if scope:
+            data["scope"] = scope
         path = target_dir / f"{page_slug(page)}.md"
         previous, manual = _read_existing(path)
         if previous is not None and previous.get("page") != page:
@@ -446,6 +580,12 @@ def inventory(run_dir: Path | str, out: Path | str = Path("docs/inventory")) -> 
             digest = hashlib.sha256(page.encode("utf-8")).hexdigest()[:16]
             path = target_dir / f"{page_slug(page)}-{digest}.md"
             previous, manual = _read_existing(path)
+        if previous is not None and (
+            previous.get("page") != page or previous.get("scope") != scope
+        ):
+            raise InventoryError("existing inventory belongs to a different page or case")
+        if scope and previous is None and path.exists():
+            raise InventoryError("cannot confirm ownership of existing case inventory")
         if previous and previous.get("page") == page:
             # A run already merged is not counted twice: rerunning is idempotent.
             seen = set(data["runs"]) <= set(previous.get("runs", []))
@@ -467,6 +607,7 @@ def inventory(run_dir: Path | str, out: Path | str = Path("docs/inventory")) -> 
                 "targets": len(merged["targets"]),
                 "api_calls": len(merged["api"]),
                 "texts": len(merged["texts"]),
+                "expect_text_samples": len(merged.get("expect_text_samples", [])),
                 "traps": len(merged["traps"]),
                 "manual_sections": len(manual),
             }
@@ -475,5 +616,6 @@ def inventory(run_dir: Path | str, out: Path | str = Path("docs/inventory")) -> 
         "schema": INVENTORY_SCHEMA,
         "run_dir": str(root),
         "out": str(target_dir),
+        **({"scope": scope} if scope else {}),
         "pages": files,
     }

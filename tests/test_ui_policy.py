@@ -14,9 +14,11 @@ from testence.cli import main
 from testence.contracts import load_plan
 from testence.debug import debug
 from testence.export import LoadedRun
+from testence.identity import proof_id
 from testence.loopback import LoopbackHTTPServer
 from testence.metrics import load_run
 from testence.ui_policy import ui_plan_errors, ui_plan_errors_batch
+from testence.variant_comparison import compare_all
 
 
 def plan():
@@ -47,14 +49,16 @@ def plan():
 @pytest.fixture(scope="module")
 def project(tmp_path_factory):
     root = tmp_path_factory.mktemp("ui-policy")
-    records = {}
+    records: dict[str, dict[str, int]] = {}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
         def do_GET(self):
-            if self.path in ("/decoy", "/result", "/during", "/gesture"):
+            if self.path in ("/decoy", "/result", "/during", "/gesture") or self.path.startswith(
+                "/between/"
+            ):
                 key = "/api/decoy" if self.path == "/result" else "/api" + self.path
                 title = "Saved" if key in records else "Waiting"
                 self.send_response(200)
@@ -143,6 +147,20 @@ def test_gesture(ex,testence_api,monkeypatch):
     ex.verify("record",{"id":7},testence_api.get_fresh("/api/gesture").json,assertion_id="a.stored",claim_id="stored")
 
 @pytest.mark.testence(plan="approved.json",case_id="save",claims=["visible","stored"])
+def test_between(ex,testence_api):
+    from uuid import uuid4
+    page = "/between/" + uuid4().hex
+    path = "/api" + page
+    assert testence_api.get_fresh(path).status == 404
+    ex.goto(page)
+    ex.click(Target("role","button",name="Save"))
+    assert testence_api.get_fresh(path).status == 404
+    assert testence_api.post(path,{"id":7}).status == 201
+    ex.goto(page)
+    ex.expect_text(Target("testid","message"),"Saved",assertion_id="a.visible",claim_id="visible")
+    ex.verify("record",{"id":7},testence_api.get_fresh(path).json,assertion_id="a.stored",claim_id="stored")
+
+@pytest.mark.testence(plan="approved.json",case_id="save",claims=["visible","stored"])
 def test_relabelled(testence_writer,request):
     verify(testence_writer,request.node.nodeid,"record",{"id":7},{"id":7},
            assertion_id="a.stored",claim_id="stored")
@@ -169,6 +187,146 @@ def real(project):
     return result
 
 
+@pytest.mark.parametrize("fault", ["api", "false", "number", "foreign", "error"])
+def test_review_rejects_a_contradictory_result_after_real_dispatch(project, real, fault):
+    events = deepcopy([e for e in load_run(Path(real["run_dir"])) if e.get("test")])
+    terminal = next(e for e in events if e["kind"] == "test.end")
+    approved = load_plan(project / "approved.json")
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    assert not ui_plan_errors(run, approved)
+    assert evaluate_attempt(events, terminal)["observed_required_assertions"] == 2
+    for stream in (events, run.events):
+        screen = next(e for e in stream if e.get("assertion_id") == "a.visible")
+        if fault == "api":
+            stored = next(e for e in stream if e.get("assertion_id") == "a.stored")
+            screen["actual"] = deepcopy(stored["actual"])
+        elif fault == "foreign":
+            screen["actual"]["target"] = "private-other"
+        elif fault == "error":
+            screen["actual"]["error"] = "private-failure"
+        else:
+            screen["actual"]["matched"] = 1 if fault == "number" else False
+    state = evaluate_attempt(events, terminal)
+    assert terminal["status"] == "passed" and state["assurance"] == "unverified"
+    assert state["observed_required_assertions"] == 1
+    errors = ui_plan_errors(run, approved)
+    assert len(errors) == 1 and "a.visible:" in errors[0] and "observation" in errors[0]
+    assert "private" not in str(errors)
+    assert ui_plan_errors_batch(run, [approved] * 2) == [errors, errors]
+
+
+def test_wrong_proof_does_not_hide_the_missing_independent_read(project, real):
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    test = run.tests[0]
+    original = test.proof_id
+    test.proof_id = "other-proof"
+    run.events = [
+        dict(e, proof_id=test.proof_id) if e.get("proof_id") == original else e
+        for e in run.events
+        if e.get("assertion_id") != "a.stored"
+    ]
+    errors = [
+        f"{test.nodeid}: pytest proof ID does not match the recorded attempt",
+        f"{test.nodeid} / a.stored: missing approved api proof",
+    ]
+    assert ui_plan_errors_batch(run, [approved] * 2) == [errors, errors]
+
+
+@pytest.mark.parametrize(
+    "code", ["each_count", "each_worker", "each_selection", "each_mode", "each_unexpected"]
+)
+def test_each_integrity_is_not_hidden_by_all_visible_results(project, real, code):
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    assert not ui_plan_errors(run, approved)
+    run.integrity_errors = [{"code": code, "error": "must not echo raw details"}] * 2
+    reason = f"run: incomplete xdist each worker evidence ({code})"
+    assert ui_plan_errors_batch(run, [approved, approved]) == [[reason], [reason]]
+    run.events = [e for e in run.events if e.get("assertion_id") != "a.stored"]
+    missing = f"{run.tests[0].nodeid} / a.stored: missing approved api proof"
+    assert ui_plan_errors(run, approved) == [missing, reason]
+    run.integrity_errors.clear()
+    assert ui_plan_errors(run, approved) == [missing]
+
+
+def test_damaged_xdist_files_block_direct_review_after_visible_success(project, real):
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    assert not ui_plan_errors(run, approved)
+    run.integrity_errors = [
+        {"code": code, "error": "private text", "path": "private file"}
+        for code in ("xdist_sequence", "xdist_end", "xdist_end", "xdist_private")
+    ]
+    assert ui_plan_errors(run, approved) == [
+        "run: invalid xdist ledgers (xdist_end, xdist_sequence, other)"
+    ]
+
+
+def test_shared_collection_drift_blocks_ui_review_after_visible_success(project, real):
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    assert not ui_plan_errors(run, approved)
+    run.integrity_errors = [
+        {"code": code, "error": "private text"}
+        for code in ("load_workers", "load_inventory", "load_inventory", "load_private")
+    ]
+    assert ui_plan_errors(run, approved) == [
+        "run: inconsistent shared xdist collections (load_inventory, load_workers, other)"
+    ]
+
+
+def test_missing_retry_history_fails_direct_review_even_after_visible_success(project, real):
+    from testence.evidence.reconcile import reconcile_events
+
+    events = load_run(Path(real["run_dir"]))
+    approved = load_plan(project / "approved.json")
+    (end,) = [event for event in events if event["kind"] == "test.end"]
+    end.update(retries=1, flaky=True)
+    run = LoadedRun.from_events(reconcile_events(events))
+    assert {issue["code"] for issue in run.integrity_errors} == {"retry_count"}
+    assert run.run_status == "incomplete"
+    assert [(t.status, t.assurance) for t in run.tests] == [("passed", "verified")]
+    assert ui_plan_errors(run, approved) == [
+        "run: inconsistent pytest retry evidence (retry_count)"
+    ]
+
+
+def test_retry_evidence_and_worker_loss_are_reported_separately(project, real):
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    run.integrity_errors = [
+        {"code": code, "error": "must not echo raw details"}
+        for code in ["invalid_retry", "each_count", "incomplete_retry", "invalid_retry"]
+    ]
+    expected = [
+        "run: incomplete xdist each worker evidence (each_count)",
+        "run: inconsistent pytest retry evidence (incomplete_retry, invalid_retry)",
+    ]
+    assert ui_plan_errors_batch(run, [approved] * 2) == [expected, expected]
+    run.integrity_errors.clear()
+    assert not ui_plan_errors(run, approved)
+
+
+def test_each_integrity_does_not_name_another_project_or_publish_raw_errors(project, real):
+    from testence.contracts import PlanSpec
+
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    foreign = PlanSpec.from_dict({**plan(), "project_id": "unrelated"})
+    run.integrity_errors = [
+        {"code": "each_selection", "error": "private text"},
+        {"code": "each_count", "error": "private text"},
+        {"code": "each_untrusted", "error": "private text"},
+    ]
+    assert ui_plan_errors_batch(run, [foreign, approved]) == [
+        ["UI plan belongs to a different project"],
+        ["run: incomplete xdist each worker evidence (each_count, each_selection, other)"],
+    ]
+    run.integrity_errors = [{"code": "each_untrusted", "error": "private text"}]
+    assert ui_plan_errors(run, approved) == ["run: incomplete xdist each worker evidence (other)"]
+
+
 def test_batch_preserves_order_repeated_plan_ids_and_all_variants(project, real, tmp_path):
     run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
     approved = load_plan(project / "approved.json")
@@ -186,7 +344,7 @@ def test_batch_preserves_order_repeated_plan_ids_and_all_variants(project, real,
     variant = deepcopy(original)
     variant.name = variant.nodeid = "same-case-second-variant"
     variant.variant_id = "second"
-    variant.proof_id = "other-proof"
+    variant.proof_id = proof_id(run.run_id, variant.case_id, variant.variant_id, variant.attempt_id)
     run.tests.append(variant)
     extra = []
     for event in run.events:
@@ -309,7 +467,18 @@ def test_pinned_plan_gate_and_cli_receipt(project, real, tmp_path):
 
 @pytest.mark.parametrize(
     "fault",
-    ["remove_click", "other_button", "after", "weak", "different_check", "text", "api", "fake"],
+    [
+        "remove_click",
+        "other_button",
+        "after",
+        "weak",
+        "weak_end",
+        "invalid_end",
+        "different_check",
+        "text",
+        "api",
+        "fake",
+    ],
 )
 def test_reviewed_action_and_assertion_contract(project, real, fault):
     run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
@@ -329,6 +498,8 @@ def test_reviewed_action_and_assertion_contract(project, real, fault):
             run.events.append(e)
     elif fault == "weak":
         click[0]["weakenings"] = ["fast-actionability"]
+    elif fault in ("weak_end", "invalid_end"):
+        click[-1]["weakenings"] = ["fast-actionability"] if fault == "weak_end" else False
     elif fault == "different_check":
         for e in run.events:
             op = e.get("operation", {})
@@ -479,11 +650,37 @@ def test_required_inventory_cannot_be_shadowed(project, real, damage):
         assert evaluate_attempt(attempt, end)["assurance"] == "unverified"
 
 
+@pytest.mark.parametrize("after", [False, True])
+def test_nested_click_rejects_the_ui_check_but_preserves_the_independent_read(project, real, after):
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    assert not ui_plan_errors(run, approved)
+    events = run.events
+    click = [e for e in events if e.get("operation", {}).get("method") == "click"]
+    assert len(click) == 2
+    observation = next(e for e in events if e.get("assertion_id") == "a.visible")
+    position = events.index(observation) + int(after)
+    events[position:position] = [
+        dict(e, step="nested", ts=observation["ts"], depth=e["depth"] + 1) for e in click
+    ]
+    for seq, event in enumerate(events, 1):
+        event.update(seq=seq, event_id=f"{event.get('worker', 'controller')}:{seq}")
+    attempt = [e for e in events if e.get("proof_id") == observation["proof_id"]]
+    end = next(e for e in attempt if e["kind"] == "test.end")
+    state = evaluate_attempt(attempt, end)
+    assert state["assurance"] == "unverified"
+    assert state["observed_required_assertions"] == 1 and state["required_assertions"] == 2
+    assert "a.visible: nested step inside UI check" in state["assurance_reasons"]
+    errors = ui_plan_errors(run, approved)
+    assert any("a.visible: nested step inside UI check" in e for e in errors)
+    assert not any("a.stored" in e for e in errors)
+
+
 def test_save_injected_inside_ui_check_is_not_ui_proof(project):
     result = debug(project, "test_save.py::test_during")
     assert result["exit_code"] == 0, result["output_tail"]
     run = LoadedRun.from_events(load_run(Path(result["run_dir"])))
-    test = run.tests[0]
+    (test,) = run.tests
     assert test.status == "passed"
     assert test.assurance == "unverified"
     events = [e for e in run.events if e.get("proof_id") == test.proof_id]
@@ -509,3 +706,28 @@ def test_client_save_inside_click_invalidates_even_observation_only_review(proje
     ]
     checks = [(e["assertion_id"], e["outcome"]) for e in run.events if e["kind"] == "assertion"]
     assert checks == [("a.visible", "passed"), ("a.stored", "passed")]
+
+
+def test_identical_api_saves_after_inert_click_fail_independent_review(project):
+    runs = [debug(project, "test_save.py::test_between") for _ in range(2)]
+    for result in runs:
+        assert result["exit_code"] == 0, result["output_tail"]
+    assert runs[0]["run_id"] != runs[1]["run_id"]
+    assert not compare_all(*(Path(r["run_dir"]) for r in runs))["changed"]
+    for result in runs:
+        receipt = evaluate_ci(
+            run_dir=result["run_dir"],
+            run_id=result["run_id"],
+            test_exit=0,
+            ui_plan=project / "approved.json",
+        )
+        assert receipt["final_exit"] == QUALITY_FAILURE_EXIT
+        errors = receipt["quality"]["errors"]
+        assert len(errors) == 1 and "a.visible: unexpected test API request" in errors[0]
+        assert "(api.request #3 in attempt)" in errors[0]
+        assert "/between/" not in errors[0]
+        # With the gesture entirely absent, keep the actionable missing-click diagnosis.
+        run = LoadedRun.from_events(load_run(Path(result["run_dir"])))
+        run.events = [e for e in run.events if e.get("operation", {}).get("method") != "click"]
+        errors = ui_plan_errors(run, load_plan(project / "approved.json"))
+        assert len(errors) == 1 and "a.visible: missing ordered UI action click" in errors[0]

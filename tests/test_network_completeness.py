@@ -27,7 +27,7 @@ def mutation(status=201):
 
 
 def setup_save(monkeypatch, during, complete, initial=0):
-    engine = PlaywrightCdpEngine()
+    engine = PlaywrightCdpEngine(capture_network_bodies=True)
     engine._capture_omissions["network_record_cap"] = initial
     engine._net.append(mutation())
     events = []

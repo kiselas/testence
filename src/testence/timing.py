@@ -15,9 +15,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .timing_attempts import AttemptTimes, attempt_row, render_attempts
+from ._repeated_steps import RepeatedSteps, render_repeats
+from .timing_attempts import AttemptTimes, render_attempts, render_settle
+from .timing_browser import BrowserReads, browser_row, render_browser
+from .timing_deadlines import ranked as ranked_deadlines
+from .timing_fingerprints import FingerprintReads, render_fingerprints
 from .timing_fixtures import fixture_report, render_fixtures
+from .timing_groups import failed_groups, render_groups
 from .timing_navigation import RouterProbes, probe_row
+from .timing_peaks import WaitPeaks, render_peaks
 from .timing_polling import Polling, measured_ms, polling_row
 from .timing_waits import WaitOutcomes, render_waits, wait_row
 
@@ -35,7 +41,7 @@ class TestTiming:
     waited_ms: float = 0.0
     polling: Polling = field(default_factory=Polling)
     probes: RouterProbes = field(default_factory=RouterProbes)
-    waits: WaitOutcomes = field(default_factory=WaitOutcomes)
+    waits: WaitOutcomes | None = None
     attempts: AttemptTimes = field(default_factory=AttemptTimes)
 
     @property
@@ -44,29 +50,64 @@ class TestTiming:
 
 
 def load(
-    run_dir: Path | str, *, profile_limit: int = 15, include_workload: bool = False
+    run_dir: Path | str,
+    *,
+    profile_limit: int = 15,
+    include_workload: bool = False,
+    _repeated: RepeatedSteps | None = None,
 ) -> dict[str, Any]:
     """Load one run. Request workload checks on both sides of a comparison."""
-    from testence.evidence.reconcile import reconcile_events
+    from testence.evidence.reconcile import _reconcile
     from testence.metrics import read_raw_run
-    from testence.profiling import summarize
 
     raw = read_raw_run(Path(run_dir))
-    # Reconciliation collapses shard ends into one logical run.end.
-    ends = Counter(str(e.get("worker") or "controller") for e in raw if e.get("kind") == "run.end")
-    fixtures = [e.get("fixture_timing") for e in raw if e.get("kind") == "run.end"]
-    events = reconcile_events(raw)
+    shards = None
     if include_workload:
-        from testence.timing_workload import describe
+        from testence.timing_workload import ShardSummary, describe_shards
 
-        workload = describe(raw, events)
+        shards = ShardSummary()
+    events, shard_ends = _reconcile(
+        raw, copy_events=False, observe=shards.observe if shards else None
+    )
     del raw
+    # Transfer only results from this exact reconciled snapshot. Neither
+    # node IDs nor proof IDs identify a row uniquely on damaged ledgers.
+    decoded: dict[int, WaitOutcomes] | None = {} if shards is not None else None
+    return _from_reconciled(
+        run_dir,
+        events,
+        shard_ends,
+        profile_limit=profile_limit,
+        workload=describe_shards(shards, events, _decoded=decoded) if shards is not None else None,
+        _decoded=decoded,
+        _repeated=_repeated,
+    )
+
+
+def _from_reconciled(
+    run_dir: Path | str,
+    events: list[dict[str, Any]],
+    shard_ends: list[dict[str, Any]],
+    *,
+    profile_limit: int = 15,
+    workload: dict[str, Any] | None = None,
+    _decoded: dict[int, WaitOutcomes] | None = None,
+    _repeated: RepeatedSteps | None = None,
+) -> dict[str, Any]:
+    """Project one snapshot. A logical end cannot stand in for physical worker ends."""
+    from testence.profiling import Profiler
+
+    ends = Counter(str(e.get("worker") or "controller") for e in shard_ends)
+    fixtures = [e.get("fixture_timing") for e in shard_ends]
     tests: dict[str, TestTiming] = {}
+    browser: dict[str, BrowserReads] = {}
     attempts = AttemptTimes()
+    peaks = WaitPeaks(ends, profile_limit)
     wall_ms: float | None = None
     run_id = ""
     starts: Counter[str] = Counter()
     incomplete = ends["controller"] != 1
+    group_failures = 0
 
     def of(event: dict[str, Any]) -> TestTiming | None:
         name = event.get("nodeid") or event.get("test")
@@ -77,7 +118,11 @@ def load(
             tests[key] = TestTiming(key)
         return tests[key]
 
+    repeated = _repeated if _repeated is not None else RepeatedSteps()
+    fingerprints = FingerprintReads()
+    profiler = Profiler(profile_limit, repeated=repeated, fingerprints=fingerprints)
     for event in events:
+        profiler.feed(event)
         kind = event.get("kind")
         if kind in ("ledger.damage", "worker.crash") or event.get("synthetic"):
             incomplete = True
@@ -86,11 +131,12 @@ def load(
             starts[str(event.get("worker") or "controller")] += 1
         elif kind == "run.end" and event.get("duration_ms") is not None:
             wall_ms = float(event["duration_ms"])
-        elif kind == "test.start":
-            attempts.observe(event)
+        elif kind in ("test.start", "test.end"):
             timing = of(event)
+            attempts.observe(event, per_test=timing.attempts if timing is not None else None)
             if timing is not None:
-                timing.attempts.observe(event)
+                if kind == "test.end":
+                    timing.status = str(event.get("status") or "")
                 timing.polling.first = None
         elif kind == "test.phase":
             timing = of(event)
@@ -99,6 +145,11 @@ def load(
                 timing.phases[phase] = timing.phases.get(phase, 0.0) + float(
                     event.get("duration_ms") or 0.0
                 )
+        elif kind == "net":
+            name = str(event.get("nodeid") or event.get("test") or "")
+            if name not in browser:
+                browser[name] = BrowserReads()
+            browser[name].observe(event)
         elif kind == "api.request":
             timing = of(event)
             if timing is not None:
@@ -111,18 +162,26 @@ def load(
                 timing.polling.observe(event["observation"])
         elif kind == "test.waits":
             timing = of(event)
+            parsed = _decoded.pop(id(event), None) if _decoded is not None else None
+            valid = False
             if timing is not None:
                 timing.probes.observe(event)
-                timing.waits.observe(event)
-                timing.waited_ms += float(event.get("waited_ms") or 0.0)
-        elif kind == "test.end":
-            attempts.observe(event)
-            timing = of(event)
-            if timing is not None:
-                timing.attempts.observe(event)
-                timing.status = str(event.get("status") or "")
-                timing.polling.first = None
+                if timing.waits is None and parsed is not None:
+                    timing.waits = parsed
+                else:
+                    # Preserve accumulation and sticky damage across reruns.
+                    if timing.waits is None:
+                        timing.waits = WaitOutcomes()
+                    timing.waits.observe(event)
+                valid = not timing.waits.invalid
+                timing.waited_ms += measured_ms(event.get("waited_ms")) or 0.0
+            peaks.observe(event, attempts, valid=valid)
+        elif kind == "step.end" and event.get("status") == "fail":
+            op = event.get("operation")
+            if isinstance(op, dict) and op.get("method") == "expect_together":
+                group_failures += 1
     rows = sorted(tests.values(), key=lambda t: t.total_ms, reverse=True)
+    tests.clear()
     complete = (
         not incomplete
         and wall_ms is not None
@@ -131,42 +190,103 @@ def load(
     )
     polling = polling_row([t.polling for t in rows], complete=complete)
     totals = {phase: round(sum(t.phases.get(phase, 0.0) for t in rows), 1) for phase in PHASES}
-    return {
+    profile = profiler.result()
+    details: dict[str, Any] = {}
+    if group_failures or peaks.present:
+        valid = (
+            complete
+            and not profile["unpaired_or_invalid"]
+            and not profile.get("id_collisions")
+            and not any(
+                e.get("synthetic")
+                or e.get("integrity_errors")
+                or e.get("run_status") == "incomplete"
+                for e in shard_ends
+            )
+        )
+        if group_failures:
+            details["failed_groups"] = (
+                failed_groups(events, max(1, profile_limit), group_failures, ends)
+                if valid
+                else None
+            )
+        if peaks.present:
+            details["slowest_waits"] = (
+                peaks.result() if valid and not attempts.invalid and not attempts.active else None
+            )
+    result: dict[str, Any] = {
         "schema": SCHEMA,
         "run_id": run_id,
         "run_dir": str(run_dir),
         "wall_ms": wall_ms,
         "tests": len(rows),
-        **({"workload": workload} if include_workload else {}),
+        **({"workload": workload} if workload is not None else {}),
         "phases_ms": totals,
-        "attempt_timing": attempt_row([attempts], complete=complete),
+        "attempt_timing": attempts.row(complete=complete),
         "fixture_timing": fixture_report(fixtures, complete=complete, names=True),
         "api": {
             "calls": polling["api_events"],
             "ms": round(sum(t.api_ms for t in rows), 1),
         },
         "polling": polling,
+        "browser_reads": browser_row(browser.values(), complete=complete),
         "router_probes": probe_row((t.probes for t in rows), complete=complete),
         "waited_ms": round(sum(t.waited_ms for t in rows), 1),
-        "wait_outcomes": wait_row((t.waits for t in rows), complete=complete),
-        "profile": summarize(events, limit=profile_limit),
-        "by_test": [
+        "wait_outcomes": wait_row(
+            (t.waits for t in rows if t.waits is not None), complete=complete
+        ),
+        "profile": profile,
+        "repeated_steps": repeated.result(max(1, profile_limit)),
+        **details,
+        "fingerprint_reads": fingerprints.result(
+            complete=complete
+            and not profile["unpaired_or_invalid"]
+            and not profile.get("id_collisions")
+        ),
+    }
+    # All totals are final. Release each accumulator as its report row
+    # takes its place, preserving the stable order even for equal times.
+    by_test: list[dict[str, Any]] = []
+    rows.reverse()
+    while rows:
+        t = rows.pop()
+        by_test.append(
             {
                 "test": t.test,
                 "status": t.status,
                 "ms": round(t.total_ms, 1),
-                "attempt_timing": attempt_row([t.attempts], complete=complete),
+                "attempt_timing": t.attempts.row(complete=complete),
                 **{phase: round(t.phases.get(phase, 0.0), 1) for phase in PHASES},
                 "api_calls": t.api_calls,
+                "browser_reads": browser_row([browser.pop(t.test)], complete=complete)
+                if t.test in browser
+                else None,
                 "polling": polling_row([t.polling], complete=complete),
                 "router_probes": probe_row([t.probes], complete=complete),
                 "api_ms": round(t.api_ms, 1),
                 "waited_ms": round(t.waited_ms, 1),
-                "wait_outcomes": wait_row([t.waits], complete=complete),
+                "wait_outcomes": wait_row([t.waits], complete=complete)
+                if t.waits is not None
+                else None,
             }
-            for t in rows
-        ],
-    }
+        )
+    result["by_test"] = by_test
+    return result
+
+
+def compare_runs(
+    first: Path | str, second: Path | str, *, profile_limit: int = 15
+) -> dict[str, Any]:
+    """Compare two saved runs without exporting the intermediate step identities."""
+    from .timing_changes import ComparedSteps, changes
+
+    before, after = ComparedSteps(), ComparedSteps()
+    document = compare(
+        load(first, profile_limit=profile_limit, include_workload=True, _repeated=before),
+        load(second, profile_limit=profile_limit, include_workload=True, _repeated=after),
+    )
+    document["step_changes"] = changes(before, after, document, profile_limit)
+    return document
 
 
 def compare(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
@@ -197,7 +317,12 @@ def compare(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
         "waited_ms",
         "wait_outcomes",
         "polling",
+        "browser_reads",
         "router_probes",
+        "repeated_steps",
+        "failed_groups",
+        "slowest_waits",
+        "fingerprint_reads",
     )
     return {
         "schema": SCHEMA,
@@ -250,9 +375,20 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
                 f"  {phase:<9} {_s(before['phases_ms'][phase])} -> {_s(after['phases_ms'][phase])}"
             )
         lines.append(f"  api       {_api_line(before)} -> {_api_line(after)}")
+        if before.get("browser_reads") or after.get("browser_reads"):
+            lines.append(
+                f"  browser   {render_browser(before.get('browser_reads'))} -> "
+                f"{render_browser(after.get('browser_reads'))}"
+            )
         lines.append(f"  waits     {_s(before['waited_ms'])} -> {_s(after['waited_ms'])}")
+        for label, run in (("before", before), ("after", after)):
+            lines.extend(render_fingerprints(run.get("fingerprint_reads"), top, label))
         lines.extend(render_waits(before.get("wait_outcomes"), label="before operations"))
         lines.extend(render_waits(after.get("wait_outcomes"), label="after operations"))
+        lines.extend(render_groups(before, top, "before "))
+        lines.extend(render_groups(after, top, "after "))
+        lines.extend(render_peaks(before, top, "before "))
+        lines.extend(render_peaks(after, top, "after "))
         lines.append("largest changes:")
         for row in document["by_test"][:top]:
             delta = row["delta_ms"]
@@ -266,8 +402,13 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
             lines.append(
                 f"  {shown:>9}  {_s(row['before_ms'])} -> {_s(row['after_ms'])}  {row['test']}"
             )
+        if step_changes := document.get("step_changes"):
+            from .timing_changes import render_changes
+
+            lines.extend(render_changes(step_changes, top))
         if current := document.get("profiles", {}).get("after"):
             lines.extend(render_profile(current, top=top))
+        lines.extend(render_repeats(after.get("repeated_steps", {}), top))
         return "\n".join(lines)
     phases = document["phases_ms"]
     lines.append(f"{document['run_id']}: {document['tests']} tests, wall {_s(document['wall_ms'])}")
@@ -279,7 +420,14 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
         )
     )
     lines.append(f"  api: {_api_line(document)}, waiting for the page: {_s(document['waited_ms'])}")
+    if browser := document.get("browser_reads"):
+        lines.append(f"  browser   {render_browser(browser)}")
     lines.extend(render_waits(document.get("wait_outcomes")))
+    lines.extend(render_groups(document, top))
+    lines.extend(render_peaks(document, top))
+    lines.extend(render_fingerprints(document.get("fingerprint_reads"), top))
+    if (document.get("wait_outcomes") or {}).get("deadlines"):
+        lines.extend(ranked_deadlines(document["by_test"], top))
     probes = document.get("router_probes")
     if probes and probes["fallback"]["n"]:
         lines.append(
@@ -309,6 +457,7 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
                 detail += (
                     ", capture unavailable" if duration is None else f", capture {duration:.1f} ms"
                 )
+                detail += render_settle(capture)
         lines.append(
             f"  {_s(row['ms']):>8}  {_s(row['setup'])} / {_s(row['call'])} / {_s(row['teardown'])}"
             f"{detail}, api {_api_line(row)}, waits {_s(row['waited_ms'])}"
@@ -316,4 +465,5 @@ def render(document: dict[str, Any], *, top: int = 15) -> str:
         )
     if "profile" in document:
         lines.extend(render_profile(document["profile"], top=top))
+    lines.extend(render_repeats(document.get("repeated_steps", {}), top))
     return "\n".join(lines)

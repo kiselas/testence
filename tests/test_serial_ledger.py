@@ -56,6 +56,38 @@ def test_failed_serial_run_is_read_once_in_physical_order_even_if_clock_moves(
     assert records[-1]["run_status"] == "failed"
 
 
+@pytest.mark.parametrize("reader", [evidence.read_run_ledgers, evidence.read_serial_ledger])
+@pytest.mark.parametrize("index", [1, 3])
+def test_pairs_cannot_stand_in_for_an_event_even_with_matching_digest(tmp_path, reader, index):
+    root = _write(tmp_path)
+
+    def replace_object(rows):
+        rows[index] = list(rows[index].items())
+
+    _revise(root, replace_object)
+    with pytest.raises(evidence.LedgerIntegrityError, match=f"event {index + 1}"):
+        reader(root)
+
+
+def test_all_mixed_id_and_manifest_issues_survive_one_validation_pass(tmp_path):
+    root = _write(tmp_path)
+
+    def mix(rows):
+        for i, row in enumerate(rows):
+            row.update(project_id=f"other-{i}", run_id=f"elsewhere-{i}")
+        rows[2]["event_id"] = rows[1]["event_id"]
+
+    _revise(root, mix)
+    errors = [e for e in evidence.read_run_ledgers(root) if e["kind"] == "ledger.damage"]
+    assert [e["integrity_code"] for e in errors] == [
+        "mixed_run_ids",
+        "mixed_project_ids",
+        "duplicate_event_id",
+        "manifest_run_id",
+        "manifest_project_id",
+    ]
+
+
 def test_reordered_records_rejected_even_with_fresh_manifest(tmp_path):
     root = _write(tmp_path)
     _revise(root, lambda rows: rows.insert(2, rows.pop(1)))

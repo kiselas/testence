@@ -173,6 +173,33 @@ def bind(
     return row, checks
 
 
+def result_conflict(fields: list[tuple[str, str, str | None]]) -> str | None:
+    """Check relationships between individually valid results from a single sample."""
+    # Ambiguity is measured on the raw address, before text or state filtering.
+    # A button can have the right label and wrong state, but it cannot have
+    # two different multiplicities in one observation.
+    ambiguous = {target for _, target, error in fields if error == "ambiguous"}
+    if ambiguous and any(
+        target in ambiguous and error != "ambiguous" for _, target, error in fields
+    ):
+        return "conflicting ambiguity for one simultaneous UI target"
+    for method, target, reason in fields:
+        if method != "expect_count" or reason is None:
+            continue
+        # Counted lists use canonical, simple document CSS paths. A heading
+        # outside the row can still match, even if the row is missing.
+        match = _PATH.fullmatch(target)
+        if match is None:
+            return "invalid simultaneous row count target"
+        prefix = f"css='{match[1]} "
+        if any(
+            error is None and (child == target or child.startswith(prefix))
+            for _, child, error in fields
+        ):
+            return "matched field without a confirmed unique visible row"
+    return None
+
+
 def expected_ui(group: str, method: str, target: str, value: str | None) -> dict[str, Any]:
     data: dict[str, Any] = {"together": group, "check": method, "target": target}
     if method == "expect_text":

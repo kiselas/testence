@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import deque
 from typing import Any
 
 from testence.contracts.document import loads_document
 from testence.contracts.versions import PACK_EVENTS_SCHEMA
 from testence.evidence import EvidenceWriter, budgets_for, estimate_tokens
+from testence.evidence.writer import _HistoryMemo
 
 MAX_SOURCE_BYTES = 1024 * 1024
 MAX_EVENTS = 64
@@ -107,6 +109,59 @@ def _encode(document: dict[str, Any]) -> str:
     return json.dumps(document, ensure_ascii=False, separators=(",", ":")) + "\n"
 
 
+def _bounded_history(
+    writer: EvidenceWriter,
+    document: dict[str, Any],
+    tail: deque[tuple[int, bytes, dict[str, Any]]],
+    matched: int,
+) -> str:
+    """Find the longest fitting suffix, projecting each candidate at most once."""
+    newest: list[dict[str, Any]] = []
+    omitted = document["omitted"]
+    memo = _HistoryMemo()
+
+    def encode_suffix(count: int) -> str:
+        while len(newest) < count:
+            offset, line, event = tail.pop()
+            projection = writer.sanitized(
+                {key: value for key, value in event.items() if key in _FIELDS},
+                _history=memo,
+            )
+            if projection.get("kind") == "api.request":
+                projection = _compact_call(projection)
+            newest.append(
+                {
+                    "offset": offset,
+                    "bytes": len(line),
+                    "sha256": hashlib.sha256(line).hexdigest(),
+                    "event": projection,
+                }
+            )
+        omitted["events"] = matched - count
+        document["status"] = "partial" if any(omitted.values()) else "complete"
+        document["events"] = list(reversed(newest[:count]))
+        return _encode(document)
+
+    # Each extra record adds more than the one digit the omission count can
+    # lose. The kernel estimate is monotone. Measure the actual JSON each time
+    # so UTF-8, escaping and the switch to "complete" are all accounted for.
+    budget = budgets_for("events")
+    low, high = 1, len(tail)
+    # The 4k budget held 11–15 events on the long UI histories in S8-378.
+    # This first probe also handles small histories in one encoding.
+    count = min(16, high)
+    best = None
+    while low <= high:
+        text = encode_suffix(count)
+        if estimate_tokens(text) <= budget:
+            best = text
+            low = count + 1
+        else:
+            high = count - 1
+        count = (low + high) // 2
+    return best if best is not None else encode_suffix(0)
+
+
 def execution_history(writer: EvidenceWriter, test_id: str, context: dict[str, Any]) -> str:
     """Return valid JSON within the section budget, with explicit omissions.
 
@@ -149,6 +204,11 @@ def execution_history(writer: EvidenceWriter, test_id: str, context: dict[str, A
             cut = len(raw)
         raw, start = raw[cut:], start + cut
         omitted["source_prefix_bytes"] = start
+    # Validate the entire source window, including rows that will age out.
+    # Only the newest MAX_EVENTS matches can ever reach the output.
+    required = {**binding, **expected}
+    tail: deque[tuple[int, bytes, dict[str, Any]]] = deque(maxlen=MAX_EVENTS)
+    matched = 0
     offset = start
     for line in raw.splitlines(keepends=True):
         source_offset = offset
@@ -159,35 +219,17 @@ def execution_history(writer: EvidenceWriter, test_id: str, context: dict[str, A
             event = loads_document(line, max_bytes=MAX_SOURCE_BYTES)
             if not isinstance(event, dict) or event.get("v") != "testence/2":
                 raise ValueError("unsupported event envelope")
+            if not isinstance(event.get("kind"), str):
+                raise ValueError("invalid event kind")
         except (ValueError, UnicodeDecodeError, RecursionError):
             omitted["invalid_records"] += 1
             continue
         if (
             event.get("test") != safe_test
             or event.get("kind") not in _KINDS
-            or any(event.get(key) != value for key, value in {**binding, **expected}.items())
+            or any(event.get(key) != value for key, value in required.items())
         ):
             continue
-        projection = writer.sanitized(
-            {key: value for key, value in event.items() if key in _FIELDS}
-        )
-        if projection.get("kind") == "api.request":
-            projection = _compact_call(projection)
-        document["events"].append(
-            {
-                "offset": source_offset,
-                "bytes": len(line),
-                "sha256": hashlib.sha256(line).hexdigest(),
-                "event": projection,
-            }
-        )
-        if len(document["events"]) > MAX_EVENTS:
-            document["events"].pop(0)
-            omitted["events"] += 1
-    if any(omitted.values()):
-        document["status"] = "partial"
-    while estimate_tokens(_encode(document)) > budgets_for("events") and document["events"]:
-        document["events"].pop(0)
-        omitted["events"] += 1
-        document["status"] = "partial"
-    return _encode(document)
+        matched += 1
+        tail.append((source_offset, line, event))
+    return _bounded_history(writer, document, tail, matched)

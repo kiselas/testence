@@ -207,11 +207,64 @@ blunt for `proven` to say much ([ADR-0033](adr/0033-negative-proof.md#tripwire))
 warning does not change the exit code. Each control costs one more run, and some
 claims have no honest control, so `proven` is a stricter level for the claims that matter most, not the default.
 
+### Checking selection before setup
+
+Use the reviewed inventory described below to stop an incomplete run before
+pytest starts fixtures. Pass the file to pytest itself. A separate collection
+process is unnecessary.
+
+```bash
+pytest -n 4 --testence-headless --testence-variant-inventory=reviewed.json
+```
+
+Use `=` when the inventory is outside the project. A separate path argument
+can affect pytest's root directory discovery and change the resolution of
+relative paths to plans.
+
+The check compares the set of project, plan, case, variant and required claim
+bindings after selection. Several tests can contribute to one binding. It
+cannot detect the loss of one of two tests proving exactly the same binding.
+Tests without a PlanSpec supply no bindings. For a deliberate subset use an
+independently reviewed inventory of that subset. With a full inventory a
+partial selection fails. Keep the reviewed file outside test authors' control.
+
+An unreadable file or mismatch produces a collection error and pytest exit 4.
+With xdist the controller checks the inventory once and compares each worker's
+ordered bindings and plan digests before dispatch. Workers need access to the
+controller's temporary directory. Missing worker data fails the check.
+Collection cannot verify browser actions or an actual result. Keep the final
+`ci evaluate --quality-mode proven --ui-plan plan.json --variant-inventory reviewed.json`
+check with its negative runs.
+
 ### Negative proof by variant
 
 With negative runs the summary shows both claims and variant-claim bindings.
-The default `proven` gate still accepts one proof per claim. Add
-`--require-variant-proof` to `ci evaluate` to require proof for each observed
+The default `proven` gate still accepts one proof per claim. Each pair
+must refer to the same test, project, plan, case and variant. A failure
+can count only if the assertion ID and oracle kind agree for that claim
+in both runs. Replacing a UI assertion with an API check alone produces
+`stale`, even when the recorded digests match. If several checks fail,
+only matching failures can contribute proof.
+
+For UI failures, both runs must use the same engine type, operation and
+recorded target including its scope. A redacted or truncated address
+cannot establish a match. Text checks retain exactness and uniqueness,
+while standalone text can vary with the seed. Value checks retain their
+plan source flag. Tables retain their declared count and digest, simultaneous
+checks retain every field in order, and screenshots retain the baseline
+digest, viewport dimensions and comparison limits. If no eligible failure
+remains, the evidence is `stale`.
+
+Pass `--ui-plan` to `ci evaluate` to enforce the reviewed actions in
+negative evidence too. For that plan, only a required UI check matching
+its declaration and approved expectations can supply UI credit. Ordered
+actions, selection mode, earlier states and browser ownership must hold
+in the control itself. Failed prerequisites cannot establish later results.
+A test-client write in a reviewed action window invalidates that chain.
+An independent eligible failure can still count. Without a pinned plan
+the comparison does not infer required actions from the green run.
+
+Add `--require-variant-proof` to `ci evaluate` to require proof for each observed
 project, plan, case, variant and required claim. The matching test must fail
 a required assertion of that claim with the same assertion ID and unchanged
 test and plan digests. A single failure can prove a binding with multiple

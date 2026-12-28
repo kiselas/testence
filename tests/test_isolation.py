@@ -135,6 +135,7 @@ def test_failed_start_releases_the_driver_it_already_created(monkeypatch):
     """
 
     stopped: list[str] = []
+    registered: list[str] = []
 
     class _Chromium:
         def launch(self, **kwargs: object) -> object:
@@ -146,7 +147,8 @@ def test_failed_start_releases_the_driver_it_already_created(monkeypatch):
         class selectors:
             @staticmethod
             def register(name: str, script: str, *, content_script: bool) -> None:
-                assert name in {"testence_rendered", "testence_scan"} and script and content_script
+                assert script and content_script
+                registered.append(name)
 
         def stop(self) -> None:
             stopped.append("driver")
@@ -162,6 +164,7 @@ def test_failed_start_releases_the_driver_it_already_created(monkeypatch):
         engine.start()
 
     assert stopped == ["driver"], "the driver started by the failed attempt is released"
+    assert registered == ["testence_rendered", "testence_scan", "testence_table"]
 
 
 def test_ephemeral_debug_port_resolves_to_an_attachable_endpoint():

@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import threading
 from http.server import BaseHTTPRequestHandler
 
 import pytest
@@ -69,22 +68,16 @@ def two_origins():
         def log_message(self, *args):
             pass
 
-    other = LoopbackHTTPServer(("127.0.0.1", 0), Other)
-    target_url = f"http://127.0.0.1:{other.server_port}/ready"
-
     class Redirecting(Other):
         def do_GET(self):  # noqa: N802 - http.server API
             self.send_response(302)
             self.send_header("location", target_url)
             self.end_headers()
 
-    origin = LoopbackHTTPServer(("127.0.0.1", 0), Redirecting)
-    servers = (origin, other)
-    for server in servers:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{origin.server_port}"
-    for server in servers:
-        server.shutdown()
+    with LoopbackHTTPServer(("127.0.0.1", 0), Other).serving_fixture() as other:
+        target_url = f"http://127.0.0.1:{other.server_port}/ready"
+        with LoopbackHTTPServer(("127.0.0.1", 0), Redirecting).serving_fixture() as origin:
+            yield f"http://127.0.0.1:{origin.server_port}"
 
 
 def test_a_readiness_check_is_not_answered_by_another_origin(tmp_path, two_origins):

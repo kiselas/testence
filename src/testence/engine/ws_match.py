@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
-from testence._evidence_json import decode_evidence
+from testence._network_json import network_json
 
 
 def _validate(value: Any, depth: int = 0) -> None:
@@ -40,6 +40,9 @@ def _matches(expected: Any, actual: Any) -> bool:
             _matches(x, y) for x, y in zip(expected, actual, strict=True)
         )
     return bool(expected == actual)
+
+
+_HEADER = re.compile(r"42(?:(/[^,]*),)?[0-9]*(?=\[)")
 
 
 @dataclass(frozen=True, repr=False, kw_only=True)
@@ -85,14 +88,11 @@ class WsMatch:
             return True
         if self.event is not None:
             # Engine.IO message, Socket.IO EVENT, optional namespace and ack ID.
-            header = re.match(r"42(?:(/[^,]*),)?[0-9]*(?=\[)", payload)
+            header = _HEADER.match(payload)
             if not header or (header[1] or "/") != (self.namespace or "/"):
                 return False
             payload = payload[header.end() :]
-        try:
-            obj = decode_evidence(payload)
-        except (ValueError, RecursionError):
-            return False
+        obj = network_json(payload)
         if self.event is not None:
             if not isinstance(obj, list) or not obj or obj[0] != self.event:
                 return False

@@ -15,6 +15,7 @@ from .evidence.reconcile import reconcile_events
 from .profiling import PREPARATION
 from .timing import PHASES
 from .timing_attempts import AttemptTimes, attempt_row
+from .timing_browser import BrowserReads, browser_row
 from .timing_fixtures import fixture_report
 from .timing_navigation import RouterProbes, probe_row
 from .timing_polling import Polling, measured_ms, polling_row
@@ -89,11 +90,17 @@ class _BrowserCloses:
 
 def _distribution(values: list[float]) -> dict[str, Any]:
     n = len(values)
+    if not n:
+        return {"n": 0, "ms": None, "p50_ms": None, "p95_ms": None}
+    # Keep execution order for the deciles. Share one sort for both percentiles.
+    ordered = sorted(values)
+    midpoint = n // 2
+    p50 = ordered[midpoint] if n % 2 else (ordered[midpoint - 1] + ordered[midpoint]) / 2
     return {
         "n": n,
-        "ms": round(sum(values), 1) if n else None,
-        "p50_ms": round(median(values), 1) if n else None,
-        "p95_ms": sorted(values)[math.ceil(n * 0.95) - 1] if n else None,
+        "ms": round(sum(values), 1),
+        "p50_ms": round(p50, 1),
+        "p95_ms": ordered[math.ceil(n * 0.95) - 1],
     }
 
 
@@ -101,33 +108,48 @@ def _distribution(values: list[float]) -> dict[str, Any]:
 class _AttemptOrder:
     """Keep local order. A missing first sample must never promote a later test."""
 
-    active: tuple[str, ...] | None = None
+    active: tuple[str | None, ...] | None = None
     current: dict[str, float] = field(default_factory=dict)
     first: dict[str, float] | None = None
     later: dict[str, list[float]] = field(default_factory=lambda: defaultdict(list))
     invalid: bool = False
 
-    def observe(self, event: dict[str, Any]) -> None:
+    def observe(self, event: dict[str, Any], duration: float | None = None) -> None:
+        if self.invalid:
+            return
         identity = (
-            str(event.get("test") or event.get("nodeid") or ""),
-            str(event.get("attempt_id") or ""),
-            str(event.get("variant_id") or ""),
+            event.get("test"),
+            event.get("nodeid"),
+            event.get("project_id"),
+            event.get("run_id"),
+            event.get("run"),
+            event.get("case_id"),
+            event.get("variant_id"),
+            event.get("attempt_id"),
+            event.get("proof_id"),
         )
         if event["kind"] == "test.start":
-            if self.active is not None or not identity[0]:
+            if (
+                self.active is not None
+                or not (identity[0] or identity[1])
+                or any(v is not None and not isinstance(v, str) for v in identity)
+            ):
                 self.invalid = True
             self.active = identity
             self.current = {}
-        elif self.active != identity:
+        elif self.active != identity or duration is None:
             self.invalid = True
         elif event["kind"] == "test.phase":
             phase = event.get("phase")
-            value = measured_ms(event.get("duration_ms"))
-            if phase not in PHASES or phase in self.current or value is None:
+            if phase not in PHASES or phase in self.current:
                 self.invalid = True
             else:
-                self.current[phase] = value
+                self.current[phase] = duration
         else:
+            # Three phase samples and one endpoint, each rounded to 0.1 ms.
+            if sum(self.current.values()) - duration > 0.2 + 1e-9:
+                self.invalid = True
+                return
             if self.first is None:
                 self.first = self.current
             else:
@@ -159,13 +181,14 @@ class _Worker:
     durations: list[float] = field(default_factory=list)
     phases: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     phase_samples: Counter[str] = field(default_factory=Counter)
-    last: float | None = None
+    last_ts: str | None = None
     started: int = 0
     ended: int = 0
     retries: int = 0
     retry_ms: float = 0
 
-    def row(self, index: int, last: float | None) -> dict[str, Any]:
+    def row(self, index: int, finish: float | None, last: float | None) -> dict[str, Any]:
+        distribution = _distribution(self.durations)
         n = len(self.durations)
         window = math.ceil(n / 10)
         return {
@@ -175,15 +198,15 @@ class _Worker:
             "measured": n,
             "repeated_attempts": self.retries,
             "repeated_ms": round(self.retry_ms, 1),
-            "attempt_ms": round(sum(self.durations), 1),
+            "attempt_ms": distribution["ms"] if n else 0,
             "phases_ms": {p: round(self.phases[p], 1) for p in PHASES},
             "phase_samples": {p: self.phase_samples[p] for p in PHASES},
-            "p50_ms": round(median(self.durations), 1) if n else None,
-            "p95_ms": sorted(self.durations)[math.ceil(n * 0.95) - 1] if n else None,
+            "p50_ms": distribution["p50_ms"],
+            "p95_ms": distribution["p95_ms"],
             "first_decile_p50_ms": round(median(self.durations[:window]), 1) if n >= 10 else None,
             "last_decile_p50_ms": round(median(self.durations[-window:]), 1) if n >= 10 else None,
-            "finished_before_last_ms": round(1000 * (last - self.last), 1)
-            if last is not None and self.last is not None
+            "finished_before_last_ms": round(1000 * (last - finish), 1)
+            if last is not None and finish is not None
             else None,
         }
 
@@ -194,6 +217,7 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
     closes: dict[str, _BrowserCloses] = defaultdict(_BrowserCloses)
     all_closes = _BrowserCloses()
     polls: dict[str, Polling] = defaultdict(Polling)
+    browser: dict[str, BrowserReads] = defaultdict(BrowserReads)
     probes: dict[str, RouterProbes] = defaultdict(RouterProbes)
     waits = WaitOutcomes()
     starts: Counter[str] = Counter()
@@ -204,13 +228,15 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
     counts: dict[str, Counter[str]] = defaultdict(Counter)
     wall = None
     for event in events:
-        worker = str(event.get("worker") or "controller")
         kind = event.get("kind")
+        if kind not in ("run.start", "run.end"):
+            continue
+        worker = str(event.get("worker") or "controller")
         if kind == "run.start":
             starts[worker] += 1
             if worker != "controller":
                 workers[worker]
-        elif kind == "run.end":
+        else:
             ends[worker] += 1
             fixtures[worker] = event.get("fixture_timing")
             if worker == "controller":
@@ -218,15 +244,17 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
     for event in reconcile_events(events):
         worker = str(event.get("worker") or "controller")
         kind = event.get("kind")
-        if kind in ("test.start", "test.phase", "test.end") and not event.get("synthetic"):
-            workers[worker].order.observe(event)
-            if kind != "test.phase":
-                workers[worker].times.observe(event)
         if kind in ("ledger.damage", "worker.crash"):
             issues[kind] += 1
         elif kind == "test.start":
             polls[worker].first = None
-            workers[worker].started += 1
+            w = workers[worker]
+            w.started += 1
+            if event.get("synthetic"):
+                w.order.invalid = True
+            else:
+                w.order.observe(event)
+                w.times.observe(event)
         elif kind == "test.end":
             polls[worker].first = None
             if event.get("synthetic"):
@@ -234,8 +262,10 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
                 continue
             w = workers[worker]
             w.ended += 1
-            w.last = _timestamp(event.get("ts"))
+            w.last_ts = event.get("ts")
             duration = measured_ms(event.get("duration_ms"))
+            w.order.observe(event, duration)
+            w.times.observe(event)
             if duration is None:
                 issues["missing_duration"] += 1
                 continue
@@ -246,11 +276,18 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
         elif kind == "test.phase":
             phase = event.get("phase")
             duration = measured_ms(event.get("duration_ms"))
+            w = workers[worker]
+            if event.get("synthetic"):
+                w.order.invalid = True
+            else:
+                w.order.observe(event, duration)
             if phase in PHASES and duration is not None:
-                workers[worker].phases[phase] += duration
-                workers[worker].phase_samples[phase] += 1
+                w.phases[phase] += duration
+                w.phase_samples[phase] += 1
             else:
                 issues["invalid_phase"] += 1
+        elif kind == "net":
+            browser[worker].observe(event)
         elif kind == "test.waits":
             probes[worker].observe(event)
             waits.observe(event)
@@ -308,23 +345,36 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
             issues["inconsistent_duration"] += 1
         if sum(w.phases.values()) > sum(w.durations) + max(1, w.ended * 0.2):
             issues["inconsistent_phases"] += 1
-    last = max((w.last for w in workers.values() if w.last is not None), default=None)
-    if issues or any(w.ended and w.last is None for w in workers.values()):
+    # Only the final real end on each worker participates in the comparison.
+    # A missing final timestamp must not fall back to an earlier one.
+    finishes = {
+        k: _timestamp(w.last_ts) if w.ended and not issues else None for k, w in workers.items()
+    }
+    last = max((ts for ts in finishes.values() if ts is not None), default=None)
+    if any(w.ended and finishes[k] is None for k, w in workers.items()):
         last = None
-    rows = [w.row(i, last) for i, w in enumerate(workers.values(), 1)]
+    rows = [w.row(i, finishes[k], last) for i, (k, w) in enumerate(workers.items(), 1)]
     for name, row in zip(workers, rows, strict=True):
         w = workers[name]
         row["attempt_order"] = None if issues else w.order.row(w.durations)
-        row["attempt_timing"] = attempt_row([w.times], complete=not issues)
+        row["attempt_timing"] = w.times.row(complete=not issues)
         row["fixture_timing"] = fixture_report([fixtures.get(name)], complete=not issues)
         row["polling"] = polling_row([polls[name]], complete=not issues)
+        row["browser_reads"] = browser_row([browser[name]], complete=not issues)
         row["router_probes"] = probe_row([probes[name]], complete=not issues)
         if name in closes:
             row["browser_close"] = closes[name].row()
     total = sum(row["attempt_ms"] for row in rows)
     capacity = wall * len(rows) if wall and not issues else None
     phase_total = sum(sum(w.phases.values()) for w in workers.values())
-    full_phases = all(w.phase_samples[p] == w.ended for w in workers.values() for p in PHASES)
+    # Equal counts alone hide a duplicate on one attempt and a gap on another.
+    attempt_timing = attempt_row((w.times for w in workers.values()), complete=not issues)
+    full_phases = attempt_timing is not None and all(
+        not w.order.invalid
+        and w.order.active is None
+        and all(w.phase_samples[p] == w.ended for p in PHASES)
+        for w in workers.values()
+    )
 
     def breakdown(group: str) -> list[dict[str, Any]]:
         result = [
@@ -340,7 +390,7 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
         "workers": rows,
         "attempts": sum(w.started for w in workers.values()),
         "attempt_ms": round(total, 1),
-        "attempt_timing": attempt_row((w.times for w in workers.values()), complete=not issues),
+        "attempt_timing": attempt_timing,
         "fixture_timing": fixture_report(fixtures.values(), complete=not issues),
         "phases_ms": {p: round(sum(w.phases[p] for w in workers.values()), 1) for p in PHASES},
         "outside_attempt_ms": round(max(0, capacity - total), 1) if capacity else None,
@@ -355,6 +405,7 @@ def aggregate(events: list[dict[str, Any]]) -> dict[str, Any]:
         "router_probes": probe_row(probes.values(), complete=not issues),
         "api": breakdown("api"),
         "polling": polling_row(list(polls.values()), complete=not issues),
+        "browser_reads": browser_row(browser.values(), complete=not issues),
         "lifecycle": breakdown("lifecycle"),
         "browser_close": all_closes.row(),
     }

@@ -101,9 +101,18 @@ Before running cases in parallel against one shared target, or marking one
   each differing field. `ex.verify_state` proves a state, not which action caused it: a
   read of a row that already matched is `verified` without any save, so use it only when
   the checked fields cannot hold before the action. `ex.verify` compares two views taken once.
-  Do not guess an oracle's endpoint: run the test once, then `testence oracle suggest
-  <run dir> --json` lists the reads that prove each mutation the run made and a
-  `save_and_verify_state` call to complete.
+  Run the test once and use `testence oracle suggest <run dir> --json` to find
+  candidate reads for the relevant variant and attempt. Check warnings. Confirm
+  legacy hints without mocks. Even a strong traffic match only identifies a route.
+  Complete `save_and_verify_state` for a save returning nonempty JSON with a fresh
+  read and expectations from the seed or plan. For DELETE 204 on a seeded item,
+  use `delete_and_verify_absence` only if the contract removes the item and GET
+  reads it at that path. For a retained row in a parent JSON array, use
+  `delete_and_verify_collection_update` with the seeded ID and distinct before
+  and after states. Confirm the route and semantics for `review_collection`.
+  A missing list entry cannot prove absence. Preserve related permission checks.
+  A `manual` hint requires choosing the state transition and independent read.
+  Assert the visible result of the same click separately.
 - Prefer the DSL. Check state with its exact checks — `expect_text`, `expect_value`,
   `expect_count`, `expect_visible`/`expect_hidden`, `expect_enabled`/`expect_disabled`,
   `expect_checked`, `expect_attribute`, `expect_url`, `expect_settled` (before measuring

@@ -5,8 +5,10 @@ import time
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
+from playwright.sync_api import Locator, Page
 
 from testence.assurance import evaluate_attempt, ui_steps
 from testence.contracts import PlanSpec, load_plan
@@ -15,7 +17,9 @@ from testence.debug import debug
 from testence.dsl.steps import Actions, StepFailed
 from testence.engine import Target
 from testence.engine.playwright_cdp import PlaywrightCdpEngine
+from testence.engine.protocol import SplitRow
 from testence.engine.row import decode, sample
+from testence.evidence import EvidenceWriter
 from testence.export import LoadedRun
 from testence.metrics import load_run
 from testence.pytest_plugin import _TestContract
@@ -75,7 +79,7 @@ def observed(browser):
     ]
     writer = SimpleNamespace(emit=lambda kind, **data: events.append({"kind": kind, **data}))
     browser.native_page().set_content(MARKUP)
-    return Actions(browser, writer, "case", plan=plan), events
+    return Actions(browser, cast(EvidenceWriter, writer), "case", plan=plan), events
 
 
 @pytest.mark.parametrize(
@@ -124,6 +128,10 @@ def test_remount_and_order_independent_mapping(observed):
     ex.expect_together("offer", dict(reversed(FIELDS.items())), timeout_ms=1300)
     assert list(ui_steps(events)) == list(FIELDS)
     assert all(e.get("outcome", "passed") == "passed" for e in events)
+    entry = ex.engine.wait_ledger()[-1]
+    assert entry["op"] == "observe_together" and entry["condition"] == "matched"
+    samples, changes, split = entry["row_samples"]
+    assert 0 <= changes < samples and split == 0
 
 
 def test_split_frames_never_add_up(observed):
@@ -145,6 +153,51 @@ def test_split_frames_never_add_up(observed):
         ["status"],
         ["available"],
     )
+    entry = ex.engine.wait_ledger()[-1]
+    assert entry["op"] == "observe_together" and entry["condition"] == "mismatch"
+    samples, changes, split = entry["row_samples"]
+    # A busy browser can sample the same animation phase on every poll.
+    assert 0 <= changes < samples and split == int(changes > 0)
+    assert ("Each field matched separately" in events[-1]["error"]) == bool(split)
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_only_the_failing_sample_controls_step_and_assertions(observed, monkeypatch, split):
+    ex, events = observed
+    last = ["mismatch", None, None]
+    result = SplitRow(last) if split else last
+    monkeypatch.setattr(ex.engine, "observe_together", lambda *_: result)
+    with pytest.raises(StepFailed):
+        ex.expect_together("offer", FIELDS)
+    assert events[-1]["status"] == "fail"
+    assert ("Each field matched separately" in events[-1]["error"]) == split
+    assert "status (mismatch)" in events[-1]["error"]
+    assert [e["outcome"] for e in events if e["kind"] == "assertion"] == [
+        "failed",
+        "passed",
+        "passed",
+    ]
+    assert list(ui_steps(events)) == list(FIELDS)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        SplitRow([None, None, None]),
+        SplitRow(["ambiguous", None, None]),
+        SplitRow(["mismatch", "ambiguous", "ambiguous"]),
+        [None, "ambiguous", None],
+        [None, "mismatch", "ambiguous"],
+        [None, None, "ambiguous"],
+    ],
+)
+def test_impossible_sample_is_inconclusive(observed, monkeypatch, values):
+    ex, events = observed
+    monkeypatch.setattr(ex.engine, "observe_together", lambda *_: values)
+    with pytest.raises(StepFailed):
+        ex.expect_together("offer", FIELDS)
+    assert [e["outcome"] for e in events if e["kind"] == "assertion"] == ["inconclusive"] * 3
+    assert "Each field matched separately" not in events[-1]["error"]
 
 
 def test_unavailable_transport_cannot_be_a_ui_failure(observed, monkeypatch):
@@ -212,10 +265,10 @@ def test_plan_errors(damage):
 
 @pytest.mark.parametrize("misses", [0, 1, 6, 7, 9])
 def test_ready_row_never_pauses_and_replacements_have_bounded_fast_polls(misses):
-    pauses = []
+    pauses: list[float] = []
     flags = iter(["row,v0"] * misses + ["row,v0,v1"])
-    page = SimpleNamespace(wait_for_timeout=pauses.append)
-    scan = SimpleNamespace(get_attribute=lambda attr, timeout: next(flags))
+    page = cast(Page, SimpleNamespace(wait_for_timeout=pauses.append))
+    scan = cast(Locator, SimpleNamespace(get_attribute=lambda attr, timeout: next(flags)))
     assert sample(page, scan, [1, 2], time.monotonic() + 2) == [None, None]
     assert pauses == ([12] * 6 + [40] * 3)[:misses]
 
@@ -223,14 +276,14 @@ def test_ready_row_never_pauses_and_replacements_have_bounded_fast_polls(misses)
 def test_last_timely_sample_only(monkeypatch):
     clock = [0.0]
     monkeypatch.setattr("testence.engine.row.time", SimpleNamespace(monotonic=lambda: clock[0]))
-    page = SimpleNamespace(wait_for_timeout=lambda ms: None)
+    page = cast(Page, SimpleNamespace(wait_for_timeout=lambda ms: None))
     flags = iter(["row,v0", "row,v1", "row,v0,v1"])
 
     def read(attr, timeout):
         clock[0] += 0.09
         return next(flags)
 
-    scan = SimpleNamespace(get_attribute=read)
+    scan = cast(Locator, SimpleNamespace(get_attribute=read))
     assert sample(page, scan, [1, 2], 0.2) == ["mismatch", None]
     with pytest.raises(TimeoutError):
         sample(page, scan, [1, 2], 0.2)
@@ -286,11 +339,11 @@ def test_snapshot_is_a_strict_leaf(replay, damage):
     assert state["assurance"] == "unverified" and state["observed_required_assertions"] == 0
     errors = ui_plan_errors(LoadedRun.from_events(events), plan)
     assert len(errors) == len(FIELDS)
-    reason = (
-        "nested step inside UI check"
-        if damage == "nested"
-        else "empty weakenings and zero children"
-    )
+    reason = {
+        "nested": "nested step inside simultaneous UI check",
+        "boolean": "invalid child count for simultaneous UI check",
+        "weak": "non-strict UI check",
+    }[damage]
     for aid in FIELDS:
         assert any(aid in e and reason in e for e in errors)
 
@@ -302,6 +355,25 @@ def test_review_and_projection(replay):
     assert not ui_plan_errors(run, plan)
     assert len({id(s) for s in ui_steps(events).values()}) == 1
     assert list(ui_steps(events)) == list(FIELDS)
+
+
+@pytest.mark.parametrize("ambiguous", ["caption", "available"])
+@pytest.mark.parametrize("other", ["passed", "mismatch", "ambiguous"])
+def test_ambiguity_is_shared_by_every_property_of_a_button(replay, ambiguous, other):
+    _, original = replay
+    events = deepcopy(original)
+    for event in events:
+        if (
+            event["kind"] == "step.end"
+            and event.get("operation", {}).get("method") == "expect_together"
+        ):
+            event["status"] = "fail"
+        if event["kind"] != "assertion" or event["assertion_id"] == "status":
+            continue
+        reason = "ambiguous" if event["assertion_id"] == ambiguous else other
+        if reason != "passed":
+            event.update(outcome="failed", actual={"error": reason})
+    assert list(ui_steps(events)) == (list(FIELDS) if other == "ambiguous" else [])
 
 
 @pytest.mark.parametrize(
@@ -372,23 +444,47 @@ def test_action_owner_is_a_real_browser_context(observed, other):
         ex.engine = main
         ex.expect_together("offer", FIELDS)
         plan = PlanSpec.from_dict(plan_doc())
-        # Model both boundaries and the identity stamped by EvidenceWriter.
+        # Exercise the report projection with a complete attempt, keeping both
+        # browser contexts and all recorded actions exactly as emitted.
         events.append({"kind": "test.end", "status": "passed"})
-        for event in events:
+        for i, event in enumerate(events, 2):
             event.update(
+                v="testence/2",
+                run="row",
+                run_id="row",
+                worker="controller",
+                seq=i,
+                event_id=f"controller:{i}",
+                project_id="audit",
+                case_id="one",
+                variant_id="default",
+                attempt_id="attempt-controller-1",
                 test="case",
+                parameters={},
                 proof_id="proof",
                 plan_digest=plan.digest,
-                policy_digest=events[0].get("policy_digest"),
+                policy_digest=events[0]["policy_digest"],
+                test_digest="sha256:" + "b" * 64,
             )
-        test = SimpleNamespace(plan_id="rows", case_id="one", proof_id="proof", nodeid="case")
-        run = SimpleNamespace(project_id="audit", events=events, tests=[test])
+        meta = dict(
+            v="testence/2", run="row", run_id="row", worker="controller", project_id="audit"
+        )
+        n = len(events) + 2
+        run = LoadedRun.from_events(
+            [
+                dict(meta, kind="run.start", event_id="controller:1", seq=1),
+                *events,
+                dict(meta, kind="run.end", event_id=f"controller:{n}", seq=n, status="passed"),
+            ]
+        )
         errors = ui_plan_errors(run, plan)
         if other:
             assert len(errors) == 3
             assert all("missing ordered UI action" in e for e in errors)
         else:
             assert errors == []
+            run.events[:] = [e for e in run.events if e["kind"] != "test.end"]
+            assert any("missing attempt end" in e for e in ui_plan_errors(run, plan))
     finally:
         ex.engine = main
         sibling.stop()
@@ -421,7 +517,7 @@ def test_disabled_and_named_button_in_shadow_root(browser):
         )
     ]
     writer = SimpleNamespace(emit=lambda kind, **data: events.append({"kind": kind, **data}))
-    ex = Actions(browser, writer, "case", plan=plan)
+    ex = Actions(browser, cast(EvidenceWriter, writer), "case", plan=plan)
     page = browser.native_page()
     page.set_content("<main></main>")
     page.evaluate(
@@ -476,7 +572,7 @@ def test_select_unique_row_by_icon_before_checking_fields(browser, damage):
         )
     ]
     writer = SimpleNamespace(emit=lambda kind, **data: events.append({"kind": kind, **data}))
-    ex = Actions(browser, writer, "case", plan=plan)
+    ex = Actions(browser, cast(EvidenceWriter, writer), "case", plan=plan)
     card = MARKUP.replace("<span", '<svg class="cloud"></svg><span')
     if damage == "hidden-copy":
         card += card.replace("<article ", "<article hidden ")

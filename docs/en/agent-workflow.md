@@ -180,7 +180,62 @@ testence plan validate specs/checkout-discount.md --json
 testence plan prepare specs/checkout-discount.md --project . --json
 ```
 
-Run `plan prepare` before opening a browser; `--profile <name>` selects a profile that
+To catch missing prerequisites while the stand is offline, add
+`--check-bindings .` to `plan validate`. Replace the dot with the project
+directory and pass `--profile <name>` when needed. This checks project
+identity and requires a nonempty list of known check IDs per scenario,
+even for a relaxed project. Exit 2 indicates invalid input. A successful
+JSON summary includes `bindings_valid: true`. No probes or fixes run.
+This cannot establish that the chosen checks are sufficient or that the
+target is ready. Strict preparation blocks empty lists as well as missing
+mappings. Add actual prerequisites before continuing.
+
+To detect a removed check even when other checks remain, record the
+minimum required IDs for each scenario in the reviewed plan. For example,
+the following fragment belongs to a plan with two scenarios.
+
+```json
+{
+  "x-testence-readiness": {
+    "checkout": ["login", "cart"],
+    "browse": ["login", "catalog"]
+  }
+}
+```
+
+When present, the section must list every scenario in this plan exactly
+once with a nonempty array of distinct IDs. Both
+`plan validate PLAN --check-bindings .` and `plan prepare PLAN`
+require those IDs in the selected profile's explicit scenario mappings,
+including on relaxed projects. Missing IDs cause exit 2 before any probe
+or fix. Additional checks still run. The order of IDs is immaterial.
+To detect changes under an existing ID, generate a draft offline.
+
+```bash
+testence plan validate PLAN --check-bindings . --draft-readiness --json
+```
+
+Check the definitions against the intended prerequisites before copying
+both fields of `readiness_draft` into the plan. If the plan already
+specifies the minimum IDs, only those checks are included. Otherwise
+the draft uses the current mappings for this plan. Keep IDs public.
+The draft contains IDs and digests, with no request URLs, expected
+values or environment contents. Use synthetic values. Hashing is not
+a way to protect low-entropy secrets.
+
+`x-testence-readiness-digests` must cover every required ID exactly.
+Relative targets can move to a new profile host with the same base path.
+The effective HTTP route, query, accepted statuses, request timeouts,
+JSON pointer, expected value and any fix recipe are covered. An absolute
+URL binds its host too. Variable names and file paths are covered.
+The data behind them still requires fresh checks. Extra project checks
+continue to run, outside the minimum. Review profile origins, TLS
+settings and any redirects separately. A conflicting definition blocks
+even a new draft. Review proposed changes separately and protect the
+approved plan digest. Older readers may ignore extensions. Use S8-266
+for ID lists and S8-268 for definitions.
+
+Run `plan prepare` before opening a browser. `--profile <name>` selects a profile that
 `testence.json` declares under `profiles` ([configuration](configuration.md)). The
 `readiness` object
 maps scenarios to reusable `env`, project-relative `file`, and read-only `http` checks,
@@ -209,6 +264,39 @@ To compare a JSON fixture with `equals`, supply a `json_pointer`. Use
 `""` for the whole document or `"/rows/0/ready"` for the first row's flag.
 An array index must be a nonnegative decimal integer without leading zeros.
 JSON booleans are distinct from numbers even inside arrays and objects.
+Use UTF-8 JSON with unique keys. Specify exactly one HTTP target
+(`path` or `url`). An environment check must name at least one variable.
+
+A 200 from a login page after a redirect no longer establishes readiness.
+Without `redirects`, the regular urllib path may follow a redirect before
+the check rejects the answer. To stop before following **any** redirect,
+set `"redirects": []`. If a route is expected to move, specify every
+required hop in order. For example, this check requires a single 307
+and then a 200 with a JSON boolean at `/ready`.
+
+```json
+{
+  "id": "cart",
+  "type": "http",
+  "path": "/cart",
+  "redirects": [{"status": 307, "target": "/cart/?scope=example"}],
+  "status": 200,
+  "json_pointer": "/ready",
+  "equals": true
+}
+```
+
+Each target is an origin-relative path starting with a single slash,
+including the exact query string. Encode non-ASCII characters. No fragments,
+repeated targets or changes of origin. Up to ten hops with codes 301, 302,
+303, 307 and 308 are supported. A missing, extra or different hop fails.
+The terminal response must still meet the original status and body checks.
+A direct 200 alone does not establish which content was returned.
+
+An explicit list uses a dedicated opener that checks each hop before
+following it. Review the proxy and TLS configuration separately if you rely
+on an application-installed opener. Update reviewed readiness digests
+after reviewing a change to the list. Plans using this option require S8-270.
 
 For an already started local service, an HTTP check can set a separate
 TCP connection limit in milliseconds, for example
@@ -431,6 +519,13 @@ summary alone proves neither that a request happened nor that the UI succeeded.
 See the [paired Chromium experiment](../audits/2026-12-23/loyalty/signals.md).
 
 ## 6. Judge from evidence
+
+With the pytest `ex` fixture, `test.waits` and `testence timing` include
+Playwright calls in steps entered on a secondary engine of the same
+`Actions` instance. Primary and secondary engines keep independent local
+ledgers. Secondary setup and calls outside those steps stay out of this
+total. Their absence from older summaries cannot tell you whether an
+interaction happened. Use the bound action and result events for that.
 
 On failure, the agent receives the smallest redacted pack that can support a decision and
 fills in its `verdict.template.json`. The verdict contract is:

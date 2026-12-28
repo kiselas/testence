@@ -195,7 +195,7 @@ def test_snapshot_matches_literal_test_ids_without_interpreting_css(browser):
     # Opaque values must not turn into selectors or match an earlier button.
     for key in ("save", "01-save_2", "сохранить", "a.b", 'x"], #decoy, [id="x', "a\\b"):
         page.locator("#real").evaluate("(el, key) => el.dataset.testid = key", key)
-        expected = {
+        expected: dict[str, Any] = {
             "tag": "button",
             "id": "real",
             "testid": key,
@@ -364,6 +364,121 @@ def test_descendant_css_rechecks_the_host_after_change(browser, monkeypatch):
         page.locator("main").evaluate("el=>el.classList.toggle('card')")
 
 
+@pytest.mark.parametrize("outer", [".summary", "#box"])
+@pytest.mark.parametrize("middle", [".total", "#group"])
+def test_summary_descendants_across_two_shadow_boundaries(browser, monkeypatch, outer, middle):
+    from testence.engine import outcome_snapshot, playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content("""<!doctype html>
+        <aside></aside><main id="box" class="summary"><article></article>
+          <div id="group" class="total"><dd>Light</dd></div></main>
+        <footer></footer>""")
+    page.evaluate("""() => {
+        const shadow = el => el.attachShadow({mode:'open'});
+        shadow(document.querySelector('aside')).innerHTML =
+            '<div class="total" id="group"><dd>Wrong branch</dd></div>';
+        const root = shadow(document.querySelector('article'));
+        root.innerHTML = '<dd>Wrong level</dd><section class="total" id="group"><dd>Outer</dd></section>';
+        shadow(root.querySelector('section')).innerHTML = '<dd>Inner</dd>';
+        shadow(document.querySelector('footer')).innerHTML =
+            '<main class="summary" id="box"><div class="total" id="group"><dd>Local</dd></div></main>';
+    }""")
+    target = Target("css", f"{outer} {middle} dd")
+    locator = page.locator(target.value)
+    assert playwright_wait.is_simple_css(locator, target.value)
+    assert not outcome_snapshot.supports_outcome(target)
+    evaluate = page.evaluate
+    reads = []
+
+    def count(expression, arg):
+        reads.append(arg)
+        return evaluate(expression, arg)
+
+    monkeypatch.setattr(page, "evaluate", count)
+    for expected in ("Light", "Outer", "Inner", "Local", None):
+        reference = locator.evaluate_all(browser._FIRST_FINGERPRINT) or {}
+        assert reference.get("text") == expected
+        assert browser.element_fingerprint(target) == reference
+        if expected:
+            locator.first.evaluate("el => el.remove()")
+    assert reads == [[None, target.value]] * 5
+
+
+@pytest.mark.parametrize("selector", [".summary .total dd", ".summary .total dd.value"])
+def test_summary_needs_two_distinct_ancestors_and_rechecks_after_moving(
+    browser, monkeypatch, selector
+):
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content('<!doctype html><main><article class="summary total"></article></main>')
+    page.evaluate("""() => {
+        document.querySelector("article").attachShadow({mode:"open"}).innerHTML =
+            '<dd class="value">Updated</dd>';
+    }""")
+    locator = page.locator(selector)
+    for owner, expected in (("", None), ("summary", "Updated"), ("total", None)):
+        page.locator("main").evaluate("(node, value) => node.className = value", owner)
+        reference = locator.evaluate_all(browser._FIRST_FINGERPRINT) or {}
+        assert reference.get("text") == expected
+        assert browser.element_fingerprint(Target("css", selector)) == reference
+
+
+@pytest.mark.parametrize("owner", ["aside.inspector", "aside#details"])
+def test_qualified_ancestor_preserves_first_match_and_private_text(browser, monkeypatch, owner):
+    from testence.engine import playwright_wait
+    from testence.engine._fingerprint import private_target
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content("""<!doctype html><main class="inspector" id="details"><h3>Wrong tag</h3></main>
+        <aside class="inspector" id="details"><div></div></aside>""")
+    page.evaluate("""() => {
+        document.querySelector('aside div').attachShadow({mode:'open'}).innerHTML =
+            '<h3 hidden>First</h3><h3>Second</h3>';
+    }""")
+    target = Target("css", f"{owner} h3")
+    locator = page.locator(target.value)
+    assert playwright_wait.is_simple_css(locator, target.value)
+    assert locator.count() == 2
+    assert browser.element_fingerprint(target)["text"] == "First"
+    token = private_target.set(target)
+    try:
+        result = browser.element_fingerprint(target)
+    finally:
+        private_target.reset(token)
+    assert result == locator.evaluate_all(browser._PRIVATE_FIRST_FINGERPRINT)
+    assert result["text"] == ""
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        "section button",
+        ".summary  .total dd",
+        ".summary > .total dd",
+        ".summary .total .inner dd",
+        ".summary .total dd:first-child",
+        ".summary .total dd[attr]",
+        ".summary .total dd, .outside",
+        ".summary .total >> dd",
+        ".summary .total dd\n",
+        "aside.inspector > h3",
+    ],
+)
+def test_descendant_diagnostics_do_not_consume_other_css(browser, monkeypatch, selector):
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    assert not playwright_wait.is_simple_css(browser.native_page().locator(selector), selector)
+
+
 def test_complex_css_and_nondefault_scopes_use_locator_snapshots(browser, monkeypatch):
     from testence.engine import playwright_wait
 
@@ -440,10 +555,12 @@ def test_green_css_reads_keep_the_latest_fingerprint(browser, tmp_path, monkeypa
         for label in ("First", "Second"):
             page.locator("#ready").evaluate("(el,text) => el.textContent = text", label)
             actions.expect_visible(target, "visible")
-            assert store.get("test", "visible")["text"] == label
+            current = store.get("test", "visible")
+            assert current is not None and current["text"] == label
         page.locator("#ready").evaluate("el => el.remove()")
         actions.expect_hidden(target, "visible")
-        assert store.get("test", "visible")["text"] == "Second"
+        last = store.get("test", "visible")
+        assert last is not None and last["text"] == "Second"
 
 
 @pytest.mark.parametrize("change", ["remove", "replace", "adopt"])
@@ -496,7 +613,8 @@ def test_detached_snapshot_does_not_overwrite_green_baseline(
         assert len(ends) == 2 and not ends[1].get("fingerprint")
         if change == "replace":
             actions.expect_visible(SAVE, "save")
-            assert store.get("case", "save")["id"] == "replacement"
+            updated = store.get("case", "save")
+            assert updated is not None and updated["id"] == "replacement"
         else:
             assert browser.element_fingerprint(SAVE) == {}
 
@@ -585,20 +703,20 @@ def test_role_capture_uses_native_name_and_one_isolated_read(browser, monkeypatc
       document.querySelector("article").attachShadow({mode:"open"}).innerHTML =
        '<button id=second aria-label=Save>Second</button>'
       </script>""")
-    original = Locator.get_attribute
+    original = Locator.input_value
     reads = []
 
-    def record(locator, name, **kwargs):
-        reads.append(name)
-        return original(locator, name, **kwargs)
+    def record(locator, **kwargs):
+        reads.append(kwargs)
+        return original(locator, **kwargs)
 
-    monkeypatch.setattr(Locator, "get_attribute", record)
+    monkeypatch.setattr(Locator, "input_value", record)
     for expected in ("main", "second", None):
         reference = browser._locate(SAVE).evaluate_all(browser._FIRST_FINGERPRINT) or {}
         assert reference.get("id") == expected
         reads.clear()
         assert browser.element_fingerprint(SAVE) == reference
-        assert reads == ["data-scan"]
+        assert reads == [{"timeout": 500}]
         if expected:
             page.locator("#" + expected).evaluate("el=>el.remove()")
     page.set_content("<button>Save</button>")
@@ -621,7 +739,7 @@ def test_failed_role_capture_never_falls_back(browser, monkeypatch, damage):
             raise RuntimeError("destroyed")
         return '{"id":"obsolete"}' if damage == "malformed" else ""
 
-    monkeypatch.setattr(Locator, "get_attribute", broken)
+    monkeypatch.setattr(Locator, "input_value", broken)
     monkeypatch.setattr(Locator, "evaluate_all", lambda *a, **kw: pytest.fail("replayed"))
     assert browser.element_fingerprint(SAVE) == {}
     assert calls == ["read"]
@@ -753,14 +871,14 @@ def test_scoped_role_fingerprint_follows_replacement_after_click(browser, monkey
     target = Target("role", "button", name="Save", within=Target("css", scope))
     browser.click(target)
     assert page.evaluate("window.clicks") == 1
-    original = Locator.get_attribute
+    original = Locator.input_value
     reads = []
 
-    def record(locator, attribute, **kwargs):
-        reads.append(attribute)
-        return original(locator, attribute, **kwargs)
+    def record(locator, **kwargs):
+        reads.append(kwargs)
+        return original(locator, **kwargs)
 
-    monkeypatch.setattr(Locator, "get_attribute", record)
+    monkeypatch.setattr(Locator, "input_value", record)
     monkeypatch.setattr(
         Locator, "evaluate_all", lambda *args: pytest.fail("unexpected main-world read")
     )
@@ -770,7 +888,7 @@ def test_scoped_role_fingerprint_follows_replacement_after_click(browser, monkey
         browser.click(target)
     page.locator("section").evaluate("el => el.replaceChildren()")
     assert browser.element_fingerprint(target) == {}
-    assert reads == ["data-scan", "data-scan"]
+    assert reads == [{"timeout": 500}, {"timeout": 500}]
     assert page.evaluate("window.clicks") == 1
 
 
@@ -835,10 +953,59 @@ def test_scoped_diagnostic_never_replays_after_context_loss(browser, monkeypatch
         calls.append("scan")
         raise RuntimeError("execution context destroyed")
 
-    monkeypatch.setattr(Locator, "get_attribute", broken)
+    monkeypatch.setattr(Locator, "input_value", broken)
     monkeypatch.setattr(Locator, "evaluate_all", lambda *args: pytest.fail("replayed"))
     assert browser.element_fingerprint(target) == {}
     assert calls == ["scan"]
+
+
+@pytest.mark.parametrize(
+    "css",
+    [
+        '.actions [data-title="Pick another"]',
+        ".pick:not(.old)",
+        ".actions:has(.live) .pick",
+        '.actions:has(button:text-is("Pick now")) button',
+        "button:first-child",
+        "button, input",
+    ],
+)
+def test_complex_row_fields_preserve_the_native_scope(browser, monkeypatch, css):
+    from playwright.sync_api import Locator
+
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content("""<!doctype html><main></main><article></article>
+        <script>
+        const field = key => '<div class=actions><button class="pick live" id="' + key +
+            '" data-title="Pick another">Pick now</button><input></div>';
+        const row = body => '<section class=row><b>Order</b>' + body + '</section>';
+        document.querySelector("main").innerHTML =
+            field("outside") + row(field("outer") + row(field("inner"))) + row(field("second"));
+        document.querySelector("article").attachShadow({mode:"open"}).innerHTML = row(field("shadow"));
+        </script>""")
+    owner = Target("css", '.row:has(b:text-is("Order"))')
+    target = Target("css", css, within=owner)
+    original = browser._locate(target)
+    read = Locator.input_value
+    calls = []
+
+    def spy(self, *args, **kwargs):
+        calls.append((args, kwargs))
+        return read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Locator, "input_value", spy)
+    for expected in ("outer", "inner", "second", "shadow", None):
+        reference = original.evaluate_all(browser._FIRST_FINGERPRINT) or {}
+        assert reference.get("id") == expected
+        calls.clear()
+        assert browser.element_fingerprint(target) == reference
+        assert calls == [((), {"timeout": 500})]
+        if expected:
+            original.first.evaluate("el => el.closest('.actions').remove()")
 
 
 def test_simple_css_diagnostic_reads_first_and_does_not_collect_a_list(browser, monkeypatch):
@@ -897,14 +1064,14 @@ def test_row_diagnostic_tracks_nested_matches_and_replacement(browser, monkeypat
     owner = Target("css", target.value.removesuffix(" .status"))
     row = browser._locate(owner)
     locator = browser._locate(target)
-    read = Locator.get_attribute
+    read = Locator.input_value
     queries = []
 
     def spy(self, *args, **kwargs):
         queries.append(self)
         return read(self, *args, **kwargs)
 
-    monkeypatch.setattr(Locator, "get_attribute", spy)
+    monkeypatch.setattr(Locator, "input_value", spy)
 
     def verify(expected_id):
         reference = locator.evaluate_all(browser._FIRST_FINGERPRINT) or {}
@@ -964,6 +1131,97 @@ def test_other_row_grammars_preserve_the_original_locator(browser, monkeypatch, 
     assert browser.element_fingerprint(target) == reference
 
 
+@pytest.mark.parametrize(
+    ("kind", "value", "name", "prefix"),
+    [
+        ("role", "button", "Pick", "button"),
+        ("label", "City", None, "input"),
+        ("css", ".status", None, "state"),
+    ],
+)
+def test_scoped_row_diagnostics_use_live_fields_in_native_order(
+    browser, monkeypatch, kind, value, name, prefix
+):
+    from playwright.sync_api import Locator
+
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content("""<!doctype html><main class=columns><div></div><div></div></main>
+        <script>
+        const row = (key, title) =>
+            '<section class=row><b>' + title + '</b><button id=button-' + key + '>Pick</button>' +
+            '<label>City<input id=input-' + key + '></label>' +
+            '<span class=status id=state-' + key + '>State</span></section>';
+        document.querySelector("div").innerHTML = row("wrong", "Wanted");
+        const list = document.querySelector("div:last-child");
+        list.innerHTML = row("prefix", "Wanted X") + row("first", "Wanted") +
+            row("second", "Wanted") + '<article></article>';
+        list.querySelector("article").attachShadow({mode:"open"}).innerHTML = row("shadow", "Wanted");
+        </script>""")
+    owner = Target("css", '.columns > div:last-child .row:has(b:text-is("Wanted"))')
+    target = Target(kind, value, name=name, within=owner)
+    original = browser._locate(target)
+    read = Locator.input_value
+    calls = []
+
+    def spy(self, *args, **kwargs):
+        calls.append((args, kwargs))
+        return read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Locator, "input_value", spy)
+    for expected in ("first", "second", "shadow", None):
+        reference = original.evaluate_all(browser._FIRST_FINGERPRINT) or {}
+        assert reference.get("id") == (f"{prefix}-{expected}" if expected else None)
+        calls.clear()
+        assert browser.element_fingerprint(target) == reference
+        assert calls == [((), {"timeout": 500})]
+        if expected:
+            original.first.evaluate("el => el.closest('.row').remove()")
+
+
+def test_scoped_row_falls_back_before_reading_on_unsupported_grammar(browser, monkeypatch):
+    from testence.engine import outcome_snapshot, playwright_wait
+
+    page = browser.native_page()
+    page.goto("about:blank")
+    page.set_content("<section><b>Order</b><button id=current>Save</button></section>")
+    row = 'section:has(b:text-is("Order"))'
+    owner = Target("css", row)
+    monkeypatch.setattr(outcome_snapshot, "fingerprint", lambda *a: pytest.fail("unexpected scan"))
+    for target in (
+        Target("css", "css=button", within=owner),
+        Target("css", "button", nth=0, within=owner),
+        Target("css", "button", within=Target("css", row, nth=0)),
+        Target("css", "button", within=Target("css", row, within=Target("css", "body"))),
+        Target("role", "button", within=Target("css", row + ":first-child")),
+    ):
+        assert browser.element_fingerprint(target)["id"] == "current"
+    monkeypatch.setattr(playwright_wait, "_driver_version", "unknown")
+    assert browser.element_fingerprint(Target("role", "button", within=owner))["id"] == "current"
+
+
+def test_interrupted_scoped_row_is_never_replayed(browser, monkeypatch):
+    from playwright.sync_api import Locator
+
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    target = Target("role", "button", within=Target("css", 'section:has(b:text-is("Order"))'))
+    calls = []
+
+    def stop(*args, **kwargs):
+        calls.append("scan")
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(Locator, "input_value", stop)
+    monkeypatch.setattr(Locator, "evaluate_all", lambda *a: pytest.fail("replayed"))
+    assert browser.element_fingerprint(target) == {}
+    assert calls == ["scan"]
+
+
 def test_row_snapshot_is_fresh_across_navigation_and_context_loss(browser, monkeypatch):
     from playwright.sync_api import Locator
 
@@ -973,13 +1231,13 @@ def test_row_snapshot_is_fresh_across_navigation_and_context_loss(browser, monke
     page = browser.native_page()
     target = Target("css", 'section:has(strong:text-is("Wanted")) .status')
     seen = []
-    read = Locator.get_attribute
+    read = Locator.input_value
 
-    def observe(locator, name, **kwargs):
-        seen.append((name, kwargs.get("timeout")))
-        return read(locator, name, **kwargs)
+    def observe(locator, *args, **kwargs):
+        seen.append((args, kwargs.get("timeout")))
+        return read(locator, *args, **kwargs)
 
-    monkeypatch.setattr(Locator, "get_attribute", observe)
+    monkeypatch.setattr(Locator, "input_value", observe)
     try:
         for i, marker in enumerate(("Wanted", "Other", "Wanted", "Other")):
             html = f"""<!doctype html><span data-scan='forged'></span>
@@ -989,13 +1247,13 @@ def test_row_snapshot_is_fresh_across_navigation_and_context_loss(browser, monke
             assert expected.get("id") == (f"row{i}" if marker == "Wanted" else None)
             assert browser.element_fingerprint(target) == expected
             assert page.locator("[data-scan]").count() == 1
-        assert seen == [("data-scan", 500)] * 4
+        assert seen == [((), 500)] * 4
 
         def fail(*args, **kwargs):
             seen.append("lost")
             raise RuntimeError("destroyed context")
 
-        monkeypatch.setattr(Locator, "get_attribute", fail)
+        monkeypatch.setattr(Locator, "input_value", fail)
         monkeypatch.setattr(Locator, "evaluate_all", lambda *a: pytest.fail("unexpected retry"))
         assert browser.element_fingerprint(target) == {}
         assert seen[4:] == ["lost"]
@@ -1153,7 +1411,7 @@ def test_failed_fingerprint_is_reported_only_on_its_own_step(
     store = FingerprintStore(tmp_path / "fp.json", worker="")
     calls = []
 
-    def damaged(*args):
+    def damaged(*args, **kwargs):
         calls.append(True)
         if reason == "timeout":
             raise PlaywrightTimeoutError("private-error-detail")

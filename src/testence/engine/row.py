@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import math
-import re
 import time
+from typing import Any
 
 from playwright.sync_api import FrameLocator, Locator, Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from testence.together import counted_list
 
-from .playwright_wait import is_scan_css, visible_only
-from .protocol import RowCheck, Target
+from .playwright_wait import ScanArm, is_scan_css, scan_arms, text_candidate
+from .protocol import RowCheck, SplitRow, Target
 from .rendered_text import rendered_text
 
 
@@ -57,15 +57,15 @@ def build_scan(
         for c in checks
     )
     inline = _count_in_place(scope, row, children, checks)
+    arms: list[ScanArm] = []
     if inline:
-        scan = scope.locator("testence_scan=list")
         row = row.locator("testence_scan=c0")
     else:
-        scan = scope.locator("testence_scan=start")
-        for i, element in enumerate((row, *children.values())):
-            scan = scan.or_(element.nth(1).locator(f"testence_scan=d{i}"))
-    parent = row if headings else visible_only(row)
-    scan = scan.or_(parent.first.locator("testence_scan=row"))
+        arms.extend(
+            ScanArm(element, "second", f"d{i}")
+            for i, element in enumerate((row, *children.values()))
+        )
+    arms.append(ScanArm(row, "first" if headings else "visible", "row"))
     buttons = {c.target for c in checks if c.method in ("expect_enabled", "expect_disabled")}
     for i, check in enumerate(checks):
         candidate = children[check.target]
@@ -75,9 +75,9 @@ def build_scan(
             if not check.expected:
                 raise ValueError("missing exact row text")
             text = check.expected
-            candidate = candidate.filter(
-                has_text=re.compile(rf"^\s*{re.escape(text)}\s*$")
-            ).locator(rendered_text(text, True))
+            candidate = text_candidate(candidate, text, exact=True).locator(
+                rendered_text(text, True)
+            )
             if check.target in buttons:
                 candidate = candidate.and_(scope.get_by_role("button", name=text, exact=True))
         elif check.method in ("expect_enabled", "expect_disabled"):
@@ -86,13 +86,16 @@ def build_scan(
             )
         elif check.method != "expect_count" or check.expected != "1":
             raise ValueError("unsupported row check")
-        scan = scan.or_(visible_only(candidate).first.locator(f"testence_scan=v{i}"))
+        arms.append(ScanArm(candidate, "visible", f"v{i}"))
+    scan = scan_arms(scope, arms, inline=inline)
     return scan.or_(scope.locator("testence_scan=end"))
 
 
 def decode(flags: str | None, positions: list[int]) -> list[str | None]:
     if flags is None:
         raise RuntimeError("missing simultaneous observation")
+    if type(flags) is not str:
+        raise RuntimeError("invalid simultaneous observation")
     tokens = flags.split(",") if flags else []
     found = set(tokens)
     allowed = (
@@ -119,30 +122,70 @@ def _poll_gap(misses: int) -> int:
 
 
 def sample(
-    page: Page, scan: Locator, positions: list[int], deadline: float, *, counted: bool = False
+    page: Page,
+    scan: Locator,
+    positions: list[int],
+    deadline: float,
+    *,
+    counted: bool = False,
+    count_index: int | None = None,
+    record: dict[str, Any] | None = None,
 ) -> list[str | None]:
     last = None
-    misses = 0
-    while (left := deadline - time.monotonic()) > 0:
+    previous = None
+    samples = changes = seen = 0
+    misses = timeouts = late = 0
+    reading = paused = 0.0
+    started = time.monotonic()
+    while (left := deadline - started) > 0:
         try:
             flags = scan.get_attribute("data-scan", timeout=math.ceil(left * 1000))
         except PlaywrightTimeoutError:
+            reading += time.monotonic() - started
+            timeouts = 1
             break
-        if time.monotonic() > deadline:
+        received = time.monotonic()
+        reading += received - started
+        if received > deadline:
+            late = 1
             break
-        # Always replace the whole sample. Never merge properties from two frames.
-        last = decode(flags, positions)
-        # A count is an eventual condition. An outgoing screen can contain
-        # multiple rows before navigation completes. Never accept that sample.
-        if not any(last) or (not counted and "ambiguous" in last):
-            return last
-        remaining = (deadline - time.monotonic()) * 1000
-        if remaining > 0:
-            # Leave a final opportunity to observe a replacement near the deadline.
-            misses += 1
-            page.wait_for_timeout(
-                min(_poll_gap(misses), remaining / 2 if remaining > 8 else remaining)
-            )
+        # Every poll reads the complete live selector. Only skip parsing an
+        # identical, already validated string in this invocation. A match
+        # always ends the loop, so this cannot reuse a successful result.
+        samples += 1
+        if last is None or type(flags) is not str or flags != previous:
+            last = decode(flags, positions)
+            changes += int(previous is not None)
+            previous = flags
+            # A count can still change while the outgoing screen is mounted.
+            if not any(last) or (not counted and "ambiguous" in last):
+                break
+            # Diagnostic only. Never return the union of separate observations.
+            if (
+                record is not None
+                and "ambiguous" not in last
+                and (not counted or (count_index is not None and last[count_index] is None))
+            ):
+                for i, reason in enumerate(last):
+                    if reason is None:
+                        seen |= 1 << i
+        pause_start = time.monotonic()
+        remaining = (deadline - pause_start) * 1000
+        if remaining <= 0:
+            break
+        # Leave a final opportunity to observe a replacement near the deadline.
+        misses += 1
+        page.wait_for_timeout(min(_poll_gap(misses), remaining / 2 if remaining > 8 else remaining))
+        started = time.monotonic()
+        paused += started - pause_start
     if last is None:
         raise TimeoutError("no complete row sample within the shared deadline")
+    if record is not None:
+        split = any(last) and "ambiguous" not in last and seen == (1 << len(last)) - 1
+        record["row_samples"] = (samples, changes, int(split))
+        # Only the engine ledger supplies an enclosing duration for these costs.
+        if record.get("op") == "observe_together":
+            record["row_cost"] = (misses, timeouts, late, round(reading * 1e6), round(paused * 1e6))
+        if split:
+            return SplitRow(last)
     return last

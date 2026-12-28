@@ -101,6 +101,69 @@ def _record(doc):
     return json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode()
 
 
+@pytest.mark.parametrize("separator", [b"\n", b"\r\n", b"\n\n \t\r\n"])
+@pytest.mark.parametrize("last", [b"", b"\n", b"\r\n"])
+def test_ledger_ranges_are_local_to_each_attempt(backend, separator, last):
+    a = _binding()
+    b = dict(a, variant_id="desktop", proof_id="other", parameters={"mode": "compact"})
+    items = [
+        dict(a, kind="test.start"),
+        dict(a, kind="step.start", intent="A\r\nB\u2028C🍲"),
+        dict(a, kind="note", extra=["before", {"value": "\\n"}]),
+        dict(a, kind="test.end"),
+        dict(b, kind="test.start"),
+        dict(b, kind="assertion", actual={"nested": [1, 2]}),
+        dict(a, kind="note", text="unrelated binding"),
+        dict(b, kind="test.end"),
+    ]
+    lines = list(map(_record, items))
+    lines[2] = b"\xef\xbb\xbf" + lines[2]
+    lines[6] = b"  " + lines[6] + b"\t"
+    events = kernels.parse_ledger(b"\n\t\n" + separator.join(lines) + last)
+    assert list(map(_record, events)) == list(map(_record, items))
+    events[5]["parameters"].clear()
+    assert events[4] == items[4] and events[7] == items[7]
+
+
+@pytest.mark.parametrize("tail", [b"", b"\n", b"\r\n", b"\n{}\n"])
+@pytest.mark.parametrize(
+    "suffix", [b'"', b'"key":}', b'"key":"\xff"}', b'"key":0}{}', b'"key":1}\x00']
+)
+def test_late_bad_record_reports_original_line_not_sliced_suffix(backend, tail, suffix):
+    binding = _binding()
+    before = [_record(dict(binding, kind="test.start"))]
+    before.extend([_record(dict(binding, kind="note", text="🍲" * 1024))] * 4)
+    corrupt = _record(binding)[:-1] + b"," + suffix
+    with pytest.raises((json.JSONDecodeError, UnicodeDecodeError)) as direct:
+        json.loads(corrupt + (b"\r" if tail.startswith(b"\r") else b""))
+    with pytest.raises(type(direct.value)) as actual:
+        kernels.parse_ledger(b"\n".join(before + [corrupt]) + tail)
+    assert str(actual.value) == str(direct.value)
+    if isinstance(direct.value, json.JSONDecodeError):
+        assert actual.value.doc == direct.value.doc
+    else:
+        assert actual.value.object == direct.value.object
+
+
+@pytest.mark.parametrize("length", [65535, 65536, 65537])
+def test_reference_binding_limit_is_measured_per_record(monkeypatch, length):
+    binding = _binding()
+    start = _record(dict(binding, kind="test.start", padding=""))
+    start = start[:-2] + b"a" * (length - len(start)) + start[-2:]
+    body = _record(dict(binding, kind="note"))
+    seen = []
+    original = reference._binding_prefix
+
+    def observe(event):
+        seen.append(event["proof_id"])
+        return original(event)
+
+    monkeypatch.setattr(reference, "_binding_prefix", observe)
+    rows = reference.parse_ledger(b"\n" * 256 + start + b"\n" + body)
+    assert rows == [json.loads(start), json.loads(body)]
+    assert seen == (["bound"] if length <= 65536 else [])
+
+
 def test_reference_reuses_only_immutable_binding_data():
     prefix = _binding()
     rows = [

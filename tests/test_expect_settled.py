@@ -147,15 +147,19 @@ def test_settled_shares_one_deadline(monkeypatch, located, visible, received, su
 
     def locate(target):
         clock.now = located
-        return SimpleNamespace(wait_for=wait, evaluate=evaluate)
+        return SimpleNamespace(wait_for=wait, element_handle=resolve)
 
     def wait(*, state, timeout):
         calls.append((state, timeout))
         assert visible is not None
         clock.now = visible
 
-    def evaluate(script, remaining, *, timeout):
-        calls.append(("measure", remaining, timeout))
+    def resolve(*, timeout):
+        calls.append(("resolve", timeout))
+        return SimpleNamespace(evaluate=evaluate, dispose=lambda: calls.append(("dispose",)))
+
+    def evaluate(script, remaining):
+        calls.append(("measure", remaining))
         assert received is not None
         clock.now = received
         return {"ok": True, "frames": 2}
@@ -172,18 +176,26 @@ def test_settled_shares_one_deadline(monkeypatch, located, visible, received, su
     if visible is not None:
         expected.append(("visible", 375))
     if received is not None:
-        expected.append(("measure", 125, 125))
+        expected.extend([("resolve", 125), ("measure", 125), ("dispose",)])
     assert calls == expected
 
 
 @pytest.mark.parametrize(
-    "reply", [{"ok": 1, "frames": 2}, {"ok": True, "frames": True}, {"ok": True, "frames": 1}, None]
+    "reply",
+    [
+        {"ok": 1, "frames": 2},
+        {"ok": True, "frames": True},
+        {"ok": True, "frames": 1},
+        {"ok": True},
+        None,
+    ],
 )
 def test_settled_requires_two_confirmed_frames(monkeypatch, reply):
     from types import SimpleNamespace
 
     engine = PlaywrightCdpEngine()
-    locator = SimpleNamespace(wait_for=lambda **kwargs: None, evaluate=lambda *a, **kw: reply)
+    handle = SimpleNamespace(evaluate=lambda *a: reply, dispose=lambda: None)
+    locator = SimpleNamespace(wait_for=lambda **kw: None, element_handle=lambda **kw: handle)
     monkeypatch.setattr(engine, "_locate", lambda target: locator)
     with pytest.raises(AssertionError, match="did not settle"):
         engine.expect_settled(OPEN, 250)

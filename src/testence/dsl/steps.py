@@ -13,7 +13,7 @@ import re
 import sys
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 from uuid import uuid4
@@ -25,11 +25,20 @@ from testence.engine import (
     NetRecord,
     Target,
     UnsupportedCapability,
+    _step_locator,
     engine_capabilities,
     require_capabilities,
+    secondary_waits,
 )
+from testence.engine._fingerprint import (
+    FieldSample,
+    FingerprintFailure,
+    field_sample,
+    private_target,
+)
+from testence.engine.conditions import validate_network_wait
 from testence.engine.network import capture_mark
-from testence.engine.protocol import FingerprintIssue
+from testence.engine.protocol import FingerprintIssue, NetworkCaptureError, network_incomplete
 from testence.evidence import EvidenceWriter
 from testence.fingerprints import FingerprintStore
 
@@ -133,6 +142,10 @@ class _EngineOperation:
     ticks: int | str | None = None
     preset: bool | None = None
     has_paths: bool | None = None
+    by: str | None = None
+    # A table or visible field can supply its fingerprint in the exact same sample.
+    # Never carry it to another step or serialize it as operation metadata.
+    snapshot: dict[str, Any] | None = None
 
     def to_json(self) -> dict[str, Any]:
         fields: dict[str, Any] = {
@@ -151,6 +164,8 @@ class _EngineOperation:
             fields["preset"] = self.preset
         if self.has_paths is not None:
             fields["has_paths"] = self.has_paths
+        if self.by is not None:
+            fields["by"] = self.by
         return fields
 
     def invoke(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -208,6 +223,7 @@ class Actions:
         if fingerprints not in FINGERPRINT_POLICIES:
             raise ValueError(f"fingerprints must be one of {', '.join(FINGERPRINT_POLICIES)}")
         self.engine = engine
+        self._secondary_waits: tuple[Engine, list[dict[str, Any]]] | None = None
         self.writer = writer
         self.test_id = test_id
         self.store = store
@@ -277,6 +293,7 @@ class Actions:
         destination: Target | None = None,
         _operation: _EngineOperation | None = None,
         _absence: bool = False,
+        _private_value: bool = False,
     ) -> Iterator[None]:
         """One recorded step. ``check=True`` marks an assertion, which an open
         ``ex.soft`` block records and lets the test continue past. ``destination``
@@ -288,26 +305,47 @@ class Actions:
             self._children[-1] += 1
         self._children.append(0)
         self._annotations.append({})
-        # A check that passes when the element is absent (expect_hidden, a count of
-        # zero) proves nothing about a page that has not rendered yet: it gets the
-        # render probe like a step without a target.
-        self._render_probe(None if _absence else target)
-        self.writer.emit(
-            "step.start",
-            test=self.test_id,
-            step=step_id,
-            intent=intent,
-            target=target.describe() if target else None,
-            weakenings=list(weakenings),
-            depth=depth,
-            **_step_source(self.test_id),
-            **({"operation": _operation.to_json()} if _operation else {}),
-        )
-        private_field = _operation is not None and _operation.method in ("expect_value", "upload")
-        started = time.perf_counter()
+        # A nested step can switch back to the primary browser temporarily.
+        capture = self._secondary_waits
+        token = None
+        if capture is not None and self.engine is not capture[0]:
+            token = secondary_waits.active.set((self.engine, capture[1]))
+        elif secondary_waits.active.get() is not None:
+            token = secondary_waits.active.set(None)
+        started = None
+        slot = None
+        locator_token = None
         try:
+            # Absence on an unrendered page proves nothing. Probe as for
+            # a step without a target before starting the step timer.
+            self._render_probe(None if _absence else target)
+            self.writer.emit(
+                "step.start",
+                test=self.test_id,
+                step=step_id,
+                intent=intent,
+                target=target.describe() if target else None,
+                weakenings=list(weakenings),
+                depth=depth,
+                **_step_source(self.test_id),
+                **({"operation": _operation.to_json()} if _operation else {}),
+            )
+            private_field = _private_value or (
+                _operation is not None
+                and _operation.method in ("expect_value", "expect_table", "upload")
+            )
+            selection = _operation is not None and _operation.method == "select"
+            if target is not None and _step_locator.reusable(target):
+                slot = _step_locator.StepLocator(self.engine, target)
+            if slot is not None or _step_locator.active.get() is not None:
+                locator_token = _step_locator.active.set(slot)
+            started = time.perf_counter()
             yield
         except Exception as exc:
+            if slot is not None:
+                slot.clear()
+            if started is None:  # Render or writer failure before the step began.
+                raise
             matches = (
                 self._describe_matches(target)
                 if not private_field
@@ -319,7 +357,18 @@ class Actions:
                 there = self._describe_matches(destination)
                 if there:
                     matches = f"source: {matches or 'unknown'}; destination: {there}"
-            error = f"{exc.__class__.__name__}: {exc}"
+            if _private_value:
+                # The native assertion may print both field values. Preserve
+                # its exception for the caller, outside the step record.
+                error = f"{exc.__class__.__name__}: exact field value not confirmed"
+            elif selection and _operation is not None:
+                # The call log and the matched select's inner text can list options.
+                # Keep the original exception for the caller, out of the step record.
+                error = f"{exc.__class__.__name__}: select by {_operation.by} failed"
+                if matches and not matches.startswith("no element matches"):
+                    matches = ""
+            else:
+                error = f"{exc.__class__.__name__}: {exc}"
             if matches:
                 error = f"{error} [{matches}]"
             self.last_failure = StepFailure(intent=intent, target=target, error=error)
@@ -363,9 +412,38 @@ class Actions:
             ):
                 failure.earlier_step = self._first_failed_step
             raise failure from exc
-        fingerprint, kept = self._fingerprint(intent, target, private_field=private_field)
-        if kept:
-            self._annotations[-1]["fingerprint_kept"] = kept
+        else:
+            # Keep diagnostics outside the secondary wait ledger and the
+            # action failure handler, but inside the locator's lifetime.
+            if token is not None:
+                secondary_waits.active.reset(token)
+                token = None
+            fingerprint, reason = self._fingerprint(
+                intent,
+                target,
+                private_field=private_field
+                or selection
+                or (_operation is not None and _operation.method == "fill"),
+                snapshot=_operation.snapshot if _operation else None,
+            )
+        finally:
+            if slot is not None:
+                slot.clear()
+            if locator_token is not None:
+                _step_locator.active.reset(locator_token)
+            if token is not None:
+                secondary_waits.active.reset(token)
+        if reason == "stored":
+            self._annotations[-1]["fingerprint_kept"] = reason
+        elif reason:
+            self._annotations[-1]["fingerprint_status"] = reason
+        if (
+            _operation is not None
+            and _operation.method == "expect_value"
+            and _operation.snapshot is not None
+            and reason != "stored"
+        ):
+            self._annotations[-1]["fingerprint_source"] = "visible_value"
         self.writer.emit(
             "step.end",
             test=self.test_id,
@@ -380,7 +458,12 @@ class Actions:
         )
 
     def _fingerprint(
-        self, intent: str, target: Target | None, *, private_field: bool = False
+        self,
+        intent: str,
+        target: Target | None,
+        *,
+        private_field: bool = False,
+        snapshot: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any] | None, str]:
         """The element's fingerprint after a green step, and why none was taken.
 
@@ -399,18 +482,40 @@ class Actions:
             and self.store.holds(self.test_id, intent, target.describe())
         ):
             return None, "stored"
-        fingerprint = self.engine.element_fingerprint(target)
-        if isinstance(fingerprint, FingerprintIssue):
+        if snapshot is not None:
+            fingerprint = snapshot
+        else:
+            token = private_target.set(target) if private_field else None
+            try:
+                started = time.perf_counter_ns()
+                fingerprint = self.engine.element_fingerprint(target)
+                elapsed = time.perf_counter_ns() - started
+            finally:
+                if token is not None:
+                    private_target.reset(token)
+            # Only time the fresh engine call. A stored baseline or a snapshot
+            # from an assertion incurred no separate diagnostic read.
+            if self._annotations:
+                self._annotations[-1]["fingerprint_read_us"] = elapsed // 1000
+        if isinstance(fingerprint, FingerprintIssue) and self._annotations:
             self._annotations[-1]["fingerprint_issue"] = fingerprint.reason
-            return None, ""
-        if private_field and fingerprint:
-            # Textarea textContent can be its initial value, even after an edit.
+        if isinstance(fingerprint, FingerprintFailure):
+            return None, "invalid" if fingerprint.invalid else "error"
+        # Older adapters can return None for an empty read. Never publish an
+        # unexpected scalar or derive a reason from untrusted diagnostic text.
+        if fingerprint is not None and not isinstance(fingerprint, dict):
+            return None, "invalid"
+        if not fingerprint:
+            return None, "empty"
+        if private_field:
+            # Text can include initial textarea content, a filled editable
+            # element's live value, or the labels of select options.
             fingerprint = {**fingerprint, "text": ""}
-        if fingerprint and self.store is not None:
+        if self.store is not None:
             # Remember what "working" looked like: the only baseline a heal
             # proposal can honestly be measured against.
             self.store.record(self.test_id, intent, target.describe(), fingerprint)
-        return fingerprint or None, ""
+        return fingerprint, ""
 
     def _render_probe(self, target: Target | None) -> None:
         """Settle a goto's deferred render probe before this step starts.
@@ -651,13 +756,18 @@ class Actions:
         """Choose an option by its ``value`` attribute, or by the ``label`` people read."""
         if (value is None) == (label is None):
             raise ValueError("select takes exactly one of value or label=")
-        shown = repr(value) if value is not None else f"label {label!r}"
-        with self.step(intent or f"select {shown} in {target.describe()}", target):
+        operation = self._operation("select")
+        operation.by = "label" if label is not None else "value"
+        with self.step(
+            intent or f"select by {operation.by} in {target.describe()}",
+            target,
+            _operation=operation,
+        ):
             require_capabilities(self.engine, "select", Capability.DOM)
             if label is not None:
-                self._engine_method("select_label")(target, label)
+                operation.invoke(self._engine_method("select_label"), target, label)
             else:
-                self.engine.select(target, str(value))
+                operation.invoke(self.engine.select, target, str(value))
 
     def press(self, key: str, target: Target | None = None, intent: str | None = None) -> None:
         """Press a key (``"Enter"``, ``"Control+A"``), on ``target`` when given.
@@ -742,7 +852,7 @@ class Actions:
         target: Target,
         intent: str,
         expected: dict[str, Any],
-        check: Callable[[], None],
+        check: Callable[[], Any],
         assertion_id: str | None,
         claim_id: str | None,
     ) -> None:
@@ -770,10 +880,23 @@ class Actions:
                 actual["unique"] = True
 
             def observe() -> None:
+                if method == "expect_value" and self.fingerprints == "every-green":
+                    sample = FieldSample(self.engine, target)
+                    token = field_sample.set(sample)
+                    try:
+                        check()
+                    finally:
+                        field_sample.reset(token)
+                    operation.snapshot = sample.snapshot
+                    return
                 button_state = method in ("expect_enabled", "expect_disabled")
                 if button_state:
                     self.engine.expect_visible(target)
-                check()
+                observed = check()
+                if method == "expect_table":
+                    if not isinstance(observed, dict) or observed.get("tag") != "table":
+                        raise RuntimeError("table observation unavailable")
+                    operation.snapshot = observed
                 # The control may have disappeared while its state was pending.
                 # Do not let a later reappearance stand in for the observed result.
                 if button_state and not self.engine.is_visible(target):
@@ -802,6 +925,33 @@ class Actions:
                         step=step,
                     )
 
+    def expect_table(
+        self,
+        target: Target,
+        intent: str | None = None,
+        *,
+        assertion_id: str,
+        claim_id: str,
+        timeout_ms: int = 3000,
+    ) -> None:
+        """Check all visible body rows together using the exact columns and rows in the plan."""
+        from testence.engine.conditions import validate_wait
+        from testence.table import bind, declaration
+
+        validate_wait(timeout_ms=timeout_ms)
+        rule = bind(self._plan, target, assertion_id, claim_id)
+        self._ui_check(
+            "expect_table",
+            target,
+            intent or f"expect exact table at {target.describe()}",
+            declaration(rule),
+            lambda: self._engine_method("expect_table")(
+                target, rule["columns"], rule["rows"], timeout_ms
+            ),
+            assertion_id,
+            claim_id,
+        )
+
     def expect_together(
         self,
         group: str,
@@ -820,8 +970,9 @@ class Actions:
         screen. A duplicate row or accessible heading fails immediately.
         """
         from testence.engine.conditions import validate_wait
+        from testence.engine.protocol import SplitRow
         from testence.oracle import _emit_assertion, _source_location
-        from testence.together import bind, expected_ui, observed_ui
+        from testence.together import bind, expected_ui, observed_ui, result_conflict
 
         validate_wait(timeout_ms=timeout_ms)
         row, checks = bind(self._plan, group, targets)
@@ -839,9 +990,25 @@ class Actions:
                 if (
                     not isinstance(values, list)
                     or len(values) != len(checks)
-                    or any(v not in (None, "mismatch", "ambiguous") for v in values)
+                    or any(
+                        v is not None and (type(v) is not str or v not in ("mismatch", "ambiguous"))
+                        for v in values
+                    )
+                    or (
+                        isinstance(values, SplitRow)
+                        and ("mismatch" not in values or "ambiguous" in values)
+                    )
                 ):
                     raise RuntimeError("invalid row results")
+                if any(values):
+                    conflict = result_conflict(
+                        [
+                            (item.method, item.target.describe(), value)
+                            for item, value in zip(checks, values, strict=True)
+                        ]
+                    )
+                    if conflict:
+                        raise RuntimeError(conflict)
                 return values
 
             try:
@@ -874,7 +1041,12 @@ class Actions:
                 if reason
             ]
             if failures:
-                raise AssertionError(f"{group} did not hold together: {', '.join(failures)}")
+                detail = f"{group} did not hold together: {', '.join(failures)}"
+                if isinstance(results, SplitRow):
+                    detail += (
+                        ". Each field matched separately, but no sample matched the entire group."
+                    )
+                raise AssertionError(detail)
 
     def expect_text(
         self,
@@ -935,15 +1107,19 @@ class Actions:
         )
 
     def expect_hidden(self, target: Target, intent: str | None = None) -> None:
+        """Check disappearance. The operation describes the DSL call, without binding a claim."""
+        operation = self._operation("expect_hidden")
         with self.step(
-            intent or f"expect {target.describe()} gone", target, check=True, _absence=True
+            intent or f"expect {target.describe()} gone",
+            target,
+            check=True,
+            _absence=True,
+            _operation=operation,
         ):
             require_capabilities(self.engine, "expect_hidden", Capability.DOM)
             method = getattr(self.engine, "expect_hidden", None)
-            if callable(method):
-                method(target)
-            else:  # engines written before expect_hidden: a wait, reported as before
-                self.engine.wait_while_visible(target)
+            # Keep the wait and its exception semantics on pre-expect_hidden engines.
+            operation.invoke(method if callable(method) else self.engine.wait_while_visible, target)
 
     def reset_storage(
         self, keys: list[str] | tuple[str, ...], intent: str | None = None, *, session: bool = False
@@ -1057,9 +1233,15 @@ class Actions:
             intent or f"read the texts of {target.describe()}", target, _absence=minimum == 0
         ):
             require_capabilities(self.engine, "texts", Capability.DOM)
-            if minimum:
-                self.engine.wait_for_count(target, minimum)
-            values = [str(value) for value in self.engine.read_all_texts(target)]
+            if minimum and callable(getattr(type(self.engine), "read_texts_at_least", None)):
+                raw = self._engine_method("read_texts_at_least")(target, minimum)
+            else:
+                if minimum:
+                    self.engine.wait_for_count(target, minimum)
+                raw = self.engine.read_all_texts(target)
+            values = [str(value) for value in raw]
+            if len(values) < minimum:
+                raise AssertionError(f"expected at least {minimum} elements, read {len(values)}")
             self._read(items=len(values), chars=sum(len(value) for value in values))
             return values
 
@@ -1101,23 +1283,32 @@ class Actions:
         """
         with self.step(intent or f"measure {target.describe()}", target):
             require_capabilities(self.engine, "box", Capability.DOM)
-            if settled:
-                self._engine_method("expect_settled")(target, timeout_ms=None)
-            box = Box.of(self._engine_method("bounding_box")(target))
+            if settled and callable(getattr(type(self.engine), "settled_bounding_box", None)):
+                raw = self._engine_method("settled_bounding_box")(target)
+            else:
+                if settled:
+                    self._engine_method("expect_settled")(target, timeout_ms=None)
+                raw = self._engine_method("bounding_box")(target)
+            box = Box.of(raw)
             self._read(width=round(box.width, 1), height=round(box.height, 1))
             return box
 
     def boxes(self, target: Target, intent: str | None = None, *, minimum: int = 1) -> list[Box]:
         """Where every visible element ``target`` matches is drawn, in document order:
-        the headers of a table, the cards of a board."""
+        the headers of a table, the cards of a board. The minimum counts
+        matching elements, including those with no drawable box."""
         _check_minimum("boxes", minimum)
         with self.step(
             intent or f"measure every {target.describe()}", target, _absence=minimum == 0
         ):
             require_capabilities(self.engine, "boxes", Capability.DOM)
-            if minimum:
-                self.engine.wait_for_count(target, minimum)
-            found = [Box.of(box) for box in self._engine_method("bounding_boxes")(target)]
+            if minimum and callable(getattr(type(self.engine), "bounding_boxes_at_least", None)):
+                raw = self._engine_method("bounding_boxes_at_least")(target, minimum)
+            else:
+                if minimum:
+                    self.engine.wait_for_count(target, minimum)
+                raw = self._engine_method("bounding_boxes")(target)
+            found = [Box.of(box) for box in raw]
             self._read(items=len(found))
             return found
 
@@ -1215,7 +1406,10 @@ class Actions:
             )
             return
         with self.step(
-            intent or f"expect {target.describe()} to hold {value!r}", target, check=True
+            intent or f"expect exact value at {target.describe()}",
+            target,
+            check=True,
+            _private_value=True,
         ):
             require_capabilities(self.engine, "expect_value", Capability.DOM)
             self._engine_method("expect_value")(target, value)
@@ -1699,28 +1893,91 @@ class Actions:
         sent, or was cut off before a response, fails the block rather than passing
         silently. ``request`` is a URL fragment or a ``RequestExpectation`` (method,
         origin, correlation id, GraphQL operation), which also fixes the method.
+        A network log, when provided, must expose the same captured record
+        after the mark. A mocked response retains its diagnostic flag.
         """
         from testence.oracle import RequestExpectation
 
-        require_capabilities(self.engine, "expect_request", Capability.NETWORK)
+        engine = self.engine
+        require_capabilities(engine, "expect_request", Capability.NETWORK)
         verb: str | None
         predicate: Callable[[NetRecord], bool] | None
+        accepted: NetRecord | None = None
+        snapshot: NetRecord | None = None
         if isinstance(request, RequestExpectation):
-            fragment, verb, predicate = request.path, request.method, request.matches
+            fragment, verb = request.path, request.method
+            if method is not None and (
+                not isinstance(method, str) or method.upper() != verb.upper()
+            ):
+                raise ValueError("method conflicts with RequestExpectation")
+            matches = request._for_wait()
+
+            def observed(entry: NetRecord) -> bool:
+                nonlocal accepted, snapshot
+                matched = matches(entry)
+                if matched and entry.status is not None:
+                    # Check the adapter's result without running user code again.
+                    accepted, snapshot = entry, replace(entry)
+                return matched
+
+            predicate = observed
         else:
-            fragment, verb, predicate = str(request), method, None
+            fragment, verb, predicate = request, method, None
+        validate_network_wait("expect_request", fragment, verb, timeout_ms)
+        if isinstance(request, RequestExpectation):
+            request._check_capture(engine)
+        if verb is not None:
+            verb = verb.upper()
         label = f"{verb + ' ' if verb else ''}{fragment}"
         holder = ExpectedRequest(label)
         with self.step(intent or f"the block sends {label}"):
-            mark = self.engine.net_mark()
+            mark = engine.net_mark()
+            if type(mark) is not int or mark < 0:
+                raise NetworkCaptureError("invalid network capture position")
             yield holder
-            record = self.engine.wait_for_response(
+            record = engine.wait_for_response(
                 fragment, method=verb, since=mark, timeout_ms=timeout_ms, predicate=predicate
             )
-            holder.record = record
+            if network_incomplete(engine, mark):
+                raise NetworkCaptureError("incomplete network capture during request wait")
+            log = getattr(engine, "network_log", None)
             if record is not None:
+                if (
+                    not isinstance(record, NetRecord)
+                    or not isinstance(record.url, str)
+                    or fragment not in record.url
+                    or not isinstance(record.method, str)
+                    or not record.method
+                    or (verb is not None and record.method.upper() != verb)
+                    or type(record.status) is not int
+                    or not 100 <= record.status <= 599
+                    or record.failure is not None
+                    or (predicate is not None and (record is not accepted or record != snapshot))
+                ):
+                    raise NetworkCaptureError("adapter returned an invalid or unmatched response")
+                if callable(log):
+                    rows = log()
+                    if not any(rows[i] is record for i in range(mark, len(rows))):
+                        raise NetworkCaptureError("response outside the marked request window")
+                holder.record = record
                 return
-            sent = self.engine.wait_for_request(fragment, method=verb, since=mark, timeout_ms=1)
+            # Inspect the completed window without starting another driver wait.
+            # A different GraphQL operation may use the very same URL and method.
+            if callable(log):
+                sent = any(
+                    predicate(entry)
+                    if predicate is not None
+                    else (
+                        fragment in entry.url and (not verb or entry.method.upper() == verb.upper())
+                    )
+                    for entry in log()[mark:]
+                )
+            elif predicate is not None:
+                raise AssertionError(
+                    f"no completed response matching {label}; request identity unknown"
+                )
+            else:
+                sent = engine.wait_for_request(fragment, method=verb, since=mark, timeout_ms=1)
             if sent:
                 raise AssertionError(
                     f"{label} was sent but no response arrived within {timeout_ms} ms "
@@ -1728,8 +1985,7 @@ class Actions:
                     "ask an oracle"
                 )
             raise AssertionError(
-                f"the block sent no request matching {label}: the UI accepted the "
-                "action but nothing reached the server"
+                f"the block sent no request matching {label} in the captured network log"
             )
 
     @contextmanager

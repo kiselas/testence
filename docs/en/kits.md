@@ -37,6 +37,15 @@ Kits ship with Testence; they add no dependency.
 | `testence.kits.vue` | Portal dialogs outside the Vue mount point |
 | `testence.kits.angular_material` | MatSelect and its CDK overlay |
 
+## Timing of kit checks
+
+Playwright kit checks require a reply within the step budget. A diagnostic
+read after a timeout cannot make the step pass. For `expect_no_new` the
+engine checks at entry, on animation frames throughout the requested
+window and at the end in the same document. A driver timeout cannot prove
+absence. The driver has an extra 250 ms to deliver the final frame.
+Changes that begin and end between samples can escape detection.
+
 ## Named controls and portals
 
 ```python

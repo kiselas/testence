@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import re
 from difflib import SequenceMatcher
-from io import BytesIO
 from typing import Any
 
 from .contracts import KERNEL_ABI
@@ -87,16 +86,24 @@ def parse_ledger(data: bytes) -> list[dict[str, Any]]:
     last_claims: list[str] = []
     raw_decode = json.JSONDecoder().raw_decode
     binding = None
-    # Keep one line alongside the decoded events, avoiding a second full
-    # ledger of byte strings. Split on LF only, as the writer does.
-    for line in BytesIO(data):
-        raw = line.removesuffix(b"\n")
-        if not raw or raw.isspace():
-            continue
+    # Match the binding in place. A bound row needs only the suffix, not
+    # a copy of the full line followed by another copy without its LF.
+    cursor, size = 0, len(data)
+    while cursor < size:
+        start = cursor
+        stop = data.find(b"\n", start)
+        if stop < 0:
+            stop = size
+        cursor = stop + 1
         # Match the entire serialized binding, never just a test or proof ID.
         # A reordered field, new digest or changed parameter takes the full path.
-        reuse = binding if binding and raw.startswith(binding[0]) else None
-        record = b'{"' + raw[len(reuse[0]) :] if reuse else raw
+        reuse = binding if binding and data.startswith(binding[0], start, stop) else None
+        if reuse:
+            record = b'{"' + data[start + len(reuse[0]) : stop]
+        else:
+            record = data[start:stop]
+            if not record or record.isspace():
+                continue
         # Writer records start with an object key. Preserve json.loads'
         # encoding detection for BOMs and noncanonical input.
         if record.startswith(b'{"'):
@@ -107,13 +114,13 @@ def parse_ledger(data: bytes) -> list[dict[str, Any]]:
                 if not reuse:
                     raise
                 # Preserve the original record and column in parser diagnostics.
-                event = json.loads(raw)
+                event = json.loads(data[start:stop])
                 reuse = None
             else:
                 # Writer records have no outer whitespace. Never accept a
                 # second value or trailing junk after a complete object.
                 if end != len(text) and text[end:].strip(" \t\r\n"):
-                    event = json.loads(raw)
+                    event = json.loads(data[start:stop])
                     reuse = None
         else:
             event = json.loads(record)
@@ -144,7 +151,7 @@ def parse_ledger(data: bytes) -> list[dict[str, Any]]:
         if isinstance(event, dict):
             if event.get("kind") == "test.start":
                 # Bound temporary allocations even for oversized metadata.
-                binding = _binding_prefix(event) if len(raw) <= 65536 else None
+                binding = _binding_prefix(event) if stop - start <= 65536 else None
             elif event.get("kind") == "test.end":
                 binding = None
         events.append(event)
@@ -221,6 +228,9 @@ def _text_similarity(a: str, b: str) -> float:
 def score_candidates(target: dict[str, Any], candidates: list[dict[str, Any]]) -> list[float]:
     scores: list[float] = []
     wanted_testid = target.get("testid")
+    # One fixed baseline per ranking. Repeated row labels share only the
+    # text comparison, never a candidate's identity or its overall score.
+    similarities: dict[str, float] = {}
     for candidate in candidates:
         # A test id is not one signal among many: a human put it there precisely to
         # say "this is the element the test means". If it survived, the element
@@ -241,7 +251,13 @@ def score_candidates(target: dict[str, Any], candidates: list[dict[str, Any]]) -
                 union = left | right
                 total += weight * (len(left & right) / len(union) if union else 0.0)
             elif field == "text":
-                total += weight * _text_similarity(str(expected or ""), str(actual or ""))
+                label = str(actual or "")
+                similarity = similarities.get(label)
+                if similarity is None:
+                    similarity = _text_similarity(str(expected or ""), label)
+                    if len(label) <= 80 and len(similarities) < 256:
+                        similarities[label] = similarity
+                total += weight * similarity
             elif expected == actual:
                 total += weight
         scores.append(round(total / weight_sum, 4) if weight_sum else 0.0)

@@ -87,6 +87,7 @@ _NAME_SLOTS = frozenset({"name", "field", "key", "header", "param", "parameter"}
 _VALUE_SLOTS = frozenset({"value", "ui", "api", "expected", "actual", "old", "new"})
 
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_WHITESPACE = re.compile(r"\s")
 _AUTH_VALUE = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+")
 # Any scheme: `Authorization: Token x`, `ApiKey x`, `Digest username=..., response=...`.
 _AUTHORIZATION_HEADER = re.compile(
@@ -110,22 +111,37 @@ _ASSIGNMENT = re.compile(
     r"(?=(?P<value>(?:(?!\\[nrt])[^\s\"'&,;}])+))"
 )
 _JWT = re.compile(r"(?<![\w-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")
+
+
+def _token_pattern(prefix: str, suffix: str) -> str:
+    """Scan for the fixed prefix before checking its left boundary."""
+    # The lookbehind spans the exact text just consumed, plus one preceding
+    # character. Preserve the Unicode word and hyphen exclusions at the start.
+    literal = re.escape(prefix)
+    return literal + r"(?<![\w-]" + literal + ")" + suffix
+
+
 _TOKEN_PREFIX = re.compile(
-    r"(?<![\w-])(?:"
-    r"gh[pousr]_[A-Za-z0-9]{20,}"
-    r"|github_pat_[A-Za-z0-9_]{20,}"
-    r"|glpat-[A-Za-z0-9_-]{20,}"
-    r"|xox[abprs]-[A-Za-z0-9-]{10,}"
-    r"|sk-[A-Za-z0-9_-]{20,}"
-    r"|AKIA[0-9A-Z]{16}"
-    r"|[sr]k_(?:live|test)_[A-Za-z0-9]{10,}"
-    r"|AIza[0-9A-Za-z_-]{35}"
-    r"|ya29\.[0-9A-Za-z_-]{20,}"
-    r"|npm_[A-Za-z0-9]{36}"
-    r"|https://hooks\.slack\.com/services/[A-Za-z0-9/_-]+"
-    r")"
+    "|".join(
+        _token_pattern(prefix, suffix)
+        for prefix, suffix in (
+            ("gh", r"[pousr]_[A-Za-z0-9]{20,}"),
+            ("github_pat_", r"[A-Za-z0-9_]{20,}"),
+            ("glpat-", r"[A-Za-z0-9_-]{20,}"),
+            ("xox", r"[abprs]-[A-Za-z0-9-]{10,}"),
+            ("sk-", r"[A-Za-z0-9_-]{20,}"),
+            ("AKIA", r"[0-9A-Z]{16}"),
+            ("sk_", r"(?:live|test)_[A-Za-z0-9]{10,}"),
+            ("rk_", r"(?:live|test)_[A-Za-z0-9]{10,}"),
+            ("AIza", r"[0-9A-Za-z_-]{35}"),
+            ("ya29.", r"[0-9A-Za-z_-]{20,}"),
+            ("npm_", r"[A-Za-z0-9]{36}"),
+            ("https://hooks.slack.com/services/", r"[A-Za-z0-9/_-]+"),
+        )
+    )
 )
-_CARD = re.compile(r"(?<![\w-])[2-6]\d{3}(?:[ -]?\d){9,15}(?![\w-])")
+# Same boundary after consuming one leading digit.
+_CARD = re.compile(r"[2-6](?<![\w-].)\d{3}(?:[ -]?\d){9,15}(?![\w-])")
 # DOM text can join a non-ASCII label directly to an address. Use the same
 # alphabet for the left boundary and the local part, including percent.
 _EMAIL_LOCAL = r"[A-Za-z0-9._%+-]"
@@ -221,6 +237,14 @@ _POLICY_LISTS = ("keys", "allow_keys", "url_params", "pii")
 DEFAULT_POLICY = RedactionPolicy()
 
 
+def _fixed_policy(policy: RedactionPolicy) -> bool:
+    """Direct constructors can supply mutable sets despite the frozen annotations."""
+    return type(policy) is RedactionPolicy and all(
+        type(names) is frozenset and all(type(name) is str for name in names)
+        for names in (policy.keys, policy.allow_keys, policy.url_params, policy.pii)
+    )
+
+
 def is_sensitive_key(key: object, policy: RedactionPolicy = DEFAULT_POLICY) -> bool:
     """Whether a field or parameter name holds a credential."""
     if not policy.keys and type(key) is str and key in _ORDINARY_FIELDS:
@@ -229,13 +253,22 @@ def is_sensitive_key(key: object, policy: RedactionPolicy = DEFAULT_POLICY) -> b
 
 
 def _sensitive_key(key: object, policy: RedactionPolicy) -> bool:
-    normalized = _normalized_key(key)
+    # A lower-case ASCII word is already normalized and cannot have a
+    # camel-case or punctuation boundary. Keep the whole-name checks below.
+    if type(key) is str and key.isascii() and key.isalnum() and key == key.lower():
+        normalized = key
+        simple = True
+    else:
+        normalized = _normalized_key(key)
+        simple = False
     if not normalized or normalized in policy.allow_keys or normalized in _INTERNAL_KEYS:
         return False
     if normalized in _SENSITIVE_KEYS or normalized in policy.keys:
         return True
     if any(fragment in normalized for fragment in _SENSITIVE_FRAGMENTS):
         return True
+    if simple:
+        return normalized in _SENSITIVE_PARTS
     parts = _key_parts(key)
     if any(part in _SENSITIVE_PARTS or part in policy.keys for part in parts):
         return True
@@ -244,7 +277,8 @@ def _sensitive_key(key: object, policy: RedactionPolicy) -> bool:
     )
 
 
-# Preclassify only fixed ledger keys. Never cache arbitrary caller data.
+# Preclassify only fixed ledger keys and common literal names in evidence
+# such as digest prefixes, URL schemes and locator descriptions.
 _ORDINARY_FIELDS = frozenset(
     key
     for key in (
@@ -252,8 +286,18 @@ _ORDINARY_FIELDS = frozenset(
         " assertions plan_digest test_digest policy_digest id digest claim_id oracle required"
         " step intent target kind status duration_ms nodeid phase test name source_line depth"
         " operation producer engine_type method dispatch children ok detail text"
-        " weakenings fingerprint tag role ariaLabel testid classes oracle_kind outcome actual"
-        " assertion_id diff source exact matched css label within placeholder"
+        " expected scenario_title display_name statement claim_statements path schema"
+        " capabilities requirements risk owner url"
+        " v worker event_id seq ts weakenings soft fingerprint error assertion_id"
+        " oracle_kind outcome actual source diff observation browser_context pattern"
+        " content_type size request response role attempts action protocol custom_drop"
+        " offline sockets dropped delivered drain_ms"
+        " issues file code markers allure full_name test_case_id history_id title_path"
+        " package suite test_class test_method labels links tags value plan_scenario title"
+        " lifecycle_phase nested_in skipped tag ariaLabel testid classes fingerprint_status exact matched"
+        " waited_ms ops by_op n ms outcomes deadlines timeout_ms remaining_us measured near"
+        " top op confirmation failure_capture"
+        " sha256 http https css label placeholder within"
     ).split()
     if not _sensitive_key(key, DEFAULT_POLICY)
 )
@@ -341,10 +385,10 @@ def _redact_assignments(text: str, policy: RedactionPolicy) -> str:
     return "".join(pieces)
 
 
-def _known_forms(secrets: Iterable[str]) -> set[str]:
+def _known_forms(secrets: Iterable[str], *, into: set[str] | None = None) -> set[str]:
     """Each known secret as text can carry it: verbatim, URL-encoded, JSON-, repr- and
     pytest-id-escaped. `SYNTH-S&Y#N` reached network.jsonl as `SYNTH-S%26Y%23N`."""
-    forms: set[str] = set()
+    forms: set[str] = set() if into is None else into
     for secret in secrets:
         if len(secret) < 4:
             continue
@@ -365,14 +409,32 @@ def _known_forms(secrets: Iterable[str]) -> set[str]:
     return {form for form in forms if len(form) >= 4}
 
 
+class _SecretHistory:
+    """Accumulate spellings under one writer's lock. Readers only see frozen snapshots."""
+
+    def __init__(self) -> None:
+        self._forms: set[str] = set()
+        self._values: tuple[str, ...] = ()
+
+    def extend(self, values: Iterable[str]) -> _PreparedSecrets:
+        # Keep the same sequence of set updates, including equal-length
+        # overlaps. Merging sorted snapshots would change the substitution order.
+        batch = tuple(values)
+        forms = _known_forms(batch, into=self._forms)
+        self._values += batch
+        return _PreparedSecrets(self._values, forms=forms)
+
+
 class _PreparedSecrets:
     """One writer's snapshot. Never retain credentials in a process-wide cache."""
 
     __slots__ = ("values", "forms", "prefixes")
 
-    def __init__(self, values: Iterable[str]) -> None:
+    def __init__(self, values: Iterable[str], *, forms: set[str] | None = None) -> None:
         self.values = tuple(values)
-        self.forms = tuple(sorted(_known_forms(self.values), key=len, reverse=True))
+        if forms is None:
+            forms = _known_forms(self.values)
+        self.forms = tuple(sorted(forms, key=len, reverse=True))
         self.prefixes = (
             frozenset(form[:4] for form in self.forms) if len(self.forms) >= 32 else None
         )
@@ -424,18 +486,29 @@ def sanitize_text(
 ) -> str:
     """Redact credential forms, caller-known values and opted-in PII from free text."""
     safe = _prepare(secrets).mask(text)
-    safe = _PEM_PRIVATE_KEY.sub(REDACTED, safe)
-    safe = _URL_USERINFO.sub(lambda match: f"{match.group(1)}{REDACTED}@", safe)
-    safe = _AUTHORIZATION_HEADER.sub(lambda match: f"{match.group(1)}{REDACTED}", safe)
-    safe = _JWT.sub(REDACTED, safe)
+    # Test each mandatory literal on the current text, in substitution order.
+    # Use builtin string semantics even for a caller's str subclass.
+    if type(safe) is not str:
+        safe = str.__str__(safe)
+    if "-----BEGIN " in safe:
+        safe = _PEM_PRIVATE_KEY.sub(REDACTED, safe)
+    if "@" in safe:
+        safe = _URL_USERINFO.sub(lambda match: f"{match.group(1)}{REDACTED}@", safe)
+    if ":" in safe:
+        safe = _AUTHORIZATION_HEADER.sub(lambda match: f"{match.group(1)}{REDACTED}", safe)
+    if "eyJ" in safe:
+        safe = _JWT.sub(REDACTED, safe)
     safe = _TOKEN_PREFIX.sub(REDACTED, safe)
-    safe = _AUTH_VALUE.sub(lambda match: f"{match.group(1)} {REDACTED}", safe)
-    safe = _COOKIE_HEADER.sub(lambda match: f"{match.group(1)}{REDACTED}", safe)
+    if _WHITESPACE.search(safe):
+        safe = _AUTH_VALUE.sub(lambda match: f"{match.group(1)} {REDACTED}", safe)
+    if ":" in safe:
+        safe = _COOKIE_HEADER.sub(lambda match: f"{match.group(1)}{REDACTED}", safe)
     safe = _redact_url_params(safe, policy)
     if ":" in safe or "=" in safe:
         safe = _redact_assignments(safe, policy)
-    safe = _CARD.sub(_card, safe)
-    if "email" in policy.pii:
+    if len(safe) >= 13:
+        safe = _CARD.sub(_card, safe)
+    if "email" in policy.pii and "@" in safe:
         safe = _EMAIL.sub(REDACTED, safe)
     if "phone" in policy.pii:
         safe = _PHONE.sub(_phone, safe)
@@ -484,6 +557,22 @@ def _sanitize_json_lines(
     return _clip("\n".join(documents), limit)
 
 
+class _LedgerMemo:
+    """Bounded decisions under one fixed policy, secret snapshot and string limit."""
+
+    def __init__(self) -> None:
+        self.keys: dict[str, bool] = {}
+        self.unchanged: set[str] = set()
+
+    def classify(self, key: str, policy: RedactionPolicy) -> bool:
+        decision = is_sensitive_key(key, policy)
+        if len(key) <= 96:
+            if len(self.keys) >= 512:
+                self.keys.clear()
+            self.keys[key] = decision
+        return decision
+
+
 def sanitize(
     value: Any,
     *,
@@ -493,10 +582,41 @@ def sanitize(
     policy: RedactionPolicy = DEFAULT_POLICY,
 ) -> Any:
     """Return a JSON-safe copy with secrets removed and strings bounded."""
-    secrets = _prepare(secrets)
-    if is_sensitive_key(key, policy):
+    return _sanitize(value, _prepare(secrets), key, limit, policy, None)
+
+
+def _sanitize(
+    value: Any,
+    secrets: _PreparedSecrets,
+    key: object,
+    limit: int,
+    policy: RedactionPolicy,
+    memo: _LedgerMemo | None,
+) -> Any:
+    if memo is not None and type(key) is str:
+        sensitive = memo.keys.get(key)
+        if sensitive is None:
+            sensitive = memo.classify(key, policy)
+    else:
+        sensitive = is_sensitive_key(key, policy)
+    if sensitive:
         return REDACTED
-    if isinstance(value, dict):
+    # The enclosing name/value rule and current key both take precedence.
+    # Reuse only immutable builtins. Empty containers still get fresh copies.
+    kind = type(value)
+    seen = None
+    if kind is str:
+        if memo is not None and len(value) <= 512:
+            seen = memo.unchanged
+            if value in seen:
+                return value
+    elif value is None or kind is int or kind is float or kind is bool:
+        return value
+    elif kind is list and not value:
+        return []
+    elif isinstance(value, dict):
+        if kind is dict and not value:
+            return {}
         # A typed target's value addresses a UI element; its name may legitimately
         # be "Password". This is not a name/value credential record. Key, known
         # value and shape redaction below still apply to every target field.
@@ -506,31 +626,29 @@ def sanitize(
             and value.get("kind") in {"role", "label", "text", "testid", "placeholder", "css"}
             and set(value) <= {"kind", "value", "name", "nth"}
         )
-        named_secret = not target and any(
-            str(slot).casefold() in _NAME_SLOTS
-            and isinstance(name, str)
-            and is_sensitive_key(name, policy)
-            for slot, name in value.items()
-        )
+        named_secret = False
+        if not target:
+            for slot, name in value.items():
+                if (
+                    str(slot).casefold() in _NAME_SLOTS
+                    and isinstance(name, str)
+                    and is_sensitive_key(name, policy)
+                ):
+                    named_secret = True
+                    break
         return {
             str(child_key): REDACTED
             if named_secret and str(child_key).casefold() in _VALUE_SLOTS and child is not None
-            else sanitize(
-                child,
-                secrets=secrets,
-                key=child_key,
-                limit=limit,
-                policy=policy,
-            )
+            else _sanitize(child, secrets, child_key, limit, policy, memo)
             for child_key, child in value.items()
         }
-    if isinstance(value, (list, tuple)):
-        return [
-            sanitize(child, secrets=secrets, key=key, limit=limit, policy=policy) for child in value
-        ]
+    elif isinstance(value, (list, tuple)):
+        return [_sanitize(child, secrets, key, limit, policy, memo) for child in value]
     if isinstance(value, str):
         stripped = value.strip()
         if stripped.startswith(("{", "[")):
+            # Embedded documents need a fresh examination of their fields.
+            seen = None
             try:
                 document = json.loads(value)
             except (json.JSONDecodeError, RecursionError):
@@ -546,8 +664,13 @@ def sanitize(
                     ),
                     limit,
                 )
-        return sanitize_text(value, secrets=secrets, limit=limit, policy=policy)
-    if value is None or isinstance(value, (bool, int, float)):
+        result = sanitize_text(value, secrets=secrets, limit=limit, policy=policy)
+        if seen is not None and result is value:
+            if len(seen) >= 2048:
+                seen.clear()
+            seen.add(value)
+        return result
+    if isinstance(value, (bool, int, float)):
         return value
     return sanitize_text(str(value), secrets=secrets, limit=limit, policy=policy)
 
@@ -569,7 +692,10 @@ def redact_events(
     an older release) must not reach an export or a report in clear text.
     """
     active = policy if policy is not None else recorded_policy(events)
-    return [sanitize(event, policy=active) for event in events]
+    memo = _LedgerMemo() if _fixed_policy(active) else None
+    return [
+        _sanitize(event, _EMPTY_SECRETS, "", LEDGER_STRING_LIMIT, active, memo) for event in events
+    ]
 
 
 def redact_document_text(

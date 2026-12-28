@@ -285,6 +285,9 @@ def test_inspect_reports_a_negative_run_and_its_claims(runs, capsys):
     }
     green = inspect_run(runs["green"])
     assert green["control"] is None and "negative_proof" not in green
+    combined = inspect_run(runs["negative"], include_timing=True)
+    assert combined["negative_proof"] == negative["negative_proof"]
+    assert combined["control"] == negative["control"]
 
     assert main(["inspect", str(runs["negative"])]) == 0
     out = capsys.readouterr().out
@@ -339,7 +342,7 @@ def test_declared_controls_are_validated():
     assert control is not None and control.claims == tuple(CONTROLS["drop-save"]["claims"])
     assert resolve_control({"controls": CONTROLS}, None) is None
 
-    bad = [
+    bad: list[dict[str, object]] = [
         {"controls": []},
         {"controls": {"Drop": CONTROLS["drop-save"]}},
         {"controls": {"drop": {"description": "", "claims": ["a.b"]}}},
@@ -704,13 +707,19 @@ def test_missing_expected_variant_alone_blocks_strict_cli(tmp_path):
     ):
         folder = tmp_path / run.run_id
         folder.mkdir()
-        ledger = "".join(json.dumps(e) + "\n" for e in run.events).encode()
+        completed_at = "2026-01-01T00:00:00.000Z"
+        rows = [dict(e, ts=completed_at) for e in run.events]
+        (end,) = [row for row in rows if row["kind"] == "run.end"]
+        ledger = "".join(json.dumps(e) + "\n" for e in rows).encode()
         (folder / "run.jsonl").write_bytes(ledger)
         manifest = {
             "schema": "testence/run-manifest/2",
             "run_id": run.run_id,
             "project_id": run.project_id,
             "status": "complete",
+            "completed_at": completed_at,
+            "run_status": end["run_status"],
+            "exit_code": end["exit_code"],
             "ledgers": [
                 {
                     "path": "run.jsonl",

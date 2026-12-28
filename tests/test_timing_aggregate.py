@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from testence import timing_aggregate
 from testence.cli import main
 from testence.evidence import EvidenceWriter
 from testence.evidence.reconcile import reconcile_events
@@ -69,9 +70,19 @@ def test_operation_outcomes_sum_four_workers_without_raw_labels():
     assert aggregate(events[:-1])["wait_outcomes"] is None
 
 
-def test_four_workers_have_independent_clocks_and_no_raw_labels():
+def test_four_workers_have_independent_clocks_and_no_raw_labels(monkeypatch):
     events = parallel()
+    parsed = []
+    parse = timing_aggregate._timestamp
+
+    def counting(value):
+        parsed.append(value)
+        return parse(value)
+
+    monkeypatch.setattr(timing_aggregate, "_timestamp", counting)
     report = aggregate(events)
+    ends = [e["ts"] for e in events if e["kind"] == "test.end"]
+    assert parsed == ends[249::250]
     assert PRIVATE not in json.dumps(report)
     assert report["wall_ms"] == 40000 and not report["issues"]
     assert report["attempts"] == 1000
@@ -102,6 +113,31 @@ def test_four_workers_have_independent_clocks_and_no_raw_labels():
         assert order["first"]["ms"] + order["later"]["ms"] == worker["attempt_ms"]
     assert first["finished_before_last_ms"] == 7500
     assert report["workers"][-1]["finished_before_last_ms"] == 0
+
+
+@pytest.mark.parametrize("final", [None, "invalid", "2026-01-01T10:00:00"])
+def test_missing_final_clock_never_uses_an_earlier_attempt(final):
+    events = parallel()
+    end = next(e for e in reversed(events) if e["kind"] == "test.end")
+    end["ts"] = final
+    report = aggregate(events)
+    assert all(w["finished_before_last_ms"] is None for w in report["workers"])
+    assert report["attempt_overhead_ms"] == 10000
+    assert report["longest_minus_mean_ms"] == 3750
+
+
+def test_finish_comparison_ignores_empty_workers_and_nonfinal_clocks():
+    events = parallel()
+    next(e for e in events if e["kind"] == "test.end").pop("ts")
+    events[-1:-1] = [
+        dict(kind="run.start", worker="idle"),
+        dict(kind="run.end", worker="idle", duration_ms=10, run_status="passed"),
+    ]
+    report = aggregate(events)
+    assert [w["finished_before_last_ms"] for w in report["workers"]] == [7500, 5000, 2500, 0, None]
+    assert report["attempt_overhead_ms"] == 10000
+    idle = report["workers"][-1]
+    assert idle["attempt_ms"] == 0 and idle["p50_ms"] is idle["p95_ms"] is None
 
 
 def test_controller_owns_wall_time_while_worker_owns_failure():
@@ -298,6 +334,98 @@ def test_bad_order_never_relabels_a_later_attempt_as_first(damage):
     report = aggregate(events)
     assert report["workers"][0]["attempt_order"] is None
     assert PRIVATE not in json.dumps(report)
+
+
+def _two_attempts():
+    events = _timed_events(
+        dict(kind="test.phase", phase="setup", duration_ms=25),
+        dict(kind="test.phase", phase="call", duration_ms=900),
+        dict(kind="test.phase", phase="teardown", duration_ms=50),
+    )
+    events[-1:-1] = [dict(e, attempt_id="two") for e in events[1:-1]]
+    for event in events[1:-1]:
+        event.update(
+            project_id="p",
+            case_id="c",
+            variant_id="v",
+            proof_id=event["attempt_id"],
+            run_id="r",
+            run="r",
+            nodeid="file::" + PRIVATE,
+        )
+    events[-1]["duration_ms"] = 2200
+    return events
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "balanced_duplicate",
+        "overspend",
+        "synthetic",
+        "project_id",
+        "case_id",
+        "variant_id",
+        "attempt_id",
+        "proof_id",
+        "run_id",
+        "run",
+        "nodeid",
+        "test",
+    ],
+)
+def test_totals_cannot_hide_cross_attempt_phase_damage(damage):
+    events = _two_attempts()
+    assert aggregate(events)["attempt_overhead_ms"] == 50
+    first, second = [e for e in events if e.get("phase") == "setup"]
+    if damage == "balanced_duplicate":
+        events.remove(second)
+        events.insert(2, first.copy())
+    elif damage == "overspend":
+        # The total still fits inside two seconds, but the first attempt does not.
+        first["duration_ms"] = 51
+        second["duration_ms"] = 0
+    elif damage == "synthetic":
+        first["synthetic"] = True
+    else:
+        first[damage] = "foreign"
+    report = aggregate(events)
+    assert report["workers"][0]["phase_samples"] == {"setup": 2, "call": 2, "teardown": 2}
+    assert report["workers"][0]["attempt_order"] is None
+    assert report["attempt_overhead_ms"] is None
+    assert report["attempt_ms"] == 2000 and report["wall_ms"] == 2200
+    assert PRIVATE not in json.dumps(report)
+
+
+def test_rounding_tolerance_is_per_attempt_and_does_not_change_percentiles():
+    events = _two_attempts()
+    first, second = [e for e in events if e["kind"] == "test.end"]
+    first["duration_ms"] = 1025.2
+    second["duration_ms"] = 974.8
+    report = aggregate(events)
+    row = report["workers"][0]
+    assert report["attempt_overhead_ms"] == 50
+    assert row["p50_ms"] == 1000 and row["p95_ms"] == 1025.2
+    assert row["attempt_order"]["first"]["p50_ms"] == 1025.2
+    assert row["attempt_order"]["later"]["p50_ms"] == 974.8
+
+
+def test_numeric_variant_is_not_a_string_even_if_the_entire_attempt_agrees():
+    events = _two_attempts()
+    for event in events[1:-1]:
+        event["variant_id"] = 1
+    report = aggregate(events)
+    assert report["workers"][0]["attempt_order"] is None
+    assert report["attempt_overhead_ms"] is None
+
+
+def test_repeated_proof_suppresses_overhead_even_when_each_phase_matches():
+    events = _two_attempts()
+    for event in events[1:-1]:
+        event["proof_id"] = "same"
+    report = aggregate(events)
+    assert report["attempt_timing"] is None
+    assert report["attempt_overhead_ms"] is None
 
 
 def _request(**data):

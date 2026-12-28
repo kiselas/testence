@@ -356,7 +356,7 @@ def test_value_never_uses_an_old_test_id_match_array(observed, monkeypatch, chan
         )
 
     def evaluate_all(locator, script, arg=None):
-        if script != ex.engine._VISIBLE_VALUE:
+        if script not in (ex.engine._VISIBLE_VALUE, ex.engine._VISIBLE_VALUE_SAMPLE):
             return locator_call(locator, script, arg)
         # Reproduce Playwright's two phases with an explicit barrier.
         nodes = page.evaluate_handle("Array.from(document.querySelectorAll('[data-testid]'))")
@@ -449,7 +449,7 @@ def test_unknown_binding_retains_locator(observed, monkeypatch):
     monkeypatch.setattr(playwright_wait, "_driver_version", "untested")
     monkeypatch.setattr(cls, "evaluate_all", snapshot)
     ex.expect_value(Target("testid", "n"), "14", **BIND)
-    assert events[1]["outcome"] == "passed" and calls[0] == ex.engine._VISIBLE_VALUE
+    assert events[1]["outcome"] == "passed" and calls[0] == ex.engine._VISIBLE_VALUE_SAMPLE
 
 
 @pytest.mark.usefixtures("audited_binding")
@@ -461,7 +461,7 @@ def test_visible_test_id_transport_failure_cannot_trigger_a_second_read(observed
     calls = []
 
     def broken(script, arg=None):
-        if script == ex.engine._VISIBLE_TEST_ID_VALUE:
+        if script in (ex.engine._VISIBLE_TEST_ID_VALUE, ex.engine._VISIBLE_TEST_ID_SAMPLE):
             calls.append("read")
             raise RuntimeError("interrupted field sample")
         return original(script, arg)
@@ -508,7 +508,7 @@ def test_css_field_checks_the_current_match_set(observed, monkeypatch, scoped, c
         )
 
     def split(locator, script, arg=None):
-        if script != ex.engine._VISIBLE_VALUE:
+        if script not in (ex.engine._VISIBLE_VALUE, ex.engine._VISIBLE_VALUE_SAMPLE):
             return original(locator, script, arg)
         nodes = page.evaluate_handle(
             "Array.from(document.querySelectorAll('section.panel input.qty'))"

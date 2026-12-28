@@ -276,12 +276,22 @@ def main(argv: list[str] | None = None) -> int:
     p_report.add_argument("run_dir", type=Path, help="run directory to render")
     p_report.add_argument("-o", "--out", type=Path, default=None)
 
-    p_export = sub.add_parser("export", help="render an integration format from a run")
+    p_export = sub.add_parser("export", help="render integration formats from a run")
     p_export.add_argument("run_dir", nargs="?", type=Path)
     p_export.add_argument(
-        "--to", default=None, metavar="EXPORTER", help="exporter name (see --list)"
+        "--to",
+        action="append",
+        metavar="EXPORTER",
+        help="exporter name (see --list), repeat for a batch",
     )
-    p_export.add_argument("-o", "--out", type=Path, default=None)
+    p_export.add_argument("--html", action="store_true", help="include report.html in a batch")
+    p_export.add_argument(
+        "-o",
+        "--out",
+        type=Path,
+        default=None,
+        help="single exporter directory, or root for <name>-results with multiple --to or --html",
+    )
     p_export.add_argument(
         "--attachments",
         choices=("full", "minimal", "none", "raw"),
@@ -340,6 +350,18 @@ def main(argv: list[str] | None = None) -> int:
     plan_sub = p_plan.add_subparsers(dest="plan_command", required=True)
     p_plan_validate = plan_sub.add_parser("validate", help="validate a PlanSpec")
     p_plan_validate.add_argument("path", type=Path, help="PlanSpec markdown or JSON file")
+    p_plan_validate.add_argument(
+        "--check-bindings",
+        type=Path,
+        metavar="PROJECT",
+        help="require nonempty scenario mappings offline, without checking readiness",
+    )
+    p_plan_validate.add_argument("--profile", help="settings profile for --check-bindings")
+    p_plan_validate.add_argument(
+        "--draft-readiness",
+        action="store_true",
+        help="include scenario IDs and check digests for review with --check-bindings and --json",
+    )
     p_plan_validate.add_argument("--json", dest="json_output", action="store_true")
     p_plan_skeleton = plan_sub.add_parser(
         "skeleton", help="build a PlanSpec and pytest stubs from a Markdown case file"
@@ -415,6 +437,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_inventory.add_argument("run_dir", type=Path, help="run directory, e.g. runs/r-123")
     p_inventory.add_argument("--out", type=Path, default=Path("docs/inventory"))
+    p_inventory.add_argument("--case-id", help="isolate a recorded case in its own subdirectory")
+    p_inventory.add_argument("--variant-id", help="select one exact variant of --case-id")
     p_inventory.add_argument("--json", dest="json_output", action="store_true")
 
     p_verdict = sub.add_parser("verdict", help="validate an evidence-backed verdict")
@@ -627,11 +651,29 @@ def main(argv: list[str] | None = None) -> int:
 
     p_inspect = sub.add_parser("inspect", help="inspect one explicit run directory")
     p_inspect.add_argument("run_dir", type=Path, help="run directory, for example runs/r-123")
-    p_inspect.add_argument(
+    comparisons = p_inspect.add_mutually_exclusive_group()
+    comparisons.add_argument(
+        "--timing",
+        action="store_true",
+        help="include the full single-run timing report from the same ledger read",
+    )
+    comparisons.add_argument(
         "--compare",
         type=Path,
         metavar="BASELINE",
         help="show assertion changes from a plan-bound baseline to this run",
+    )
+    comparisons.add_argument(
+        "--compare-all",
+        type=Path,
+        metavar="BASELINE",
+        help="compare pytest variants and bound assertions together (exit 1 for any change)",
+    )
+    comparisons.add_argument(
+        "--compare-variants",
+        type=Path,
+        metavar="BASELINE",
+        help="check pytest variant identities and execution outcomes against a baseline",
     )
     p_inspect.add_argument("--json", dest="json_output", action="store_true")
 
@@ -754,7 +796,10 @@ def main(argv: list[str] | None = None) -> int:
         p_inspect: [
             "testence inspect runs/r-local",
             "testence inspect runs/r-local --json",
+            "testence inspect runs/r-local --timing --json",
             "testence inspect runs/r-after --compare runs/r-before",
+            "testence inspect runs/r-after --compare-variants runs/r-before",
+            "testence inspect runs/r-after --compare-all runs/r-before",
         ],
         p_timing: ["testence timing runs/r-local", "testence timing runs/r-before runs/r-after"],
         p_cases: [
@@ -765,6 +810,7 @@ def main(argv: list[str] | None = None) -> int:
         p_inventory: [
             "testence inventory runs/r-local",
             "testence inventory runs/r-local --out docs/inventory --json",
+            "testence inventory runs/r-local --case-id checkout --variant-id default --json",
         ],
         p_oracle_suggest: [
             "testence oracle suggest runs/r-local",
@@ -777,6 +823,7 @@ def main(argv: list[str] | None = None) -> int:
             "testence export --list",
             "testence export runs/r-local --to allure",
             "testence export runs/r-local --to ctrf -o build/ctrf --attachments minimal",
+            "testence export runs/r-local --to allure --to junit --html -o build/reports",
         ],
         p_plan_prepare: ["testence plan prepare specs/checkout.md --project ."],
         p_batch: ["testence plan batch specs/login.json --group login-group.json --json"],
@@ -811,13 +858,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(load_aggregate(args.run_dir), separators=(",", ":")))
                 return 0
             limit = max(1, args.top)
-            document = timing.load(
-                args.run_dir, profile_limit=limit, include_workload=args.other is not None
+            document = (
+                timing.compare_runs(args.run_dir, args.other, profile_limit=limit)
+                if args.other is not None
+                else timing.load(args.run_dir, profile_limit=limit)
             )
-            if args.other is not None:
-                document = timing.compare(
-                    document, timing.load(args.other, profile_limit=limit, include_workload=True)
-                )
         except (OSError, ValueError) as exc:
             print(f"timing failed: {exc}", file=sys.stderr)
             return 2
@@ -986,6 +1031,32 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "inspect":
+        if args.compare_all is not None:
+            from .variant_comparison import ComparisonError, compare_all, render_all
+
+            try:
+                combined = compare_all(args.compare_all, args.run_dir)
+            except ComparisonError as exc:
+                print(f"combined comparison failed: {exc}", file=sys.stderr)
+                return 2
+            print(
+                json.dumps(combined, separators=(",", ":"))
+                if args.json_output
+                else render_all(combined)
+            )
+            return int(combined["changed"])
+
+        if args.compare_variants is not None:
+            from .variant_comparison import ComparisonError, compare_variants, render_variants
+
+            try:
+                delta = compare_variants(args.compare_variants, args.run_dir)
+            except ComparisonError as exc:
+                print(f"variant comparison failed: {exc}", file=sys.stderr)
+                return 2
+            print(json.dumps(delta) if args.json_output else render_variants(delta))
+            return 0 if delta["preserved"] else 1
+
         if args.compare is not None:
             from .comparison import ComparisonError, compare_runs, render_comparison
 
@@ -1004,7 +1075,7 @@ def main(argv: list[str] | None = None) -> int:
         from .application import ApplicationError, inspect_run
 
         try:
-            result = inspect_run(args.run_dir)
+            result = inspect_run(args.run_dir, include_timing=args.timing)
         except ApplicationError as exc:
             print(f"inspect failed: {exc}", file=sys.stderr)
             return 2
@@ -1046,6 +1117,10 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"    {claim}: {outcome}")
             for pack in result["packs"]:
                 print(f"  pack: {Path(args.run_dir) / pack}")
+            if args.timing:
+                from . import timing
+
+                print(timing.render(result["timing"]))
         return 0
 
     if args.command == "cases":
@@ -1261,7 +1336,7 @@ def main(argv: list[str] | None = None) -> int:
         # Imported here, not at module scope: an exporter module is loaded only when
         # its format is asked for, so `testence report` and every test run pay nothing
         # for formats they do not use (ADR-0013).
-        from .export import ExporterError, available, default_out_dir, export_run
+        from .export import ExporterError, available, default_out_dir, export_many, export_run
 
         if args.list_:
             for exporter, source in sorted(available().items()):
@@ -1269,13 +1344,21 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.run_dir is None or not args.to:
             p_export.error("needs a run directory and --to <exporter>, or --list")
-        out = args.out or default_out_dir(args.run_dir, args.to)
         try:
-            files = export_run(args.run_dir, args.to, out, attachments=args.attachments)
+            if len(args.to) == 1 and not args.html:
+                label = args.to[0]
+                out = args.out or default_out_dir(args.run_dir, label)
+                files = export_run(args.run_dir, label, out, attachments=args.attachments)
+            else:
+                label = ", ".join(args.to) + (", report.html" if args.html else "")
+                out = args.out or args.run_dir
+                files = export_many(
+                    args.run_dir, args.to, out, attachments=args.attachments, html=args.html
+                )
         except (ExporterError, OSError, ValueError) as exc:
             print(f"export failed: {exc}", file=sys.stderr)
             return 2
-        print(f"{args.to} -> {out} ({len(files)} files)")
+        print(f"{label} -> {out} ({len(files)} files)")
         return 0
 
     if args.command == "bench":
@@ -1328,7 +1411,9 @@ def main(argv: list[str] | None = None) -> int:
         from .inventory import InventoryError, inventory
 
         try:
-            inventory_result = inventory(args.run_dir, args.out)
+            inventory_result = inventory(
+                args.run_dir, args.out, case_id=args.case_id, variant_id=args.variant_id
+            )
         except (InventoryError, OSError) as exc:
             print(f"inventory failed: {exc}", file=sys.stderr)
             return 2
@@ -1431,7 +1516,31 @@ def main(argv: list[str] | None = None) -> int:
             except ContractError as exc:
                 print(f"plan invalid: {exc}", file=sys.stderr)
                 return 2
+            if args.draft_readiness and (args.check_bindings is None or not args.json_output):
+                print(
+                    "--draft-readiness requires --check-bindings PROJECT and --json",
+                    file=sys.stderr,
+                )
+                return 2
+            draft = None
+            if args.profile is not None and args.check_bindings is None:
+                print("--profile requires --check-bindings PROJECT", file=sys.stderr)
+                return 2
+            if args.check_bindings is not None:
+                from .readiness import check_plan_bindings
+
+                try:
+                    draft = check_plan_bindings(
+                        plan, args.check_bindings, profile=args.profile, draft=args.draft_readiness
+                    )
+                except (OSError, ValueError) as exc:
+                    print(f"plan bindings invalid: {exc}", file=sys.stderr)
+                    return 2
             summary = plan.summary()
+            if args.check_bindings is not None:
+                summary["bindings_valid"] = True
+            if draft is not None:
+                summary["readiness_draft"] = draft
             if args.json_output:
                 _print_json(summary)
             else:
@@ -1439,6 +1548,8 @@ def main(argv: list[str] | None = None) -> int:
                     f"plan valid: {plan.id} ({len(plan.claims)} claims, "
                     f"{len(plan.scenarios)} scenarios)"
                 )
+                if args.check_bindings is not None:
+                    print("scenario mappings valid (offline). Run plan prepare for readiness.")
             return 0
 
         from .contracts._validation import ContractError

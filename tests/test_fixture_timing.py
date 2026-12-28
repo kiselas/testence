@@ -6,11 +6,13 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from testence import timing
 from testence.evidence import RUN_ID_ENV
+from testence.evidence.reconcile import reconcile_with_ends
 from testence.fixture_profile import FixtureTimings
 from testence.metrics import load_run
 from testence.timing_aggregate import aggregate, load_aggregate
@@ -185,6 +187,7 @@ def test_exclusive_time_nested_fixture_and_finalizers():
     outer.finish()
     assert "addfinalizer" not in vars(outer)
     result = fixture_report([profiler.snapshot()], complete=True, names=True)
+    assert result is not None
     by_name = {r["name"]: r for r in result["by_fixture"]}
     assert result["ms"] == 45
     assert by_name["shared"]["setup_ms"] == 5
@@ -209,6 +212,20 @@ def sample():
     )
 
 
+_INVALID_FIXTURES: list[dict[str, object]] = [
+    {"name": None},
+    {"scope": "account-123"},
+    {"setup_ns": -1},
+    {"setup_ns": True},
+    {"teardown_ns": 2**80},
+    {"callbacks": 0},
+    {"teardowns": 0, "teardown_skipped": 0},
+    {"teardowns": 3},
+    {"setup_skipped": 2},
+    {"teardown_failed": 1},
+]
+
+
 @pytest.mark.parametrize(
     "bad",
     [
@@ -216,21 +233,7 @@ def sample():
         {},
         [None],
         [sample(), sample()],
-        *[
-            [dict(sample(), **override)]
-            for override in [
-                {"name": None},
-                {"scope": "account-123"},
-                {"setup_ns": -1},
-                {"setup_ns": True},
-                {"teardown_ns": 2**80},
-                {"callbacks": 0},
-                {"teardowns": 0, "teardown_skipped": 0},
-                {"teardowns": 3},
-                {"setup_skipped": 2},
-                {"teardown_failed": 1},
-            ]
-        ],
+        *[[dict(sample(), **override)] for override in _INVALID_FIXTURES],
     ],
 )
 def test_bad_shard_cannot_produce_a_partial_total(bad):
@@ -241,6 +244,7 @@ def test_totals_do_not_leak_names_or_report_complete_when_missing():
     shards = [[sample()], [sample()], []]
     assert fixture_report(shards, complete=False) is None
     total = fixture_report(shards, complete=True)
+    assert total is not None
     assert total["ms"] == 3 and total["setups"] == 4 and total["callbacks"] == 6
     assert total["by_scope"][0]["teardown_skipped"] == 2
     assert "customer_database" not in json.dumps(total)
@@ -248,7 +252,9 @@ def test_totals_do_not_leak_names_or_report_complete_when_missing():
 
 
 def test_parallel_worker_summaries_exclude_controller_and_fixture_labels():
-    events = [dict(kind="run.start", worker=w) for w in ("controller", "gw0", "gw1")]
+    events: list[dict[str, Any]] = [
+        dict(kind="run.start", worker=w) for w in ("controller", "gw0", "gw1")
+    ]
     for worker in ("gw0", "gw1"):
         events.append(
             dict(kind="run.end", worker=worker, fixture_timing=[sample()], duration_ms=80)
@@ -261,3 +267,87 @@ def test_parallel_worker_summaries_exclude_controller_and_fixture_labels():
     assert aggregate(events[:-1])["fixture_timing"] is None
     del events[3]["fixture_timing"]
     assert aggregate(events)["fixture_timing"] is None
+
+
+@pytest.mark.parametrize("fault", ["none", "missing", "duplicate", "missing_fixtures"])
+def test_timing_keeps_raw_worker_ends_even_when_controller_supplies_wall_time(
+    tmp_path, monkeypatch, fault
+):
+    starts = [dict(kind="run.start", worker=w) for w in ("controller", "gw0", "gw1")]
+    ends = [
+        dict(
+            kind="run.end",
+            worker="gw1",
+            run_status="failed",
+            duration_ms=70,
+            fixture_timing=[sample()],
+        ),
+        dict(
+            kind="run.end",
+            worker="controller",
+            run_status="passed",
+            duration_ms=100,
+            fixture_timing=[],
+        ),
+        dict(
+            kind="run.end",
+            worker="gw0",
+            run_status="passed",
+            duration_ms=80,
+            fixture_timing=[sample()],
+        ),
+    ]
+    if fault == "missing":
+        ends.pop()
+    elif fault == "duplicate":
+        ends.append(ends[-1].copy())
+    elif fault == "missing_fixtures":
+        del ends[-1]["fixture_timing"]
+    raw = starts + ends
+    snapshot = json.dumps(raw)
+    monkeypatch.setattr("testence.metrics.read_raw_run", lambda path: raw)
+
+    logical, shards = reconcile_with_ends(raw)
+    assert shards == ends
+    assert logical[-1]["run_status"] == "failed"
+    assert logical[-1]["worker"] == "controller"
+    for include in (False, True):
+        report = timing.load(tmp_path, include_workload=include)
+        assert report["wall_ms"] == 100
+        assert report["profile"]["run_end_seen"] is True
+        if fault == "none":
+            assert report["fixture_timing"]["ms"] == 3
+        else:
+            assert report["fixture_timing"] is None
+        if include:
+            issues = report["workload"]["issues"]
+            assert "unsuccessful_run" in issues
+            assert ("incomplete_shards" in issues) == (fault in {"missing", "duplicate"})
+    assert json.dumps(raw) == snapshot
+
+
+def test_synthetic_end_never_becomes_a_worker_receipt():
+    assert reconcile_with_ends([]) == ([], [])
+    logical, shards = reconcile_with_ends([dict(kind="run.start", worker="controller")])
+    assert not shards
+    assert logical[-1]["kind"] == "run.end"
+    assert logical[-1]["run_status"] == "incomplete"
+
+
+@pytest.mark.parametrize("fault", ["none", "ledger.damage", "worker.crash", "unknown_worker"])
+def test_legacy_controller_end_does_not_hide_damage(tmp_path, monkeypatch, fault):
+    raw: list[dict[str, Any]] = [{"kind": "run.start", "worker": "controller"}]
+    if fault == "unknown_worker":
+        raw.append(dict(kind="run.end", worker="gw8", fixture_timing=[]))
+    elif fault != "none":
+        raw.append(dict(kind=fault, worker="controller", crashed_worker="gw8"))
+    raw.append(dict(kind="run.end", duration_ms=80, fixture_timing=[sample()], run_status="passed"))
+    monkeypatch.setattr("testence.metrics.read_raw_run", lambda path: raw)
+
+    report = timing.load(tmp_path, include_workload=True)
+    if fault == "none":
+        assert report["fixture_timing"]["ms"] == 1.5
+    else:
+        assert report["fixture_timing"] is None
+        issue = "incomplete_shards" if fault == "unknown_worker" else "incomplete_run"
+        assert issue in report["workload"]["issues"]

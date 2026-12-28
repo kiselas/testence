@@ -17,7 +17,7 @@ from .capabilities import (
     engine_capabilities,
     require_capabilities,
 )
-from .protocol import Box, Engine, NetRecord, Target, dump_net
+from .protocol import Box, Engine, NetRecord, NetworkCaptureError, Target, dump_net
 
 #: Registered implementations. A new backend registers a name here and becomes
 #: selectable by configuration, with no change above this layer.
@@ -156,6 +156,7 @@ __all__ = [
     "EvidenceEngine",
     "LifecycleEngine",
     "NetRecord",
+    "NetworkCaptureError",
     "Target",
     "UnsupportedCapability",
     "capability_document",

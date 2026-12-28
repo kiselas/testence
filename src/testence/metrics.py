@@ -27,7 +27,8 @@ from typing import Any
 
 from testence import kernels
 from testence.evidence import read_run_ledgers
-from testence.evidence.reconcile import reconcile_events
+from testence.evidence.reconcile import _reconcile
+from testence.identity import AttemptKey, attempt_coordinates
 from testence.status import normalize_execution_status
 
 
@@ -37,7 +38,7 @@ def percentile(values: list[float], pct: float) -> float | None:
 
 def load_run(run_dir: Path) -> list[dict[str, Any]]:
     """Read one logical run with reconciled outcomes and assurance."""
-    return reconcile_events(read_raw_run(run_dir))
+    return _reconcile(read_raw_run(run_dir), copy_events=False)[0]
 
 
 def read_raw_run(run_dir: Path) -> list[dict[str, Any]]:
@@ -69,11 +70,8 @@ def _is_leaf(doc: dict[str, Any]) -> bool:
     return doc.get("children", 0) == 0
 
 
-def _attempt_key(doc: dict[str, Any]) -> str:
-    identity = [
-        str(doc.get(field) or "") for field in ("project_id", "case_id", "variant_id", "attempt_id")
-    ]
-    return "|".join(identity) if all(identity) else str(doc.get("nodeid") or doc.get("test"))
+def _attempt_key(doc: dict[str, Any]) -> AttemptKey:
+    return attempt_coordinates(doc) or str(doc.get("nodeid") or doc.get("test"))
 
 
 def aggregate(run_dirs: list[Path], *, series_manifest: Path | None = None) -> dict[str, Any]:
@@ -91,7 +89,7 @@ def aggregate(run_dirs: list[Path], *, series_manifest: Path | None = None) -> d
     assurance = {status: 0 for status in ("verified", "violated", "inconclusive", "unverified")}
 
     for run_dir in run_dirs:
-        code_of: dict[str, str] = {}
+        code_of: dict[AttemptKey, str] = {}
         run_events = load_run(run_dir)
         stability.add(run_events)
         final = next((doc for doc in reversed(run_events) if doc.get("kind") == "run.end"), {})
@@ -111,7 +109,7 @@ def aggregate(run_dirs: list[Path], *, series_manifest: Path | None = None) -> d
             elif kind == "test.end":
                 # A case reconciled as never run, or cut off by a crash, has no
                 # measured duration; it still counts for outcome and assurance.
-                if isinstance(doc.get("duration_ms"), (int, float)):
+                if not doc.get("synthetic") and isinstance(doc.get("duration_ms"), (int, float)):
                     case_s.append(doc["duration_ms"] / 1000)
                 assurance_status = str(doc.get("assurance") or "unverified")
                 assurance[assurance_status] = assurance.get(assurance_status, 0) + 1

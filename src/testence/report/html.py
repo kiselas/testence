@@ -12,6 +12,7 @@ import html
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 from testence.evidence.sanitize import redact_events
 from testence.metrics import load_run
@@ -48,14 +49,14 @@ h1 { font-size:20px; margin:0 0 4px; }
 .stat span { color:var(--muted); font-size:12px; }
 details.test { background:var(--card); border:1px solid var(--line); border-radius:10px;
                margin-bottom:10px; overflow:hidden; }
-details.test > summary { list-style:none; cursor:pointer; display:flex; gap:10px;
+details.test > summary { list-style:none; cursor:pointer; display:flex; flex-wrap:wrap; gap:10px;
                          align-items:center; padding:12px 16px; }
 details.test > summary::-webkit-details-marker { display:none; }
 .chip { border-radius:20px; padding:2px 10px; font-size:12px; font-weight:600; }
 .chip.pass { color:var(--ok); background:var(--ok-bg); }
 .chip.fail { color:var(--fail); background:var(--fail-bg); }
 .chip.skip { color:var(--muted); background:var(--line); }
-.tname { font-weight:600; flex:1; overflow-wrap:anywhere; }
+.tname { font-weight:600; flex:1 1 12em; overflow-wrap:anywhere; }
 .tdur { color:var(--muted); font-variant-numeric:tabular-nums; }
 table { width:100%; border-collapse:collapse; font-size:13px; }
 th, td { text-align:left; padding:6px 16px; border-top:1px solid var(--line);
@@ -91,6 +92,7 @@ footer { color:var(--muted); font-size:12px; margin-top:32px; }
   <h1>Testence run <code>__RUN_ID__</code></h1>
   <div class="sub" id="fingerprint"></div>
   <div class="integrity" id="integrity" hidden></div>
+  <div class="integrity" id="target-change" hidden></div>
   <div class="negative" id="negative" hidden></div>
   <div class="summary" id="summary"></div>
   <div id="tests"></div>
@@ -103,15 +105,35 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g,
   c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const byTest = new Map();
 let runStart = null, runEnd = null, targetStart = null, targetEnd = null;
+const lastByWorker = new Map();
 for (const e of EVENTS) {
   if (e.kind === "run.start") runStart = e;
   else if (e.kind === "run.end") runEnd = e;
   else if (e.kind === "target.info") { if (e.phase === "end") targetEnd = e; else targetStart = e; }
   else if (e.test) {
-    const identity = [e.project_id, e.case_id, e.variant_id, e.attempt_id];
-    const key = identity.every(Boolean) ? identity.join("|") : e.test;
-    if (!byTest.has(key)) byTest.set(key, []);
-    byTest.get(key).push(e);
+    // Interleaved workers usually resume the same attempt. The worker
+    // only selects a candidate. The full identity still decides membership.
+    let card = lastByWorker.get(e.worker);
+    const previous = card?.first;
+    if (!previous || previous.test !== e.test || previous.project_id !== e.project_id ||
+        previous.case_id !== e.case_id || previous.variant_id !== e.variant_id ||
+        previous.attempt_id !== e.attempt_id) {
+      const identity = [e.project_id, e.case_id, e.variant_id, e.attempt_id];
+      // Keep an arbitrary legacy name distinct from a structured attempt.
+      const key = identity.every(Boolean) ? JSON.stringify(identity) : JSON.stringify([e.test]);
+      card = byTest.get(key);
+      if (!card) {
+        card = { first: e, starts: new Map(), steps: [], oracle: [] };
+        byTest.set(key, card);
+      }
+      lastByWorker.set(e.worker, card);
+    }
+    if (e.kind === "step.start") card.starts.set(e.step, e);
+    else if (e.kind === "step.end") card.steps.push(e);
+    else if (e.kind === "oracle") card.oracle.push(e);
+    else if (e.kind === "pack") card.pack ??= e;
+    else if (e.kind === "test.end") card.end ??= e;
+    if (e.plan?.id) card.contract ??= e;
   }
 }
 function targetText(record) {
@@ -125,7 +147,7 @@ document.getElementById("fingerprint").textContent =
   (fp.base_url ? ` · ${fp.base_url}` : "") +
   (targetStart ? ` · target ${targetText(targetStart)}` : "");
 if (targetEnd?.changed) {
-  const moved = document.getElementById("integrity");
+  const moved = document.getElementById("target-change");
   moved.hidden = false;
   moved.textContent = `TARGET CHANGED DURING THE RUN · now ${targetText(targetEnd)}`;
 }
@@ -145,36 +167,33 @@ if (runStart?.control) {
     ` · targets ${(control.claims || []).join(", ")}` +
     " · a failure here shows a test can fail for its claim; it is not a product verdict";
 }
+const seconds = ms => Number.isFinite(ms) && ms >= 0 ? (ms / 1000).toFixed(1) + " s" : "—";
+// run.end excludes repeated attempts. Keep every attempt's evidence below.
+const outcomes = ["passed", "failed", "broken", "skipped", "aborted", "not_run"];
+const counts = outcomes.map(key => runEnd?.[key]);
+const tests = counts.every(n => Number.isSafeInteger(n) && n >= 0)
+  ? counts.reduce((total, n) => total + n, 0) : "—";
 const stats = [
-  ["tests", byTest.size],
-  ["passed", runEnd?.passed ?? "—"],
-  ["failed", runEnd?.failed ?? "—"],
-  ["broken", runEnd?.broken ?? 0],
-  ["skipped", runEnd?.skipped ?? 0],
-  ["aborted", runEnd?.aborted ?? 0],
-  ["duration", runEnd ? (runEnd.duration_ms / 1000).toFixed(1) + " s" : "—"],
+  ["tests", tests],
+  ["attempts", byTest.size],
+  ["reruns", runEnd?.reruns ?? "—"],
+  ...outcomes.map((key, index) => [key === "not_run" ? "not run" : key, counts[index] ?? "—"]),
+  ["duration", seconds(runEnd?.duration_ms)],
 ];
 document.getElementById("summary").innerHTML = stats.map(([label, value]) =>
   `<div class="stat"><b>${esc(value)}</b><span>${esc(label)}</span></div>`).join("");
 const container = document.getElementById("tests");
-for (const [name, events] of byTest) {
-  const end = events.find(e => e.kind === "test.end");
+for (const { first, end, steps, starts, pack, contract, oracle } of byTest.values()) {
   const status = end?.status === "pass" ? "passed" : (end?.status ?? "not_run");
   const assurance = end?.assurance ?? "unverified";
   const failed = ["fail", "failed", "broken", "aborted"].includes(status);
   const chip = failed ? "fail" : (status === "passed" ? "pass" : "skip");
-  const steps = events.filter(e => e.kind === "step.end");
-  const starts = new Map(events.filter(e => e.kind === "step.start")
-                               .map(e => [e.step, e]));
-  const pack = events.find(e => e.kind === "pack");
-  const contract = events.find(e => e.plan?.id);
-  const oracle = events.filter(e => e.kind === "oracle");
   const rows = steps.map(s => {
     const st = starts.get(s.step) || {};
     return `<tr class="${s.status === "fail" ? "fail" : ""}">
       <td>${esc(st.intent)}</td><td>${esc(st.target ?? "")}</td>
       <td>${esc(s.status)}${s.error ? " — " + esc(s.error) : ""}</td>
-      <td class="ms">${s.duration_ms} ms</td></tr>`;
+      <td class="ms">${esc(s.duration_ms)} ms</td></tr>`;
   }).join("");
   const oracleRows = oracle.map(o => {
     // Older ledgers use ui/api as the wire keys even for custom comparisons.
@@ -190,9 +209,9 @@ for (const [name, events] of byTest) {
       <td class="oracle-diff">${detail}</td><td></td></tr>`;
   }).join("");
   const packHtml = pack ? `<div class="pack">
-      <b>Evidence pack:</b> <code>${esc(pack.dir)}</code> ·
+      <b>Evidence pack:</b> <code>${pack.pack_unavailable === "shared_pack" ? "unavailable (shared by attempts)" : esc(pack.dir)}</code> ·
       ${Object.entries(pack.sections_est_tokens || {})
-        .map(([k, v]) => `${esc(k)} ~${v} tok`).join(" · ")}
+        .map(([k, v]) => `${esc(k)} ~${esc(v)} tok`).join(" · ")}
       <div class="err">${esc(pack.error)}</div></div>` : "";
   const traceHtml = contract ? `<div class="trace">
       <b>Proof contract:</b> <code>${esc(contract.plan.id)}</code>
@@ -212,10 +231,11 @@ for (const [name, events] of byTest) {
   container.insertAdjacentHTML("beforeend", `
     <details class="test" ${failed ? "open" : ""}>
       <summary><span class="chip ${chip}">${esc(status.toUpperCase())}</span>
+        ${end?.rerun === true ? '<span class="chip skip">RERUN</span>' : ""}
         <span class="chip ${assurance === "verified" ? "pass" : (assurance === "violated" ? "fail" : "skip")}">
           ${esc(assurance.toUpperCase())}</span>
-        <span class="tname">${esc(end?.nodeid ?? events[0]?.nodeid ?? name)}</span>
-        <span class="tdur">${end ? (end.duration_ms / 1000).toFixed(1) + " s" : ""}</span>
+        <span class="tname">${esc(end?.nodeid ?? first.nodeid ?? first.test)}</span>
+        <span class="tdur">${seconds(end?.duration_ms)}</span>
       </summary>
       ${traceHtml}
       <div class="overflow"><table>
@@ -237,8 +257,12 @@ for (const [name, events] of byTest) {
 # end a line in older JavaScript. Console messages, URLs and page text all reach the
 # events, so each of these is written as its JSON escape, which parses back to the
 # same string.
-_SCRIPT_SAFE = str.maketrans(
-    {"<": "\\u003c", ">": "\\u003e", "&": "\\u0026", " ": "\\u2028", " ": "\\u2029"}
+_SCRIPT_ESCAPES = (
+    ("<", r"\u003c"),
+    (">", r"\u003e"),
+    ("&", r"\u0026"),
+    ("\u2028", r"\u2028"),
+    ("\u2029", r"\u2029"),
 )
 
 
@@ -246,11 +270,28 @@ _PLACEHOLDER = re.compile("__RUN_ID__|__EVENTS__")
 
 
 def _script_json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False).translate(_SCRIPT_SAFE)
+    # Literal scans avoid a translation-table lookup at every Unicode
+    # character. None of the replacements contains another trigger.
+    text = json.dumps(value, ensure_ascii=False)
+    for character, escape in _SCRIPT_ESCAPES:
+        # A failed search is cheaper than counting matches for an expanding
+        # replacement across a large ledger with no special characters.
+        if character in text:
+            text = text.replace(character, escape)
+    return text
 
 
 def render_report(run_dir: Path, out: Path) -> Path:
-    events = redact_events(load_run(run_dir))
+    return _render_reconciled(load_run(run_dir), run_dir, out)
+
+
+def _render_reconciled(events: list[dict[str, Any]], run_dir: Path, out: Path) -> Path:
+    """Apply the same redaction to freshly loaded and shared logical ledgers."""
+    return _render_redacted(redact_events(events), run_dir, out)
+
+
+def _render_redacted(events: list[dict[str, Any]], run_dir: Path, out: Path) -> Path:
+    """Render the redacted logical ledger before integration-specific projections."""
     run_id = str(next((e.get("run_id") or e.get("run") for e in events), run_dir.name))
     # One pass, so a run id that spells a placeholder stays a run id.
     values = {"__RUN_ID__": html.escape(run_id), "__EVENTS__": _script_json(events)}

@@ -14,7 +14,7 @@ import re
 import sys
 import time
 import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,13 +32,15 @@ from testence.assurance import POLICY_DIGEST
 from testence.auth import AuthContext, from_settings
 from testence.auth.base import session_secrets
 from testence.auth.strategies import api_headers_from_storage, is_custom_scheme
-from testence.config import Settings
+from testence.config import Settings, SettingsError
 from testence.contracts import PlanSpec, load_plan
 from testence.contracts._validation import ContractError
+from testence.contracts.plan import collection_plan_loader
 from testence.controls import Control, ControlError, resolve_control
 from testence.dsl import Actions
 from testence.engine import Engine, create_engine, engine_capabilities
 from testence.engine.browserless import HTTP_SCHEMES, BrowserlessSession
+from testence.engine.protocol import network_incomplete
 from testence.evidence import RUN_ID_ENV, EvidenceWriter, new_run_id
 from testence.fingerprints import DEFAULT_STORE, FingerprintStore
 from testence.identity import TestIdentity, proof_id, source_case_id, variant_id
@@ -60,6 +62,7 @@ from testence.triage.heal import propose
 if TYPE_CHECKING:
     # urllib.request and http.client cost start-up that a run without the API
     # fixture never uses; the fixture imports the client when it is requested.
+    from testence._xdist_handoff import ParkedQueue
     from testence.api import ApiClient, Recorder
     from testence.fixture_profile import FixtureTimings
     from testence.profiling import Profiler
@@ -111,6 +114,11 @@ def close_warm_engine() -> None:
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("testence")
+    group.addoption(
+        "--testence-variant-inventory",
+        metavar="FILE",
+        help="check the selected required PlanSpec bindings against a reviewed inventory before setup",
+    )
     group.addoption(
         "--testence-fixture-timing",
         action="store_true",
@@ -242,6 +250,11 @@ def pytest_configure(config: pytest.Config) -> None:
         raise pytest.UsageError("--testence-control cannot be combined with --testence-reruns")
     if reruns and not config.pluginmanager.has_plugin("testence-reruns"):
         config.pluginmanager.register(Reruns(reruns), "testence-reruns")
+    inventory = config.getoption("--testence-variant-inventory", default=None)
+    if inventory is not None:
+        from .variant_collection import VariantCollection
+
+        config.pluginmanager.register(VariantCollection(inventory), "testence-variant-inventory")
     config.stash[_RECORD_KEY] = _asked_to_record(config)
     try:
         from testence import allure_hooks
@@ -287,7 +300,7 @@ def _plan_schedule(config: pytest.Config) -> None:
         return  # a serial run has no workers to balance
     try:
         runs_root = _settings_from_config(config).runs_root
-    except (OSError, ValueError):
+    except (OSError, ValueError, SettingsError):
         return  # the session reports invalid settings itself
     durations = durations_from_history(runs_root, exclude_run=os.environ.get(RUN_ID_ENV, ""))
     if not durations:
@@ -338,6 +351,7 @@ def _asked_to_record(config: pytest.Config) -> bool:
 #: Options that configure a Testence session. The two Allure test plan policies are
 #: not among them: they only matter to a session that is already recording.
 _RECORDING_OPTIONS = (
+    "--testence-variant-inventory",
     "--testence-fixture-timing",
     "--testence-base-url",
     "--testence-profile",
@@ -357,6 +371,11 @@ def pytest_configure_node(node: Any) -> None:
     node.workerinput["testence_record"] = node.config.stash.get(_RECORD_KEY, False)
     # xdist resets the worker's own dist option to "no".
     node.workerinput["testence_dist"] = node.config.option.dist
+    state = _ACTIVE_STATE
+    if node.config.option.dist == "each" and state is not None and state.parked_queues:
+        # A clone can collect everything but receive only the parked suffix.
+        # This marker alone never transfers an obligation.
+        node.workerinput["testence_each_replacement"] = True
     durations = node.config.stash.get(_DURATIONS_KEY, None)
     if durations:
         node.workerinput["testence_durations"] = durations
@@ -379,9 +398,11 @@ class _TestContract:
     persistence: dict[str, Rule]
 
     def ledger_context(self) -> dict[str, Any]:
+        from testence.table import declarations as table_declarations
         from testence.together import declarations
 
         grouped = declarations(self.plan)
+        tables = table_declarations(self.plan)
         assertions = [
             {
                 "id": assertion.id,
@@ -389,6 +410,7 @@ class _TestContract:
                 "oracle": assertion.oracle,
                 "required": assertion.required,
                 **({"simultaneous": grouped[assertion.id]} if assertion.id in grouped else {}),
+                **({"table": tables[assertion.id]} if assertion.id in tables else {}),
                 **(
                     {"persistence": self.persistence[assertion.id].declaration()}
                     if assertion.id in self.persistence
@@ -592,9 +614,12 @@ _TESTPLAN_NOOP_KEY = pytest.StashKey[bool]()
 
 def _resolve_contract(
     item: pytest.Item,
-    rootpath: Path,
+    root: Path,
     available_capabilities: frozenset[str] | None = None,
+    *,
+    plan_loader: Callable[[Path], PlanSpec] = load_plan,
 ) -> _TestContract | None:
+    """Resolve each plan anew inside the canonical root of this collection."""
     marker = item.get_closest_marker("testence")
     if marker is None:
         return None
@@ -619,11 +644,10 @@ def _resolve_contract(
     else:
         raise ContractError("@pytest.mark.testence requires claims=['claim.id', ...]")
 
-    root = rootpath.resolve()
     candidate = (root / plan_value).resolve()
     if candidate != root and root not in candidate.parents:
         raise ContractError("testence plan path must stay inside the repository")
-    plan = load_plan(candidate)
+    plan = plan_loader(candidate)
     plan.require_claims(claims)
     case_value = marker.kwargs.get("case_id")
     if case_value is not None and not isinstance(case_value, str):
@@ -699,13 +723,18 @@ class _LongestFirst:
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     state = config.stash.get(_LIFECYCLE_KEY, None)
+    plan_loader = collection_plan_loader()
+    root = config.rootpath.resolve()
     available_capabilities = (
         engine_capabilities(create_engine(state.settings)) if state is not None else None
     )
     for item in items:
         try:
             contract = _resolve_contract(
-                item, Path(config.rootpath), available_capabilities=available_capabilities
+                item,
+                root,
+                available_capabilities=available_capabilities,
+                plan_loader=plan_loader,
             )
             item.stash[_CONTRACT_KEY] = contract
             item.stash[_METADATA_KEY] = _resolve_metadata(item)
@@ -715,12 +744,11 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
                 else (state.settings.project_id if state is not None else "unconfigured")
             )
             raw_parameters = dict(getattr(getattr(item, "callspec", None), "params", {}) or {})
-            item_variant_id, parameters = variant_id(raw_parameters, nodeid=_test_id(item))
+            nodeid = _test_id(item)
+            item_variant_id, parameters = variant_id(raw_parameters, nodeid=nodeid)
             item.stash[_IDENTITY_KEY] = {
                 "project_id": project_id,
-                "case_id": contract.case_id
-                if contract is not None
-                else source_case_id(_test_id(item)),
+                "case_id": contract.case_id if contract is not None else source_case_id(nodeid),
                 "variant_id": item_variant_id,
                 "parameters": parameters,
             }
@@ -966,9 +994,12 @@ def _record_net(item: pytest.Item, state: _LifecycleState) -> None:
     if engine is None:
         return
     try:
-        digest = net_digest(
-            engine.network_log(), bodies=bool(getattr(engine, "capture_network_bodies", False))
-        )
+        bodies = bool(getattr(engine, "capture_network_bodies", False))
+        digest = net_digest(engine.network_log(), bodies=bodies)
+        if network_incomplete(engine, 0):
+            if digest is None:
+                digest = {"reads": [], "mutations": [], "bodies": bodies}
+            digest["capture_incomplete"] = True
         if digest is not None:
             state.writer.emit("net", test=_test_id(item), **digest)
     except Exception:  # noqa: BLE001 - see above
@@ -1004,6 +1035,7 @@ class _LifecycleState:
     target_start: dict[str, Any] | None = None
     profiler: Profiler | None = None
     fixture_timings: FixtureTimings | None = None
+    parked_queues: list[ParkedQueue] | None = None
 
 
 _LIFECYCLE_KEY = pytest.StashKey[_LifecycleState]()
@@ -1089,7 +1121,7 @@ def _xdist_worker(config: pytest.Config) -> str:
 def _new_lifecycle(config: pytest.Config) -> _LifecycleState:
     try:
         settings = _settings_from_config(config)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, SettingsError) as exc:
         # A usage error is one line naming the setting; an exception escaping a
         # session hook is an INTERNALERROR traceback that reads like a crash.
         raise pytest.UsageError(f"invalid Testence settings: {exc}") from exc
@@ -1126,8 +1158,14 @@ def _new_lifecycle(config: pytest.Config) -> _LifecycleState:
         from testence.export.stream import AllureStream
 
         writer.add_listener(AllureStream(Path(stream_dir), writer.run_dir).consume)
-    # Only a run with a control carries the field; an ordinary ledger is unchanged.
-    control_field: dict[str, Any] = {"control": control.to_json()} if control else {}
+    run_fields: dict[str, Any] = {"control": control.to_json()} if control else {}
+    # xdist resets the local option on workers. Keep the controller's choice
+    # independently of the worker inventories, including on an empty shard.
+    dist = (getattr(config, "workerinput", None) or {}).get("testence_dist") or getattr(
+        config.option, "dist", "no"
+    )
+    if dist and dist != "no" and not config.option.collectonly:
+        run_fields["xdist_dist"] = dist
     writer.emit(
         "run.start",
         testence=__version__,
@@ -1136,7 +1174,7 @@ def _new_lifecycle(config: pytest.Config) -> _LifecycleState:
         redaction=redaction_policy.to_json(),
         allure_naming=_allure_naming(settings),
         allure_parameters=_allure_parameters(settings),
-        **control_field,
+        **run_fields,
         fingerprint={
             "os": host.os_name(),
             "python": platform.python_version(),
@@ -1235,6 +1273,18 @@ def pytest_debug_worker_collection_finish(session: pytest.Session) -> None:
         record_worker_selection(session, path)
 
 
+def _static_identity(item: pytest.Item, project_id: str, nodeid: str) -> dict[str, Any]:
+    identity = item.stash.get(_IDENTITY_KEY, None)
+    if identity is not None:
+        return identity
+    return {
+        "project_id": project_id,
+        "case_id": source_case_id(nodeid),
+        "variant_id": variant_id({}, nodeid=nodeid)[0],
+        "parameters": {},
+    }
+
+
 def pytest_collection_finish(session: pytest.Session) -> None:
     global _ACTIVE_STATE
     uses_testence = any(_uses_testence(item) for item in session.items)
@@ -1274,18 +1324,9 @@ def pytest_collection_finish(session: pytest.Session) -> None:
         state.writer.observe_timings(state.profiler.feed)
     cases: list[dict[str, Any]] = []
     for item in session.items:
-        identity = dict(
-            item.stash.get(
-                _IDENTITY_KEY,
-                {
-                    "project_id": state.settings.project_id,
-                    "case_id": source_case_id(_test_id(item)),
-                    "variant_id": variant_id({}, nodeid=_test_id(item))[0],
-                    "parameters": {},
-                },
-            )
-        )
-        identity.update(nodeid=_test_id(item), display_name=item.name)
+        nodeid = _test_id(item)
+        identity = dict(_static_identity(item, state.settings.project_id, nodeid))
+        identity.update(nodeid=nodeid, display_name=item.name)
         contract = item.stash.get(_CONTRACT_KEY, None)
         if contract is not None:
             identity.update(contract.ledger_context())
@@ -1293,12 +1334,21 @@ def pytest_collection_finish(session: pytest.Session) -> None:
         if metadata is not None and metadata.allure_id:
             identity["allure_id"] = metadata.allure_id
         cases.append(identity)
+    distribution: dict[str, Any] = {}
+    if worker.get("testence_dist"):
+        distribution = {
+            "xdist_dist": worker["testence_dist"],
+            "xdist_workers": worker.get("workercount"),
+        }
+        if worker.get("testence_each_replacement"):
+            distribution["each_replacement"] = True
     state.writer.emit(
         "collection.end",
+        **distribution,
         selected=len(session.items),
         deselected=state.deselected,
         errors=state.collection_errors,
-        nodeids=[_test_id(item) for item in session.items],
+        nodeids=[case["nodeid"] for case in cases],
         cases=cases,
     )
     if not state.writer.worker:
@@ -1493,15 +1543,7 @@ def _start_test(item: pytest.Item, state: _LifecycleState) -> None:
         dynamic.begin()
     test_id = _test_id(item)
     contract = item.stash.get(_CONTRACT_KEY, None)
-    static_identity = item.stash.get(
-        _IDENTITY_KEY,
-        {
-            "project_id": state.settings.project_id,
-            "case_id": source_case_id(_test_id(item)),
-            "variant_id": variant_id({}, nodeid=_test_id(item))[0],
-            "parameters": {},
-        },
-    )
+    static_identity = _static_identity(item, state.settings.project_id, test_id)
     attempt_key = (
         str(static_identity["project_id"]),
         str(static_identity["case_id"]),
@@ -1636,12 +1678,13 @@ def _failure_pack(
     engine._testence_state["any_failed"] = True  # type: ignore[attr-defined]
     started = time.perf_counter()
     status = "failed"
+    diagnostics: dict[str, Any] = {}
     try:
         heal = None
         failure = actions.last_failure if actions is not None else None
         if failure is not None and failure.target is not None and fingerprints is not None:
             known = fingerprints.get(test_id, failure.intent)
-            heal = propose(engine, failure.intent, failure.target, known)
+            heal = propose(engine, failure.intent, failure.target, known, diagnostics=diagnostics)
         pack_dir = assemble_pack(
             engine,
             state.writer,
@@ -1649,6 +1692,7 @@ def _failure_pack(
             error=error,
             oracle_diff=state.writer.last_oracle_diff(test_id),
             heal=heal,
+            diagnostics=diagnostics,
         )
         path = str(pack_dir.relative_to(state.writer.run_dir))
         status = "saved"
@@ -1665,6 +1709,7 @@ def _failure_pack(
         item.stash[_CAPTURE_KEY] = {
             "status": status,
             "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+            **diagnostics,
         }
 
 
@@ -1797,10 +1842,41 @@ def pytest_runtest_logstart(nodeid: str, location: tuple[str, int | None, str]) 
     _start_test(item, state)
 
 
+@pytest.hookimpl(optionalhook=True, trylast=True)
+def pytest_handlecrashitem(crashitem: str, report: pytest.TestReport, sched: Any) -> None:
+    """Observe the scheduler after removal. Never reschedule a test or edit its report."""
+    state = _ACTIVE_STATE
+    if state is None or state.closed or state.writer.worker:
+        return
+    from testence._xdist_handoff import ParkedQueue
+
+    queue = ParkedQueue.capture(sched, getattr(report, "node", None), crashitem)
+    if queue is not None:
+        if state.parked_queues is None:
+            state.parked_queues = []
+        state.parked_queues.append(queue)
+
+
 @pytest.hookimpl(optionalhook=True)
 def pytest_testnodedown(node: Any, error: object | None) -> None:
     state = _ACTIVE_STATE
-    if state is None or state.closed or error is None:
+    if state is None or state.closed:
+        return
+    if state.parked_queues:
+        replacement = getattr(getattr(node, "gateway", None), "id", None)
+        for index, queue in enumerate(state.parked_queues):
+            if queue.transferred_to(node):
+                state.parked_queues.pop(index)
+                if isinstance(replacement, str) and replacement and replacement != queue.source:
+                    state.writer.emit(
+                        "worker.handoff",
+                        crashed_worker=queue.source,
+                        replacement_worker=replacement,
+                        first_index=queue.first,
+                        selected=queue.selected,
+                    )
+                break
+    if error is None:
         return
     # A recording session's controller ledger is already on disk and keeps the
     # crash. Otherwise the run is recorded at close only if a worker wrote a shard:
@@ -1896,26 +1972,20 @@ def pytest_terminal_summary(terminalreporter: Any) -> None:
     state = config.stash.get(_LIFECYCLE_KEY, None) if config is not None else None
     if state is not None and state.writer.active and not state.writer.worker:
         try:
-            from testence.profiling import render, summarize
+            from testence.profiling import render
 
             if state.profiler is not None and state.profiler.ended:
                 profile = state.profiler.result()
             else:
                 # xdist controller reads all worker shards after completion.
-                from testence.metrics import load_run
+                from testence._terminal_profile import terminal_profile
+                from testence.metrics import read_raw_run
 
-                events = load_run(state.writer.run_dir)
-                profile = summarize(events, limit=3)
-                if not _RUN_WAITS:
-                    for event in events:
-                        if event["kind"] == "test.waits":
-                            waits.observe(event)
-                        elif event["kind"] in ("ledger.damage", "worker.crash") or event.get(
-                            "synthetic"
-                        ):
-                            waits.invalid = True
-                    for line in render_waits(wait_row([waits], complete=profile["run_end_seen"])):
-                        terminalreporter.write_line(line)
+                profile, lines = terminal_profile(
+                    read_raw_run(state.writer.run_dir), include_waits=not _RUN_WAITS
+                )
+                for line in lines:
+                    terminalreporter.write_line(line)
             for line in render(profile):
                 terminalreporter.write_line(line)
         except Exception:
@@ -2081,10 +2151,14 @@ def _first_navigation(
             break
 
 
-def _start_worker_browser(owner: Engine) -> None:
-    # Backends without a browser-only entry point still start a full session.
-    start = getattr(owner, "start_worker_browser", owner.start)
-    start()
+def _start_browser_owner(owner: Engine) -> None:
+    from testence.engine.playwright_cdp import PlaywrightCdpEngine
+
+    # Subclasses and third-party wrappers may rely on their own start contract.
+    if type(owner) is PlaywrightCdpEngine:
+        owner.start_worker_browser()
+    else:
+        owner.start()
 
 
 @pytest.fixture(scope="session")
@@ -2096,7 +2170,7 @@ def _testence_browser_owner(
     try:
         try:
             with _lifecycle_phase(testence_writer, "", "browser.worker_start"):
-                _start_worker_browser(owner)
+                _start_browser_owner(owner)
         finally:
             _engine_phase_notes(testence_writer, "", owner, "browser.worker_start")
         yield owner
@@ -2105,6 +2179,17 @@ def _testence_browser_owner(
         with _lifecycle_phase(testence_writer, "", "browser.worker_close"):
             owner.stop()
         _engine_phase_notes(testence_writer, "", owner, "browser.worker_close", start=mark)
+
+
+def _recording_destination(
+    engine: Engine, writer: EvidenceWriter, test_id: str
+) -> Path | Callable[[], Path]:
+    from testence.engine.playwright_cdp import PlaywrightCdpEngine
+
+    # Custom engines and subclasses still receive an existing Path.
+    if type(engine) is PlaywrightCdpEngine:
+        return lambda: writer.test_dir(test_id)
+    return writer.test_dir(test_id)
 
 
 @pytest.fixture
@@ -2148,7 +2233,7 @@ def testence_engine(
             try:
                 with _lifecycle_phase(testence_writer, test_id, "browser.worker_restart"):
                     owner.stop()
-                    _start_worker_browser(owner)
+                    _start_browser_owner(owner)
             finally:
                 _engine_phase_notes(
                     testence_writer, "", owner, "browser.worker_restart", start=mark
@@ -2212,7 +2297,7 @@ def testence_engine(
                         }
                         for entry in finish(
                             failed=bool(state["any_failed"]),
-                            directory=testence_writer.test_dir(_test_id(request.node)),
+                            directory=_recording_destination(engine, testence_writer, test_id),
                         )
                     ]
             except Exception as exc:  # noqa: BLE001 - a recording never changes the result
@@ -2777,6 +2862,8 @@ def ex(
     )
     request.node.stash[_ENGINE_KEY] = testence_engine
     request.node.stash[_FINGERPRINTS_KEY] = testence_fingerprints
+    secondary: list[dict[str, Any]] = []
+    actions._secondary_waits = (testence_engine, secondary)
     _first_navigation(testence_writer, test_id, testence_engine)
     testence_engine.reset_taps()
     started = time.perf_counter()
@@ -2787,6 +2874,7 @@ def ex(
         # Wait budget remains evidence supplied by the browser fixture; the terminal
         # execution outcome is owned by pytest_runtest_protocol.
         ledger = _ledger(testence_engine)
+        ledger.extend(secondary)
         session = request.node.stash.get(_BROWSERLESS_KEY, None)
         if session is not None:
             # A browser asked for after a browserless login: the API calls made before

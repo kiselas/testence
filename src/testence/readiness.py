@@ -7,6 +7,7 @@ and oracle adapters needed to author the requested scenarios honestly?
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import ipaddress
 import json
@@ -18,13 +19,13 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
 
 from .config import Settings
-from .contracts import READINESS_REPORT_SCHEMA, PlanSpec, load_plan
+from .contracts import READINESS_REPORT_SCHEMA, DocumentError, PlanSpec, load_plan, loads_document
 from .engine import create_engine, engine_capabilities
 
 _BUILTIN_ORACLES = {
@@ -32,6 +33,8 @@ _BUILTIN_ORACLES = {
     "network": "browser.network",
 }
 _CHECK_TYPES = frozenset({"env", "file", "http"})
+_HttpParameters = tuple[str, set[int], int]
+_REDIRECTS = frozenset({301, 302, 303, 307, 308})
 
 
 class ReadinessError(ValueError):
@@ -44,6 +47,8 @@ class ReadinessConfig:
     scenarios: dict[str, tuple[str, ...]]
     oracle_adapters: frozenset[str]
     require_scenario_checks: bool
+    # Only request configuration, scoped to this load. Never reuse responses.
+    http: dict[str, _HttpParameters] = field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -80,7 +85,8 @@ class ReadinessScope:
             if "fix" in check:
                 raise ReadinessError("scoped preparation does not permit fix recipes")
             if check["type"] == "http":
-                _http_parameters(check, settings)
+                if check["id"] not in config.http:
+                    _http_parameters(check, settings)
             elif check["id"] in local:
                 raise ReadinessError("file and environment checks must be common")
 
@@ -93,7 +99,7 @@ class ReadinessScope:
             scenarios[scenario.id] = tuple(dict.fromkeys(references + self.common))
             selected.update(references)
         checks = tuple(check for check in config.checks if check["id"] in selected)
-        return ReadinessConfig(checks, scenarios, config.oracle_adapters, True)
+        return ReadinessConfig(checks, scenarios, config.oracle_adapters, True, config.http)
 
 
 def _strings(value: Any, label: str) -> tuple[str, ...]:
@@ -105,6 +111,10 @@ def _strings(value: Any, label: str) -> tuple[str, ...]:
 
 
 def _load_config(settings: Settings, plan: PlanSpec) -> ReadinessConfig:
+    if settings.project_id != plan.project_id:
+        raise ReadinessError(
+            f"profile project_id {settings.project_id!r} does not match plan {plan.project_id!r}"
+        )
     raw = settings.extra.get("readiness")
     if raw is None:
         raw = {
@@ -127,6 +137,7 @@ def _load_config(settings: Settings, plan: PlanSpec) -> ReadinessConfig:
     if not isinstance(raw_checks, list):
         raise ReadinessError("readiness.checks must be an array")
     checks: list[dict[str, Any]] = []
+    http: dict[str, _HttpParameters] = {}
     ids: set[str] = set()
     for index, item in enumerate(raw_checks):
         label = f"readiness.checks[{index}]"
@@ -138,7 +149,7 @@ def _load_config(settings: Settings, plan: PlanSpec) -> ReadinessConfig:
             raise ReadinessError(f"{label}.id must be a non-empty string")
         if check_id in ids:
             raise ReadinessError(f"readiness check ID {check_id!r} is duplicated")
-        if kind not in _CHECK_TYPES:
+        if not isinstance(kind, str) or kind not in _CHECK_TYPES:
             raise ReadinessError(f"{label}.type must be one of: {', '.join(sorted(_CHECK_TYPES))}")
         allowed = {
             "env": {"id", "type", "variables", "fix"},
@@ -151,6 +162,7 @@ def _load_config(settings: Settings, plan: PlanSpec) -> ReadinessConfig:
                 "status",
                 "timeout_ms",
                 "connect_timeout_ms",
+                "redirects",
                 "json_pointer",
                 "equals",
                 "fix",
@@ -161,6 +173,14 @@ def _load_config(settings: Settings, plan: PlanSpec) -> ReadinessConfig:
             raise ReadinessError(f"{label} has unknown field(s): {', '.join(extra)}")
         if "fix" in item:
             _validate_fix(item["fix"], f"{label}.fix")
+        # A bad final check must not let earlier probes or repairs start.
+        if kind == "http":
+            http[check_id] = _http_parameters(item, settings)
+        elif kind == "env":
+            if not _strings(item.get("variables"), f"readiness check {check_id}.variables"):
+                raise ReadinessError(f"readiness check {check_id}.variables must not be empty")
+        elif not isinstance(item.get("path"), str) or not item["path"]:
+            raise ReadinessError(f"readiness check {check_id}.path must be a non-empty string")
         ids.add(check_id)
         checks.append(dict(item))
 
@@ -177,6 +197,15 @@ def _load_config(settings: Settings, plan: PlanSpec) -> ReadinessConfig:
                 + ", ".join(unknown_checks)
             )
         scenarios[scenario_id] = parsed
+    # Check before scope resolution can add common checks. Neither a relaxed
+    # project nor an unrelated check with a passing result can waive the plan.
+    requirements = plan.readiness_requirements()
+    for scenario_id, required in requirements.items():
+        missing = sorted(set(required).difference(scenarios.get(scenario_id, ())))
+        if missing:
+            raise ReadinessError(
+                f"{scenario_id} missing required readiness checks: {', '.join(missing)}"
+            )
 
     adapters = frozenset(_strings(raw.get("oracle_adapters", []), "readiness.oracle_adapters"))
     unknown_oracles = sorted(adapters - {"api", "a11y", "custom", "visual"})
@@ -185,7 +214,60 @@ def _load_config(settings: Settings, plan: PlanSpec) -> ReadinessConfig:
     strict = raw.get("require_scenario_checks", True)
     if not isinstance(strict, bool):
         raise ReadinessError("readiness.require_scenario_checks must be a boolean")
-    return ReadinessConfig(tuple(checks), scenarios, adapters, strict)
+    config = ReadinessConfig(tuple(checks), scenarios, adapters, strict, http)
+    reviewed = plan.readiness_digests(requirements)
+    if reviewed:
+        actual = _definition_digests(config, set(reviewed))
+        changed = sorted(key for key in reviewed if actual.get(key) != reviewed[key])
+        if changed:
+            raise ReadinessError("readiness definition changed: " + ", ".join(changed))
+    return config
+
+
+def _definition_digests(config: ReadinessConfig, required: set[str]) -> dict[str, str]:
+    result = {}
+    for check in config.checks:
+        key = check["id"]
+        if key not in required:
+            continue
+        definition = dict(check)
+        if check["type"] == "http":
+            url, statuses, timeout = config.http[key]
+            # Keep the configured target too. In particular switching from a
+            # relative path to an absolute URL must not silently pin a host.
+            parts = urlsplit(url)
+            definition["resolved_route"] = [parts.path, parts.query]
+            definition["status"] = sorted(statuses)
+            definition["timeout_ms"] = timeout
+        elif check["type"] == "env":
+            definition["variables"] = sorted(check["variables"])
+        data = json.dumps(
+            ["testence/readiness-definition/1", definition],
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode()
+        result[key] = "sha256:" + hashlib.sha256(data).hexdigest()
+    return result
+
+
+def check_plan_bindings(
+    plan: PlanSpec, project: str | Path, *, profile: str | None = None, draft: bool = False
+) -> dict[str, Any] | None:
+    """Validate the scenario inventory offline. Never issue a readiness receipt."""
+    settings = Settings.load(Path(project).resolve(), profile=profile)
+    config = _load_config(settings, plan)
+    missing = [s.id for s in plan.scenarios if not config.scenarios.get(s.id)]
+    if missing:
+        raise ReadinessError("missing or empty readiness mapping for " + ", ".join(missing))
+    if not draft:
+        return None
+    needed = plan.readiness_requirements() or {s.id: config.scenarios[s.id] for s in plan.scenarios}
+    ids = {c for group in needed.values() for c in group}
+    return {
+        "x-testence-readiness": {key: list(group) for key, group in needed.items()},
+        "x-testence-readiness-digests": _definition_digests(config, ids),
+    }
 
 
 def _validate_fix(value: Any, label: str) -> None:
@@ -270,7 +352,9 @@ def _safe_url(url: str) -> str:
     return urlunsplit((parsed.scheme, host, parsed.path, "", ""))
 
 
-def _run_check(check: dict[str, Any], *, project: Path, settings: Settings) -> tuple[bool, str]:
+def _run_check(
+    check: dict[str, Any], *, project: Path, settings: Settings, http: _HttpParameters | None = None
+) -> tuple[bool, str]:
     kind = check["type"]
     if kind == "env":
         variables = _strings(check.get("variables"), f"readiness check {check['id']}.variables")
@@ -294,11 +378,49 @@ def _run_check(check: dict[str, Any], *, project: Path, settings: Settings) -> t
             raise ReadinessError(f"readiness check {check['id']}.path leaves the project root")
         return path.is_file(), f"file {'exists' if path.is_file() else 'is missing'}: {raw_path}"
 
-    url, statuses, timeout_ms = _http_parameters(check, settings)
+    url, statuses, timeout_ms = http or _http_parameters(check, settings)
     return _http_get(check, settings, url, statuses, timeout_ms)
 
 
-def _http_parameters(check: dict[str, Any], settings: Settings) -> tuple[str, set[int], int]:
+def _route(url: str) -> str:
+    parts = urlsplit(url)
+    return (parts.path or "/") + ("?" + parts.query if parts.query else "")
+
+
+def _validate_redirects(check: dict[str, Any], url: str) -> None:
+    moves = check["redirects"]
+    label = f"readiness check {check['id']}.redirects"
+    if not isinstance(moves, list) or len(moves) > 10:
+        raise ReadinessError(f"{label} must be a list of up to ten expected hops")
+    seen = {_route(url)}
+    for i, move in enumerate(moves):
+        if (
+            not isinstance(move, dict)
+            or move.keys() != {"status", "target"}
+            or type(move["status"]) is not int
+            or move["status"] not in _REDIRECTS
+        ):
+            raise ReadinessError(f"{label}[{i}] requires a redirect status and target")
+        target = move["target"]
+        if (
+            not isinstance(target, str)
+            or not target.startswith("/")
+            or target.startswith("//")
+            or not re.fullmatch(r"[!-~]+", target)
+            or "#" in target
+            or "\\" in target
+            or target in seen
+            or _route(urljoin(url, target)) != target
+        ):
+            raise ReadinessError(
+                f"{label}[{i}] requires a unique absolute path with optional query"
+            )
+        seen.add(target)
+
+
+def _http_parameters(check: dict[str, Any], settings: Settings) -> _HttpParameters:
+    if "url" in check and "path" in check:
+        raise ReadinessError(f"readiness check {check['id']} needs exactly one of url or path")
     path_or_url = check.get("url", check.get("path"))
     if not isinstance(path_or_url, str) or not path_or_url:
         raise ReadinessError(f"readiness check {check['id']} needs url or path")
@@ -315,6 +437,8 @@ def _http_parameters(check: dict[str, Any], settings: Settings) -> tuple[str, se
         )
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ReadinessError(f"readiness check {check['id']} URL must use http or https")
+    if "redirects" in check:
+        _validate_redirects(check, url)
     statuses_raw = check.get("status", 200)
     values = statuses_raw if isinstance(statuses_raw, list) else [statuses_raw]
     if not values or not all(type(item) is int and 100 <= item <= 599 for item in values):
@@ -339,7 +463,7 @@ def _http_parameters(check: dict[str, Any], settings: Settings) -> tuple[str, se
                 f"readiness check {check['id']}.connect_timeout_ms requires a loopback IP"
             )
     pointer = check.get("json_pointer")
-    if pointer is not None or "equals" in check:
+    if "json_pointer" in check or "equals" in check:
         if (
             not isinstance(pointer, str)
             or (pointer and not pointer.startswith("/"))
@@ -349,25 +473,35 @@ def _http_parameters(check: dict[str, Any], settings: Settings) -> tuple[str, se
                 f"readiness check {check['id']}.json_pointer must be a valid JSON pointer "
                 "(use an empty string for the whole response)"
             )
+    if "equals" in check:
+        try:
+            json.dumps(check["equals"], allow_nan=False)
+        except (ValueError, TypeError, RecursionError):
+            raise ReadinessError(f"readiness check {check['id']}.equals must be JSON") from None
     return url, set(values), timeout_ms
 
 
-class _LoopbackHandler(urllib.request.HTTPSHandler, urllib.request.HTTPHandler):
+class _LazyHTTPS(urllib.request.HTTPSHandler):
+    """Create the default TLS context only if a request actually needs HTTPS."""
+
+    def __init__(self, context: ssl.SSLContext | None):
+        urllib.request.AbstractHTTPHandler.__init__(self)
+        self.context = context
+
+    def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(http.client.HTTPSConnection, req, context=self.context)
+
+
+class _LoopbackHandler(_LazyHTTPS, urllib.request.HTTPHandler):
     """Limit TCP setup on the original direct request only, before TLS or HTTP."""
 
     def __init__(
         self, request: urllib.request.Request, limit: float, context: ssl.SSLContext | None
     ):
-        # Let HTTPSConnection create its default context on demand. Building a
-        # certificate store for every plain HTTP probe would dominate local GETs.
-        urllib.request.AbstractHTTPHandler.__init__(self)
-        self.context = context
+        super().__init__(context)
         self.request = request
         self.host = request.host
         self.limit = limit
-
-    def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
-        return self.do_open(http.client.HTTPSConnection, req, context=self.context)
 
     def do_open(self, http_class: Any, req: urllib.request.Request, **kwargs: Any) -> Any:
         if (
@@ -399,6 +533,64 @@ class _LoopbackHandler(urllib.request.HTTPSHandler, urllib.request.HTTPHandler):
         return super().do_open(connection, req, **kwargs)
 
 
+class _NoFollow(urllib.request.HTTPRedirectHandler):
+    """Return each redirect response intact so the caller can decide before the next GET."""
+
+    def http_error_302(self, req: Any, fp: Any, code: int, msg: str, headers: Any) -> Any:
+        return fp
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+class _RedirectRejected(Exception):
+    pass
+
+
+def _open_reviewed(
+    request: urllib.request.Request,
+    check: dict[str, Any],
+    timeout: float,
+    context: ssl.SSLContext | None,
+) -> Any:
+    moves = check["redirects"]
+    origin = _origin(request.full_url)
+    handlers: list[Any] = [_NoFollow()]
+    if "connect_timeout_ms" in check:
+        handlers.append(_LoopbackHandler(request, check["connect_timeout_ms"] / 1000, context))
+    else:
+        handlers.append(_LazyHTTPS(context))
+    opener = urllib.request.build_opener(*handlers)
+    index = 0
+    while True:
+        try:
+            response = opener.open(request, timeout=timeout)
+        except urllib.error.HTTPError as error:
+            response = error
+        if response.status not in _REDIRECTS:
+            if index != len(moves):
+                response.close()
+                raise _RedirectRejected(f"missing redirect at hop {index + 1}")
+            return response
+        with response:
+            code = response.status
+            locations = response.headers.get_all("Location", [])
+            if len(locations) != 1 or response.headers.get("URI") is not None:
+                raise _RedirectRejected(f"invalid redirect at hop {index + 1}")
+            location = locations[0]
+            if not re.fullmatch(r"[!-~]+", location) or "#" in location or "\\" in location:
+                raise _RedirectRejected(f"invalid redirect at hop {index + 1}")
+            try:
+                url = urljoin(request.full_url, location)
+            except ValueError:
+                raise _RedirectRejected(f"invalid redirect at hop {index + 1}") from None
+            if _origin(url) != origin:
+                raise _RedirectRejected("redirected to another origin")
+            if index >= len(moves) or moves[index] != {"status": code, "target": _route(url)}:
+                raise _RedirectRejected(f"unexpected redirect at hop {index + 1}")
+        index += 1
+        request = urllib.request.Request(url, method="GET")
+
+
 def _http_get(
     check: dict[str, Any], settings: Settings, url: str, statuses: set[int], timeout_ms: int
 ) -> tuple[bool, str]:
@@ -410,23 +602,36 @@ def _http_get(
         context = ssl.create_default_context(cafile=settings.ca_bundle)
     request = urllib.request.Request(url, method="GET")
     try:
-        if "connect_timeout_ms" in check:
+        if "redirects" in check:
+            response = _open_reviewed(request, check, timeout_ms / 1000, context)
+        elif "connect_timeout_ms" in check:
             handler = _LoopbackHandler(request, check["connect_timeout_ms"] / 1000, context)
             response = urllib.request.build_opener(handler).open(request, timeout=timeout_ms / 1000)
         else:
             response = urllib.request.urlopen(request, timeout=timeout_ms / 1000, context=context)
+    except _RedirectRejected as exc:
+        return False, f"GET {report_url} {exc}"
     except urllib.error.HTTPError as exc:
         response = exc
     except (OSError, TimeoutError) as exc:
         return False, f"GET {report_url} failed: {type(exc).__name__}"
-    # A redirect to another host lets that host answer for the target, while the
-    # report names only the configured URL. The check carries no credentials, so
-    # refusing the answer is enough; ApiClient refuses the redirect itself.
     final_url = str(getattr(response, "url", "") or url)
-    if _origin(final_url) != _origin(url):
-        response.close()
-        return False, f"GET {report_url} redirected to another origin"
     with response:
+        # urllib records followed redirects on the original Request, including
+        # a detour that ends at the original address. Also check the final path
+        # for openers that return a different URL without populating this map.
+        # A byte-identical URL needs no second origin or route parse. The
+        # independent history check is still mandatory on a round trip.
+        changed = final_url != url
+        if changed and _origin(final_url) != _origin(url):
+            return False, f"GET {report_url} redirected to another origin"
+        if getattr(request, "redirect_dict", None):
+            return False, f"GET {report_url} unexpected redirect"
+        moves = check.get("redirects")
+        if changed or moves:
+            expected = moves[-1]["target"] if moves else _route(url)
+            if _route(final_url) != expected:
+                return False, f"GET {report_url} unexpected redirect"
         status = int(response.status)
         body = response.read(1_048_577)
     if status not in statuses:
@@ -436,8 +641,8 @@ def _http_get(
         if len(body) > 1_048_576:
             return False, f"GET {report_url} response exceeds 1 MiB"
         try:
-            document = json.loads(body)
-        except (UnicodeDecodeError, json.JSONDecodeError):
+            document = loads_document(body)
+        except DocumentError:
             return False, f"GET {report_url} did not return JSON"
         found, value = _json_pointer(document, pointer)
         if not found:
@@ -484,7 +689,9 @@ def _initial_checks(
     def observe(check: dict[str, Any]) -> dict[str, Any]:
         started = time.perf_counter()
         try:
-            ok, detail = _run_check(check, project=root, settings=settings)
+            ok, detail = _run_check(
+                check, project=root, settings=settings, http=config.http.get(check["id"])
+            )
         except ReadinessError:
             raise
         except Exception as exc:
@@ -511,12 +718,8 @@ def _initial_checks(
                 for check in group:
                     results[check["id"]] = observe(check)
                 continue
-            # Validate the whole group before starting any request in it.
-            batch = list(group)
-            for check in batch:
-                _http_parameters(check, settings)
             # map returns in declaration order. Drain before any file/env check.
-            for row in pool.map(observe, batch):
+            for row in pool.map(observe, group):
                 results[row["id"]] = row
     return results
 
@@ -552,10 +755,6 @@ def prepare_plan(
     if scope is not None:
         config = scope.resolve(config, plan, settings)
     timings["configuration_ms"] = round((time.perf_counter() - phase_started) * 1000, 1)
-    if settings.project_id != plan.project_id:
-        raise ReadinessError(
-            f"profile project_id {settings.project_id!r} does not match plan {plan.project_id!r}"
-        )
 
     phase_started = time.perf_counter()
     engine = create_engine(settings, backend=backend)
@@ -578,7 +777,9 @@ def prepare_plan(
                 continue
             fixes.append(_apply_fix(check, project=root))
             check_started = time.perf_counter()
-            ok, detail = _run_check(check, project=root, settings=settings)
+            ok, detail = _run_check(
+                check, project=root, settings=settings, http=config.http.get(check["id"])
+            )
             fixes[-1]["check_ok_after"] = ok
             results[check["id"]] = {
                 "id": check["id"],
@@ -616,7 +817,7 @@ def prepare_plan(
                 }
             )
         references = config.scenarios.get(scenario.id)
-        if references is None and config.require_scenario_checks:
+        if not references and config.require_scenario_checks:
             blockers.append(
                 {"kind": "configuration", "detail": "scenario has no readiness check mapping"}
             )

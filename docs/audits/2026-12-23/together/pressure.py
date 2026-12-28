@@ -82,9 +82,11 @@ def main():
                         ex = bind(writer, case, engine, plan, meta)
                         pause = Pause(page, mode)
 
-                        def sample(current, scan, positions, deadline, pause=pause):
+                        def sample(current, scan, positions, deadline, pause=pause, **kwargs):
                             assert current is pause.page
-                            return sample_for_mode(original, pause, scan, positions, deadline)
+                            return sample_for_mode(
+                                original, pause, scan, positions, deadline, **kwargs
+                            )
 
                         with patch.object(row, "sample", sample):
                             page.evaluate("html=>document.body.innerHTML=html", HTML)
@@ -99,7 +101,13 @@ def main():
                         writer.emit("test.end", test=case, status="failed")
                         writer.unbind_test(case)
                         results.append(
-                            dict(mode=mode, label=label, elapsed=elapsed, pauses=pause.calls)
+                            dict(
+                                mode=mode,
+                                label=label,
+                                elapsed=elapsed,
+                                pauses=pause.calls,
+                                **pause.cost("ambiguous" if delay else "mismatch"),
+                            )
                         )
             finally:
                 writer.close()

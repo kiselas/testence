@@ -11,12 +11,100 @@ records — so a call site cannot forget to report, and there is no second versi
 what happened. The reasoning, the alternatives and the tripwires are in
 [ADR-0013](adr/0013-reporting-as-export.md).
 
+## Inspection with timing
+
+Use `testence inspect runs/after --timing` to see the outcome, assurance,
+evidence pack locations and time breakdown together. The command validates
+the ledgers once and uses the same attempts for both reports. It reads
+the files again on the next invocation.
+
+Add `--json` for one document. The inspection fields stay at the top
+level, including the three highest ranked entries per limited profile
+list. The `timing` field contains the usual `testence timing runs/after
+--json` report with its default limit of 15. Use `timing` separately
+for custom limits, anonymous aggregates or a comparison. The inspection
+comparison options are mutually exclusive with `--timing`.
+
+## Comparing variants and assertions together
+
+Run `testence inspect runs/after --compare-all runs/before --json` when
+both runs have bound checks. Each ledger file is read once per side.
+The `variants` and `assertions` objects match the two individual reports
+below. Assertion identifiers are included. Expected and actual values
+stay out of the report.
+
+- Exit 0 means no reported changes, even if both runs contain the same failures.
+- Exit 1 means `changed=true`. Inspect both sections. A passing addition,
+  an improved status or a changed assertion within a still failing test
+  all warrant review.
+- Exit 2 means at least one comparison was refused. There is no partial
+  output. For example, repeated executions of a variant in xdist
+  `--dist=each` can be compared by worker with `--compare-variants`
+  but remain ambiguous for bound assertions.
+
+The three flags are mutually exclusive. None establishes a passing run
+or equivalent performance workload.
+
+## Checking for missing pytest variants
+
+Run `testence inspect runs/after --compare-variants runs/before --json`.
+This also works for tests without a plan. The baseline is **before**.
+Read `current_outcomes` even when `preserved` is true. Unchanged failures
+and skips still count as preserved.
+
+- Exit 0 means every earlier identity kept its execution status and all
+  additions passed. Exit 1 requests review for any removal, status change
+  (including a fix), or new non-pass.
+- Exit 2 means the comparison was refused. Use complete single-attempt
+  pytest runs in the same configured project, with current evidence,
+  no injected control,
+  no deselections, collection skips or unresolved test plan entries,
+  and matching collections across workers. An incomplete
+  run cannot establish which variants were removed.
+- Identity includes the case, variant and full recorded node ID. Load
+  balancing can move an item. With `--dist=each` the worker is part of
+  identity and both runs must use that mode.
+
+Look up each `event_id` at `test.end` in the indicated run. For example,
+`gw3:37` is sequence 37 in `run-gw3.jsonl`. A `variant_id_changed` row
+explains one removal and one addition already counted in the totals.
+Only a unique unmasked node ID within that case and scope can link them.
+Ambiguous names leave separate rows. The comparison uses recorded
+identities and cannot distinguish values hidden behind identical evidence.
+
+This diagnostic does not establish assurance or equivalent workload.
+Use `--compare` or `--compare-all` to check bound assertions. In a
+[24-test example](../audits/2026-12-23/collection-guard/variant-comparison.md)
+two assertion outcomes changed while all test statuses stayed the same.
+
 ## Comparing assertions
 
 Run `testence inspect runs/after --compare runs/before --json` when two runs
 have the same failure count. The baseline is **before**. Follow the
 `first_failure` event IDs within each ledger to see which bound assertion
 failed first. An earlier failure can prevent later checks from running.
+
+Even when test statuses agree, review these reasons in `--compare`
+or the `assertions` section of `--compare-all`.
+
+* `ui_actions_changed` flags a change to the sequence or recorded
+  properties of click, click_with, fill and select operations in a variant.
+* `ui_check_changed` flags a change to the assertion method, engine
+  or relationship between browser contexts.
+* `ui_action_position_changed` flags a check moving relative to actions.
+  For instance, the test might now check the result before clicking.
+
+Review the changes against the [approved UI plan](ui-quality.md).
+A comparison cannot reveal an action omitted in both runs. These signals
+do not establish the typed text, selected value or click_with modifiers.
+Dynamic targets can cause differences.
+
+For a changed variant, `failed_steps` gives the first and last failed
+`step.end` event IDs per attempt, when available. They may point to a
+failed browser launch before a cleanup assertion, or a later failed
+action that prevented cleanup. Inspect each ID in its own ledger. These
+are chronological hints only. Labels, errors and targets stay out of
+the report. Step IDs alone never trigger a change.
 
 The summary counts required observations, including failed ones. Within a
 shared case and variant, `lost_required` and `restored_required` refer to
@@ -116,6 +204,34 @@ testence export runs/r-20260827-083736-29ae2f --to ctrf -o build/ctrf
 ```
 
 Without `-o`, output lands in `<run-dir>/<name>-results`.
+
+Repeat `--to` to prepare multiple formats from one finished run. Add
+`--html` for the same standalone report as `testence report`.
+
+```bash
+testence export runs/r-local --to allure --to ctrf --to junit --html -o build/reports
+```
+
+With multiple exporters or `--html`, `-o` sets the parent directory.
+The example creates `allure-results/`, `ctrf-results/`, `junit-results/`
+and `report.html` under `build/reports`. Without `-o` the parent is the
+run directory. For one exporter alone, `-o` still names its exact directory.
+For HTML alone use `testence report`.
+
+The HTML summary counts each variant's final outcome once in **tests**.
+**Attempts** counts the cards below, including earlier attempts marked
+`RERUN`. **Reruns** counts those earlier attempts. For example, two
+variants with one retry give two tests and three attempts. A dash means
+the measurement or count is unavailable. A target change and an incomplete
+run each have their own warning.
+
+In Python, `testence.export.export_many(run_dir, ["allure", "junit"], out_dir, html=True)`
+returns a flat list of paths. The batch reads and redacts the ledger once.
+Exporters run in order with independent models. Attachments are read on
+demand, so keep the input directory stable. A new request reads the ledger
+again. Names must be unique ignoring case. Unknown exporters fail before
+writing. A later write failure can leave partial output. Use a fresh output
+directory when changing attachment policy because old files are retained.
 
 Export applies the run's redaction policy again to every event and text attachment
 ([configuration](configuration.md#redaction-and-screenshot-masks)), so a run written

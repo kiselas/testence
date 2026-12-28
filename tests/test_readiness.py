@@ -314,6 +314,93 @@ def test_prepare_blocks_unmapped_scenario_by_default(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("workers", [1, 2])
+def test_strict_preparation_blocks_empty_mapping_despite_declared_check(tmp_path, workers):
+    plan = _write_plan(tmp_path / "plan.json")
+    _write_settings(
+        tmp_path / "testence.json",
+        {
+            "schema": "testence/readiness/1",
+            "oracle_adapters": ["api"],
+            "checks": [{"id": "seed", "type": "file", "path": "absent"}],
+            "scenarios": {"checkout": []},
+        },
+    )
+    result = prepare_plan(plan, tmp_path, http_workers=workers)
+    assert result["checks"][0]["ok"] is False
+    assert result["status"] == "blocked"
+    assert result["scenarios"][0]["blockers"][0]["kind"] == "configuration"
+    validate_document(result, "readiness-report.schema.json")
+
+
+@pytest.mark.parametrize(
+    ("mapping", "message"),
+    [
+        ({}, "checkout"),
+        ({"checkout": []}, "checkout"),
+        ({"checkout": ["missing"]}, "unknown check"),
+        ({"checkout": ["seed"]}, None),
+    ],
+)
+def test_offline_bindings_never_probe_or_issue_readiness(
+    tmp_path, monkeypatch, capsys, mapping, message
+):
+    plan = _write_plan(tmp_path / "plan.json")
+    _write_settings(
+        tmp_path / "testence.json",
+        {
+            "schema": "testence/readiness/1",
+            "require_scenario_checks": False,
+            "checks": [{"id": "seed", "type": "http", "path": "/seed"}],
+            "scenarios": mapping,
+        },
+    )
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("offline validation must not touch the target")
+
+    for name in ("_initial_checks", "_run_check", "_apply_fix", "create_engine"):
+        monkeypatch.setattr("testence.readiness." + name, forbidden)
+    cmd = ["plan", "validate", str(plan), "--json"]
+    assert main(cmd) == 0
+    original = json.loads(capsys.readouterr().out)
+    assert "bindings_valid" not in original
+    code = main([*cmd, "--check-bindings", str(tmp_path)])
+    captured = capsys.readouterr()
+    if message:
+        assert code == 2 and message in captured.err and not captured.out
+    else:
+        assert code == 0
+        summary = json.loads(captured.out)
+        assert summary == {**original, "bindings_valid": True}
+        assert "status" not in summary and "checks" not in summary
+
+
+def test_binding_validation_uses_requested_profile_and_rejects_another_project(tmp_path, capsys):
+    plan = _write_plan(tmp_path / "plan.json")
+    settings = tmp_path / "testence.json"
+    _write_settings(
+        settings,
+        {
+            "schema": "testence/readiness/1",
+            "checks": [{"id": "seed", "type": "file", "path": "absent"}],
+            "scenarios": {"checkout": ["seed"]},
+        },
+    )
+    config = json.loads(settings.read_text())
+    config["profiles"] = {"other": {"project_id": "different"}}
+    settings.write_text(json.dumps(config))
+    cmd = ["plan", "validate", str(plan)]
+    assert main([*cmd, "--profile", "other"]) == 2
+    assert "--check-bindings" in capsys.readouterr().err
+    cmd.extend(["--check-bindings", str(tmp_path)])
+    assert main(cmd) == 0
+    assert "offline" in capsys.readouterr().out
+    assert main([*cmd, "--profile", "other"]) == 2
+    assert "project_id" in capsys.readouterr().err
+    assert prepare_plan(plan, tmp_path)["status"] == "blocked"
+
+
 def test_prepare_without_readiness_config_returns_actionable_blockers(tmp_path):
     plan = _write_plan(tmp_path / "plan.json")
     (tmp_path / "testence.json").write_text(
@@ -470,6 +557,142 @@ def test_fix_recipe_rejects_shell_command_strings(tmp_path):
 
     with pytest.raises(ReadinessError, match="fix.argv must be an array"):
         prepare_plan(plan, tmp_path)
+
+
+def _pin_readiness(path, mapping):
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["x-testence-readiness"] = mapping
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "mapping",
+    [
+        None,
+        [],
+        {},
+        {"other": ["cart"]},
+        {"checkout": ["cart"], "other": ["catalog"]},
+        {"checkout": []},
+        {"checkout": "cart"},
+        {"checkout": [""]},
+        {"checkout": [False]},
+        {"checkout": ["cart", "cart"]},
+        {"checkout": [" cart"]},
+    ],
+)
+def test_invalid_readiness_inventory_is_a_plan_error(tmp_path, capsys, mapping):
+    plan = _write_plan(tmp_path / "plan.json")
+    _pin_readiness(plan, mapping)
+    assert main(["plan", "validate", str(plan), "--json"]) == 2
+    captured = capsys.readouterr()
+    assert "x-testence-readiness" in captured.err and not captured.out
+
+
+@pytest.mark.parametrize("strict", [True, False])
+@pytest.mark.parametrize("refs", [None, [], ["login"], ["login", "catalog"]])
+def test_reviewed_readiness_rejects_drift_before_any_probe(
+    tmp_path, monkeypatch, capsys, strict, refs
+):
+    from testence.readiness import ReadinessScope
+
+    plan, config = _scope_project(tmp_path)
+    _pin_readiness(plan, {"checkout": ["login", "cart"]})
+    config["require_scenario_checks"] = strict
+    if refs is None:
+        del config["scenarios"]["checkout"]
+    else:
+        config["scenarios"]["checkout"] = refs
+    _write_settings(tmp_path / "testence.json", config)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("the binding mismatch must precede all probes and fixes")
+
+    for name in ("_initial_checks", "_run_check", "_apply_fix", "create_engine"):
+        monkeypatch.setattr("testence.readiness." + name, forbidden)
+    for args in (
+        ["validate", str(plan), "--check-bindings", str(tmp_path)],
+        ["prepare", str(plan), "--project", str(tmp_path), "--apply-fixes"],
+    ):
+        assert main(["plan", *args, "--json"]) == 2
+        captured = capsys.readouterr()
+        assert "checkout missing required readiness checks: cart" in captured.err
+        assert "private" not in captured.err and not captured.out
+    scope = ReadinessScope(common=("login",), scenario_http=("cart", "catalog"))
+    with pytest.raises(ReadinessError, match="checkout missing required"):
+        prepare_plan(plan, tmp_path, scope=scope)
+
+
+def test_common_check_does_not_restore_lost_explicit_binding(tmp_path):
+    from testence.readiness import ReadinessScope
+
+    plan, _ = _scope_project(tmp_path)
+    _pin_readiness(plan, {"checkout": ["login", "cart"]})
+    scope = ReadinessScope(common=("login",), scenario_http=("cart", "catalog"))
+    with pytest.raises(ReadinessError, match="checkout missing required readiness checks: login"):
+        prepare_plan(plan, tmp_path, scope=scope)
+
+
+def test_reviewed_minimum_preserves_additional_fresh_checks(tmp_path, capsys):
+    from testence.contracts import load_plan
+
+    plan = _write_plan(tmp_path / "plan.json")
+    previous = load_plan(plan).digest
+    _pin_readiness(plan, {"checkout": ["login", "cart"]})
+    assert previous != load_plan(plan).digest
+    _write_settings(
+        tmp_path / "testence.json",
+        {
+            "schema": "testence/readiness/1",
+            "oracle_adapters": ["api"],
+            "checks": [
+                {"id": name, "type": "file", "path": name} for name in ("login", "cart", "extra")
+            ],
+            "scenarios": {"checkout": ["extra", "cart", "login"]},
+        },
+    )
+    assert main(["plan", "validate", str(plan), "--check-bindings", str(tmp_path), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["bindings_valid"]
+    for name in ("login", "cart", "extra"):
+        (tmp_path / name).touch()
+    assert prepare_plan(plan, tmp_path)["status"] == "ready"
+    for name in ("extra", "cart"):
+        (tmp_path / name).unlink()
+        report = prepare_plan(plan, tmp_path)
+        assert report["status"] == "blocked"
+        assert report["scenarios"][0]["blockers"][0]["check_id"] == name
+        (tmp_path / name).touch()
+
+
+def test_exchanging_known_scenario_routes_is_not_a_valid_mapping(tmp_path):
+    plan, config = _scope_project(tmp_path)
+    doc = json.loads(plan.read_text(encoding="utf-8"))
+    doc["scenarios"].append(dict(doc["scenarios"][0], id="browse"))
+    plan.write_text(json.dumps(doc), encoding="utf-8")
+    _pin_readiness(plan, config["scenarios"])
+    config["scenarios"] = {"browse": ["cart"], "checkout": ["catalog", "login"]}
+    _write_settings(tmp_path / "testence.json", config)
+    with pytest.raises(ReadinessError, match="checkout missing required readiness checks: cart"):
+        prepare_plan(plan, tmp_path)
+
+
+def test_readiness_inventory_schema(tmp_path):
+    from testence.contracts import DocumentError
+
+    doc = json.loads(_write_plan(tmp_path / "plan.json").read_text(encoding="utf-8"))
+    key = "x-testence-readiness"
+    validate_document({**doc, key: {"checkout": ["a", "cart"]}}, "planspec.schema.json")
+    for bad in (
+        None,
+        {},
+        {"checkout": []},
+        {"checkout": [False]},
+        {"checkout": ["a", "a"]},
+        {"checkout": [" cart"]},
+        {"checkout": ["cart\n"]},
+    ):
+        with pytest.raises(DocumentError):
+            validate_document({**doc, key: bad}, "planspec.schema.json")
 
 
 def _scope_project(tmp_path):
@@ -864,3 +1087,83 @@ def test_http_json_proof_respects_pointer_and_boolean_identity(
     assert report["checks"][0]["ok"] is ready
     assert (report["status"] == "ready") is ready
     assert "private" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"equals": False},
+        {"json_pointer": None},
+        {"json_pointer": "/bad~"},
+        {"json_pointer": "", "equals": float("nan")},
+        {"status": True},
+        {"url": "http://127.0.0.1/other"},
+        {"type": "env", "variables": []},
+        {"type": "file", "path": ""},
+    ],
+)
+def test_invalid_last_condition_rejects_all_work(tmp_path, monkeypatch, workers, change):
+    from testence.contracts import load_plan
+    from testence.readiness import check_plan_bindings
+
+    last = _http("last") if "type" not in change else {"id": "last"}
+    plan = _http_plan(tmp_path, [_http("first"), {**last, **change}])
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("no probes before validating the final check")
+
+    for name in ("_initial_checks", "_run_check", "_apply_fix", "create_engine"):
+        monkeypatch.setattr("testence.readiness." + name, forbidden)
+    with pytest.raises(ReadinessError, match="last"):
+        check_plan_bindings(load_plan(plan), tmp_path)
+    with pytest.raises(ReadinessError, match="last"):
+        prepare_plan(plan, tmp_path, http_workers=workers)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"ok":false,"ok":true}',
+        b'{"flags":{"x":1,"x":1},"ok":true}',
+        b'{"ok":true,"other":NaN}',
+        b'{"ok":true,"other":Infinity}',
+    ],
+)
+def test_no_ambiguous_json_fixture(tmp_path, monkeypatch, body):
+    class Response(BytesIO):
+        status = 200
+
+    plan = _http_plan(tmp_path, [{**_http("seed"), "json_pointer": "/ok", "equals": True}])
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: Response(body))
+    report = prepare_plan(plan, tmp_path)
+    assert report["status"] == "blocked"
+    assert report["checks"][0]["detail"].endswith("did not return JSON")
+    assert "private" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_parse_http_once_per_prepare_and_observe_again(tmp_path, monkeypatch, workers):
+    from testence import readiness
+
+    plan = _http_plan(tmp_path, [_http("first"), _http("last")])
+    seen = []
+    original = readiness._http_parameters
+
+    def parameters(check, settings):
+        seen.append(("parsed", check["id"]))
+        return original(check, settings)
+
+    def send(check, settings, url, statuses, timeout_ms):
+        seen.append(("sent", check["id"]))
+        assert url.endswith("/" + check["id"] + "?token=private")
+        return available, "synthetic"
+
+    monkeypatch.setattr(readiness, "_http_parameters", parameters)
+    monkeypatch.setattr(readiness, "_http_get", send)
+    for available in (True, False, True):
+        seen.clear()
+        report = prepare_plan(plan, tmp_path, http_workers=workers)
+        assert (report["status"] == "ready") is available
+        assert seen[:2] == [("parsed", "first"), ("parsed", "last")]
+        assert sorted(seen[2:]) == [("sent", "first"), ("sent", "last")]
