@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-492 · Repeated evidence values
+
+[Across 96,988 archived events](../audits/2026-12-23/playwright-diagnostics/redaction-scalars.md) reapplying redaction took
+19.1–19.4% less time. In-memory event preparation for the two large
+runs improved by 3.74–4.34% in two passes. Mutable policies now force
+fresh checks on read. Next measure full report loading and compare
+attempt outcomes, including damaged ledgers.
+
 ## S8-491 · Redaction cost
 
 [Two passes over 96,988 archived events](../audits/2026-12-23/playwright-diagnostics/redaction-prefixes.md) preserved queued

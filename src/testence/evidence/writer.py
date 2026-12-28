@@ -47,6 +47,7 @@ from .sanitize import (
     FULL_SECTION_CHAR_LIMIT,
     LEDGER_STRING_LIMIT,
     RedactionPolicy,
+    _fixed_policy,
     _LedgerMemo,
     _PreparedSecrets,
     _sanitize,
@@ -212,16 +213,7 @@ class EvidenceWriter:
         self._secret_history = _SecretHistory()
         self._redact_values = self._secret_history.extend(value for value in redact_values if value)
         self._policy = redaction_policy
-        # Direct constructors can supply mutable sets despite the frozen annotations.
-        self._fixed_policy = type(redaction_policy) is RedactionPolicy and all(
-            type(names) is frozenset and all(type(name) is str for name in names)
-            for names in (
-                redaction_policy.keys,
-                redaction_policy.allow_keys,
-                redaction_policy.url_params,
-                redaction_policy.pii,
-            )
-        )
+        self._fixed_policy = _fixed_policy(redaction_policy)
         self._event_memo: tuple[str, _LedgerMemo] | None = None
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
         self._timing_sink: Callable[[dict[str, Any]], None] | None = None

@@ -237,6 +237,14 @@ _POLICY_LISTS = ("keys", "allow_keys", "url_params", "pii")
 DEFAULT_POLICY = RedactionPolicy()
 
 
+def _fixed_policy(policy: RedactionPolicy) -> bool:
+    """Direct constructors can supply mutable sets despite the frozen annotations."""
+    return type(policy) is RedactionPolicy and all(
+        type(names) is frozenset and all(type(name) is str for name in names)
+        for names in (policy.keys, policy.allow_keys, policy.url_params, policy.pii)
+    )
+
+
 def is_sensitive_key(key: object, policy: RedactionPolicy = DEFAULT_POLICY) -> bool:
     """Whether a field or parameter name holds a credential."""
     if not policy.keys and type(key) is str and key in _ORDINARY_FIELDS:
@@ -556,12 +564,9 @@ class _LedgerMemo:
         self.keys: dict[str, bool] = {}
         self.unchanged: set[str] = set()
 
-    def sensitive(self, key: object, policy: RedactionPolicy) -> bool:
-        if type(key) is not str or len(key) > 96:
-            return is_sensitive_key(key, policy)
-        decision = self.keys.get(key)
-        if decision is None:
-            decision = is_sensitive_key(key, policy)
+    def classify(self, key: str, policy: RedactionPolicy) -> bool:
+        decision = is_sensitive_key(key, policy)
+        if len(key) <= 96:
             if len(self.keys) >= 512:
                 self.keys.clear()
             self.keys[key] = decision
@@ -588,10 +593,30 @@ def _sanitize(
     policy: RedactionPolicy,
     memo: _LedgerMemo | None,
 ) -> Any:
-    sensitive = memo.sensitive(key, policy) if memo is not None else is_sensitive_key(key, policy)
+    if memo is not None and type(key) is str:
+        sensitive = memo.keys.get(key)
+        if sensitive is None:
+            sensitive = memo.classify(key, policy)
+    else:
+        sensitive = is_sensitive_key(key, policy)
     if sensitive:
         return REDACTED
-    if isinstance(value, dict):
+    # The enclosing name/value rule and current key both take precedence.
+    # Reuse only immutable builtins. Empty containers still get fresh copies.
+    kind = type(value)
+    seen = None
+    if kind is str:
+        if memo is not None and len(value) <= 512:
+            seen = memo.unchanged
+            if value in seen:
+                return value
+    elif value is None or kind is int or kind is float or kind is bool:
+        return value
+    elif kind is list and not value:
+        return []
+    elif isinstance(value, dict):
+        if kind is dict and not value:
+            return {}
         # A typed target's value addresses a UI element; its name may legitimately
         # be "Password". This is not a name/value credential record. Key, known
         # value and shape redaction below still apply to every target field.
@@ -617,20 +642,12 @@ def _sanitize(
             else _sanitize(child, secrets, child_key, limit, policy, memo)
             for child_key, child in value.items()
         }
-    if isinstance(value, (list, tuple)):
+    elif isinstance(value, (list, tuple)):
         return [_sanitize(child, secrets, key, limit, policy, memo) for child in value]
     if isinstance(value, str):
-        # A previous safe value cannot override this field's key or its
-        # enclosing name/value rules. Never memoize JSON or str subclasses.
-        seen = (
-            memo.unchanged
-            if memo is not None and type(value) is str and len(value) <= 512
-            else None
-        )
-        if seen is not None and value in seen:
-            return value
         stripped = value.strip()
         if stripped.startswith(("{", "[")):
+            # Embedded documents need a fresh examination of their fields.
             seen = None
             try:
                 document = json.loads(value)
@@ -653,7 +670,7 @@ def _sanitize(
                 seen.clear()
             seen.add(value)
         return result
-    if value is None or isinstance(value, (bool, int, float)):
+    if isinstance(value, (bool, int, float)):
         return value
     return sanitize_text(str(value), secrets=secrets, limit=limit, policy=policy)
 
@@ -675,7 +692,7 @@ def redact_events(
     an older release) must not reach an export or a report in clear text.
     """
     active = policy if policy is not None else recorded_policy(events)
-    memo = _LedgerMemo()
+    memo = _LedgerMemo() if _fixed_policy(active) else None
     return [
         _sanitize(event, _EMPTY_SECRETS, "", LEDGER_STRING_LIMIT, active, memo) for event in events
     ]
