@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-513 · Guard repeat diagnostics
+
+[Review of 23,033 successful steps](../audits/2026-12-23/playwright-diagnostics/repeat-edges.md) preserved all 1,644 repeat
+groups in 181 archives. A weakening on either boundary or a method mismatch
+now excludes a sample. Prioritize the S8-508 serial Playwright wait experiment
+when an interactive host is available.
+
 ## S8-512 · Profile cost on large runs
 
 [All 181 timing reports matched](../audits/2026-12-23/playwright-diagnostics/profile-groups.md). With two 1,000-test logs in

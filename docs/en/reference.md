@@ -645,6 +645,11 @@ There is no section when no failed group was recorded.
 In saved runs `testence timing RUN --top 5` also shows `repeated_steps`.
 It counts successful occurrences with the same sanitized intent, target and
 operation method across attempts and workers, even within a single test.
+Either boundary with weakened checks or invalid weakening metadata excludes
+the step from repeat counts. Declared methods must be valid and agree.
+Legacy end-only methods form separate groups. A wrapper with no operation
+on either boundary can still repeat. Exclusions increment `omitted_steps`
+and leave the individual step times visible in the profile.
 For `select`, the mode (`value` or `label`) also belongs to the key.
 Missing or inconsistent modes count as omitted. The chosen option stays private.
 Rows are ranked by summed exclusive time minus the largest sample. Locate

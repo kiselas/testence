@@ -6,7 +6,11 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from .assurance import strict_step_edge
 from .timing_bindings import selection_mode
+
+_WORKER = re.compile(r"controller|gw[0-9]{1,9}")
+_MISSING = object()
 
 
 @dataclass(slots=True)
@@ -23,7 +27,7 @@ class RepeatedSteps:
 
     def __init__(self, capacity: int = 4096) -> None:
         self.capacity = capacity
-        self.groups: dict[tuple[str, str | None, str | None, str | None], _Group] = {}
+        self.groups: dict[tuple[str, str | None, str | None, str | None, bool], _Group] = {}
         self.omitted = 0
 
     def add(self, start: dict[str, Any], end: dict[str, Any], self_ms: float) -> None:
@@ -31,25 +35,38 @@ class RepeatedSteps:
         if end.get("status") != "ok":
             return
         intent, target = start.get("intent"), start.get("target")
-        operation = end.get("operation")
-        method = operation.get("method") if isinstance(operation, dict) else None
+        operation = end.get("operation", _MISSING)
+        opening = start.get("operation", _MISSING)
+        has_opening = opening is not _MISSING
+        method = None
+        if operation is not _MISSING:
+            method = operation.get("method") if isinstance(operation, dict) else None
+            if not isinstance(method, str) or not method.strip():
+                self.omitted += 1
+                return
+        # Older logs may identify the method only at the end. Never merge
+        # these observations with methods confirmed at both boundaries.
+        if has_opening and (
+            method is None or not isinstance(opening, dict) or opening.get("method") != method
+        ):
+            self.omitted += 1
+            return
         if (
             not isinstance(intent, str)
             or not intent.strip()
-            or (operation is not None and not isinstance(operation, dict))
             or (target is not None and not isinstance(target, str))
-            or (method is not None and not isinstance(method, str))
             or len(intent) + len(target or "") + len(method or "") > 1024
             or start.get("step") != end.get("step")
             or start.get("case_id") != end.get("case_id")
             or start.get("variant_id") != end.get("variant_id")
             or start.get("proof_id") != end.get("proof_id")
+            or ("weakenings" in start and not strict_step_edge(start))
+            or ("weakenings" in end and not strict_step_edge(end))
         ):
             self.omitted += 1
             return
-        opening = start.get("operation")
         mode = None
-        if method == "select" or (isinstance(opening, dict) and opening.get("method") == "select"):
+        if method == "select":
             mode = selection_mode(operation)
             if (
                 mode not in ("label", "value")
@@ -58,7 +75,7 @@ class RepeatedSteps:
             ):
                 self.omitted += 1
                 return
-        key = (intent, target, method, mode)
+        key = (intent, target, method, mode, has_opening)
         if (group := self.groups.get(key)) is None:
             if len(self.groups) >= self.capacity:
                 self.omitted += 1
@@ -67,7 +84,7 @@ class RepeatedSteps:
             if worker in (None, ""):
                 worker = "controller"
             seq = end.get("seq")
-            if not isinstance(worker, str) or not re.fullmatch(r"controller|gw[0-9]{1,9}", worker):
+            if not isinstance(worker, str) or not _WORKER.fullmatch(worker):
                 worker = None
             if type(seq) is not int or not 0 < seq < 2**63:
                 seq = None
@@ -75,7 +92,8 @@ class RepeatedSteps:
         ticks = round(self_ms * 10)
         group.count += 1
         group.total += ticks
-        group.largest = max(group.largest, ticks)
+        if ticks > group.largest:
+            group.largest = ticks
 
     def result(self, limit: int) -> dict[str, Any]:
         ranked = sorted(
