@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from bisect import insort_right
-from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from heapq import nlargest
@@ -101,10 +100,12 @@ def _label(value: Any) -> str:
 class _Step:
     step: str
     line: int | None
+    parent: _Step | None
+    depth: int
+    incomplete: bool
+    start: dict[str, Any] | None
     nested_ms: float = 0.0
     children: int = 0
-    incomplete: bool = False
-    start: dict[str, Any] | None = None
 
 
 class Profiler:
@@ -121,7 +122,9 @@ class Profiler:
         self.repeated = repeated
         self.fingerprints = fingerprints
         self.step_count = 0
-        self.stacks: dict[tuple[str, str, str], list[_Step]] = defaultdict(list)
+        # One top frame per active attempt. Never retain an empty stack
+        # for an unmatched end, even on a damaged high-cardinality ledger.
+        self._tops: dict[tuple[str, str, str], _Step] = {}
         self.steps: list[dict[str, Any]] = []
         self.sites: dict[tuple[str, int, str], dict[str, Any]] = {}
         # Retain exact identities and totals. Build display rows only for
@@ -192,66 +195,73 @@ class Profiler:
             return
         worker = str(event.get("worker") or "controller")
         attempt = str(event.get("attempt_id") or "")
-        stack = self.stacks[worker, test, attempt]
+        owner = worker, test, attempt
+        frame = self._tops.get(owner)
         step = event.get("step")
         depth = event.get("depth", 0)
         if not isinstance(step, str) or not step.strip() or type(depth) is not int or depth < 0:
             self.incomplete += 1
-            if stack:
-                stack[-1].incomplete = True
+            if frame is not None:
+                frame.incomplete = True
             return
         if kind == "step.start":
             line = event.get("source_line")
-            if depth < len(stack):
-                self.incomplete += len(stack) - depth
-                del stack[depth:]
-                if stack:
-                    stack[-1].incomplete = True
-            stack.append(
-                _Step(
-                    step,
-                    line if type(line) is int and line > 0 else None,
-                    incomplete=depth != len(stack),
-                    start=event
-                    if self.repeated is not None or self.fingerprints is not None
-                    else None,
-                )
+            # Use actual nesting for recovery and counts. A missing parent
+            # cannot create phantom levels from the reported depth.
+            if frame is not None and frame.depth >= depth:
+                self.incomplete += frame.depth + 1 - depth
+                while frame is not None and frame.depth >= depth:
+                    frame = frame.parent
+                if frame is not None:
+                    frame.incomplete = True
+            actual = 0 if frame is None else frame.depth + 1
+            self._tops[owner] = _Step(
+                step,
+                line if type(line) is int and line > 0 else None,
+                frame,
+                actual,
+                depth != actual,
+                event if self.repeated is not None or self.fingerprints is not None else None,
             )
             return
-        if not stack or stack[-1].step != step:
+        if frame is None:
+            self.incomplete += 1
+            return
+        parent = frame.parent
+        if frame.step != step:
             # A shortened display label can conceal a corrupt identity.
             # Preserve the separate omission in the repeat report, but never
             # rank it, charge a child duration or pass it to other observers.
-            if stack and _label(stack[-1].step) == _label(step):
+            if _label(frame.step) == _label(step):
                 self.id_collisions += 1
-                stack.pop()
-                if stack:
-                    stack[-1].incomplete = True
+                if parent is not None:
+                    parent.incomplete = True
+                    self._tops[owner] = parent
                 else:
-                    del self.stacks[worker, test, attempt]
+                    del self._tops[owner]
                 if self.repeated is not None and event.get("status") == "ok":
                     self.repeated.omitted += 1
                 return
             self.incomplete += 1
-            if stack:
-                stack[-1].incomplete = True
+            frame.incomplete = True
             return
-        frame = stack.pop()
-        if not stack:
-            del self.stacks[worker, test, attempt]
         elapsed = _ms(event.get("duration_ms"))
-        if stack:
-            stack[-1].children += 1
+        if parent is None:
+            del self._tops[owner]
+        else:
+            self._tops[owner] = parent
+            parent.children += 1
             if elapsed is None:
-                stack[-1].incomplete = True
+                parent.incomplete = True
             else:
-                stack[-1].nested_ms += elapsed
+                parent.nested_ms += elapsed
+        children = event.get("children", frame.children)
         if (
             elapsed is None
             or frame.incomplete
-            or len(stack) != depth
-            or type(event.get("children", frame.children)) is not int
-            or event.get("children", frame.children) != frame.children
+            or frame.depth != depth
+            or type(children) is not int
+            or children != frame.children
             or frame.nested_ms > elapsed + 0.1
         ):
             self.incomplete += 1
@@ -332,7 +342,7 @@ class Profiler:
             "schema": SCHEMA,
             "run_end_seen": self.ended,
             "steps": self.step_count,
-            "unpaired_or_invalid": self.incomplete + sum(map(len, self.stacks.values())),
+            "unpaired_or_invalid": self.incomplete + sum(f.depth + 1 for f in self._tops.values()),
             **({"id_collisions": self.id_collisions} if self.id_collisions else {}),
             "slow_steps": [row.copy() for row in self.steps],
             "preparation": [

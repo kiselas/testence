@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-529 · Track nested steps by active attempt
+
+[All 46,836 step boundaries](../audits/2026-12-23/playwright-diagnostics/profile-stacks.md) retained the same open depths
+and error counts. Orphan ends no longer leave an empty list per owner.
+NextDish profiling with diagnostics took 2.0–5.1% less time. Results for
+the two 1,000-case archives varied. Run the 29 controls and revisit
+Playwright round trips by aggregate cost.
+
 ## S8-528 · Lower peak memory during timing projection
 
 [All 181 archived reports](../audits/2026-12-23/playwright-diagnostics/wait-storage.md) retained their values and order.
