@@ -1,5 +1,11 @@
 # Reviewing a UI test
 
+Keep actions outside result checks. If Join fails to add a guest,
+another click inside `expect_visible` could hide the defect. Testence
+rejects this evidence with `nested step inside UI check`. You can group
+the action and the observation as two separate steps under `ex.step(...)`.
+The same rule applies to `expect_together` snapshots.
+
 ## Correlating actions across devices
 
 Call `ex.record_browser_context()` before the first observed action in a

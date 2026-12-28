@@ -506,7 +506,10 @@ def _review_plan(
                 errors.append(f"{test.nodeid}: approved UI scenario ended as {terminal['status']}")
             interrupted: dict[str, dict[str, Any]] = {}
             action_writes: dict[int, str] = {}
-            steps = ui_steps(events, interrupted=interrupted, action_writes=action_writes)
+            rejected: dict[str, str] = {}
+            steps = ui_steps(
+                events, interrupted=interrupted, action_writes=action_writes, rejected=rejected
+            )
             declared = {
                 item["id"]: item
                 for item in starts[0].get("assertions") or ()
@@ -551,6 +554,9 @@ def _review_plan(
                 if spec.oracle != "ui" or spec.id in interrupted:
                     continue
                 step = steps.get(spec.id)
+                if not step and spec.id in rejected:
+                    errors.append(f"{label}: {rejected[spec.id]}")
+                    continue
                 rule = rules.get(spec.id)
                 if (
                     not step

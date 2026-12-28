@@ -180,7 +180,6 @@ def _row_proof(
         or not op["engine_type"]
         or start.get("operation") != {**op, "dispatch": "not_called"}
         or not start.get("step")
-        or end.get("children") != 0
         or any(start.get(k) != e.get(k) for e in (*checks, end) for k in _UI_IDENTITY)
     ):
         return False
@@ -248,7 +247,7 @@ def _same_ui_values(data: Any, reference: dict[str, Any]) -> bool:
 
 
 def strict_action_metadata(start: dict[str, Any], end: dict[str, Any]) -> bool:
-    """Check declared actionability and leaf count on a paired gesture.
+    """Check declared actionability and leaf count on a paired UI step.
 
     Writers always declare flags on the opening edge. A closing declaration
     is optional, but cannot contradict it. Callers also check the actual
@@ -267,6 +266,7 @@ def ui_steps(
     *,
     interrupted: dict[str, dict[str, Any]] | None = None,
     action_writes: dict[int, str] | None = None,
+    rejected: dict[str, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Bind UI observations, excluding checks interrupted by test client writes.
 
@@ -277,6 +277,7 @@ def ui_steps(
     grouped: dict[str, dict[str, Any]] = {}
     stack: list[tuple[dict[str, Any], list[dict[str, Any]], int]] = []
     writes = 0
+    leaf_start: dict[str, Any] | None = None
     for position, event in enumerate(events):
         kind = event.get("kind")
         if kind == "api.request" and event.get("method") not in READ_ONLY_API_METHODS:
@@ -310,13 +311,32 @@ def ui_steps(
                 return {}
         elif kind == "step.start":
             stack.append((event, [], writes))
+            leaf_start = event
         elif kind == "assertion" and stack:
             stack[-1][1].append(event)
         elif kind == "step.end" and stack:
             start, observations, initial = stack.pop()
-            # Check both sides of the observation, including nested steps.
+            # A nested action can create the very result being checked. Only
+            # adjacent step edges form a leaf, regardless of the declared count.
+            leaf = start is leaf_start
+            leaf_start = None
+            if not observations:
+                continue
             destination = steps if writes == initial else interrupted
             if destination is None:
+                continue
+            # Keep the more specific API diagnostic for interrupted checks.
+            if destination is steps and (not leaf or not strict_action_metadata(start, event)):
+                if rejected is not None:
+                    reason = (
+                        "nested step inside UI check"
+                        if not leaf
+                        else "UI check requires empty weakenings and zero children"
+                    )
+                    for observation in observations:
+                        aid = observation.get("assertion_id")
+                        if observation.get("oracle_kind") == "ui" and isinstance(aid, str):
+                            rejected[aid] = reason
                 continue
             operation = event.get("operation")
             if isinstance(operation, dict) and operation.get("method") == "expect_together":
@@ -510,7 +530,12 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
     ui = {key for key, spec in declared.items() if spec.get("oracle") == "ui"}
     interrupted: dict[str, dict[str, Any]] = {}
     action_writes: dict[int, str] = {}
-    steps = ui_steps(events, interrupted=interrupted, action_writes=action_writes) if ui else {}
+    rejected: dict[str, str] = {}
+    steps = (
+        ui_steps(events, interrupted=interrupted, action_writes=action_writes, rejected=rejected)
+        if ui
+        else {}
+    )
     unsupported = sorted((ui & observed.keys()) - steps.keys())
     persistence = {
         key: spec["persistence"] for key, spec in inventory.items() if "persistence" in spec
@@ -572,7 +597,14 @@ def evaluate_attempt(events: list[dict[str, Any]], terminal: dict[str, Any]) -> 
         reasons.append(
             "unexpected test API request during UI check: " + ", ".join(sorted(interrupted))
         )
-    missing_steps = [aid for aid in unsupported if aid not in interrupted]
+    missing_steps = []
+    for aid in unsupported:
+        if aid in interrupted:
+            continue
+        if aid in rejected:
+            reasons.append(f"{rejected[aid]}: {aid}")
+        else:
+            missing_steps.append(aid)
     if missing_steps:
         reasons.append("missing bound UI check step: " + ", ".join(missing_steps))
     for aid, reason in sorted(read_errors.items()):

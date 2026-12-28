@@ -265,6 +265,36 @@ def test_reward(ex):
     return load_plan(root / "plan.json"), load_run(Path(result["run_dir"]))
 
 
+@pytest.mark.parametrize("damage", ["boolean", "weak", "nested"])
+def test_snapshot_is_a_strict_leaf(replay, damage):
+    plan, original = replay
+    events = deepcopy(original)
+    start, end = [e for e in events if e.get("operation", {}).get("method") == "expect_together"]
+    if damage == "boolean":
+        end["children"] = False
+    elif damage == "weak":
+        start["weakenings"] = ["fast-actionability"]
+    else:
+        index = next(i for i, e in enumerate(events) if e["kind"] == "assertion") + 1
+        events[index:index] = [
+            dict(e, step="s99", depth=1, event_id=f"nested:{i}")
+            for i, e in enumerate(events)
+            if e.get("operation", {}).get("method") == "click"
+        ]
+    assert not ui_steps(events)
+    state = evaluate_attempt(events, next(e for e in events if e["kind"] == "test.end"))
+    assert state["assurance"] == "unverified" and state["observed_required_assertions"] == 0
+    errors = ui_plan_errors(LoadedRun.from_events(events), plan)
+    assert len(errors) == len(FIELDS)
+    reason = (
+        "nested step inside UI check"
+        if damage == "nested"
+        else "empty weakenings and zero children"
+    )
+    for aid in FIELDS:
+        assert any(aid in e and reason in e for e in errors)
+
+
 def test_review_and_projection(replay):
     plan, events = replay
     run = LoadedRun.from_events(events)

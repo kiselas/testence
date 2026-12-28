@@ -203,6 +203,74 @@ def test_save_requires_one_strict_leaf_click(successful, variant, damage):
         assert result["weakenings"] == ["fast-actionability"]
 
 
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "missing-flags",
+        "weak",
+        "missing-count",
+        "boolean",
+        "float",
+        "child",
+        "before",
+        "after",
+        "wrapper",
+    ],
+)
+def test_result_is_a_strict_leaf_inside_optional_groups(successful, damage):
+    root, events = successful
+    rows = _events(events)
+    header = next(e for e in events if e["kind"] == "run.start")
+    check = next(e for e in rows if e.get("assertion_id") == "a.visible")
+    start, end = [
+        e for e in rows if e.get("step") == check["step"] and e["kind"].startswith("step.")
+    ]
+    if damage == "missing-flags":
+        del start["weakenings"]
+    elif damage == "weak":
+        end["weakenings"] = ["fast-actionability"]
+    elif damage == "missing-count":
+        del end["children"]
+    elif damage in ("boolean", "float", "child"):
+        end["children"] = {"boolean": False, "float": 0.0, "child": 1}[damage]
+    elif damage == "wrapper":
+        for edge in (start, end):
+            edge["depth"] += 1
+        opened = dict(start, step="s99", depth=0, event_id="wrapper:1")
+        closed = dict(end, step="s99", depth=0, children=1, event_id="wrapper:2")
+        for edge in (opened, closed):
+            edge.pop("operation")
+        rows.insert(rows.index(start), opened)
+        rows.insert(rows.index(end) + 1, closed)
+    else:
+        # Keep the declared count at zero, even when a nested step is recorded.
+        at = rows.index(check) + int(damage == "after")
+        rows[at:at] = [
+            dict(e, step="s99", depth=1, event_id=f"extra:{i}")
+            for i, e in enumerate(rows)
+            if (e.get("operation") or {}).get("method") == "click"
+        ]
+    state = evaluate_attempt(rows, rows[-1])
+    run = LoadedRun.from_events([header, *rows])
+    errors = ui_plan_errors(run, load_plan(root / "plan.json"))
+    assert run.tests[0].status == "passed" and state["required_assertions"] == 2
+    if damage == "wrapper":
+        assert state["assurance"] == run.tests[0].assurance == "verified"
+        assert not errors and state["observed_required_assertions"] == 2
+    else:
+        assert state["assurance"] == run.tests[0].assurance == "unverified"
+        # a.stored also needs the approved visible result of this specific Save.
+        assert state["observed_required_assertions"] == 0
+        assert any("a.stored" in e and "missing visible result after click" in e for e in errors)
+        reason = (
+            "nested step inside UI check"
+            if damage in ("before", "after")
+            else "empty weakenings and zero children"
+        )
+        for messages in (errors, state["assurance_reasons"]):
+            assert any("a.visible" in e and reason in e for e in messages)
+
+
 def test_legacy_poll_checks_first_request_without_requiring_new_fields(successful):
     root, events = successful
     rows = _events(events, "delayed")
