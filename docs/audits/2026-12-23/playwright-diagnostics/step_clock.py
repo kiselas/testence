@@ -138,6 +138,7 @@ def observe(folder, manager, *, detail=False):
     allowed = ALL_KINDS if detail else KINDS
     active: list[Frame] = []
     rows = []
+    starts = []
     events = []
     waits = []
     outside: dict[str, list[int]] = {}
@@ -179,6 +180,8 @@ def observe(folder, manager, *, detail=False):
                     active[-1]["ns"] += elapsed
                     active[-1]["children"] += 1
                 rows.append([event.seq, elapsed, elapsed - frame["ns"], frame["costs"]])
+                if detail:
+                    starts.append(frame["start"])
                 if frame["events"]:
                     events.append([event.seq, frame["events"]])
                 if frame["waits"]:
@@ -260,6 +263,12 @@ def observe(folder, manager, *, detail=False):
                 with (folder / "outside-clock.json").open("x", encoding="utf-8") as file:
                     json.dump(outside, file)
                 digest = sha256(output.read_bytes()).hexdigest()
+                # Completion order can differ from start order for wrappers.
+                # Reuse the existing clock. No extra sample on the action path.
+                origin = min(starts, default=0)
+                offsets = [[row[0], t - origin] for row, t in zip(rows, starts, strict=True)]
+                with (folder / "step-offsets.json").open("x", encoding="utf-8") as file:
+                    json.dump({"run": folder.name, "clock": digest, "starts": offsets}, file)
                 with (folder / "native-waits.json").open("x", encoding="utf-8") as file:
                     json.dump({"run": folder.name, "clock": digest, "waits": waits}, file)
                 with (folder / "event-clock.json").open("x", encoding="utf-8") as file:

@@ -205,6 +205,13 @@ def test_record_only_one_native_dispatch_and_preserve_exceptions(tmp_path, monke
     assert steps[0][3]["wait_for"] == [3, 300, 2]
     path = tmp_path / "native-waits.json"
     assert path.exists() is detail
+    offsets = tmp_path / "step-offsets.json"
+    assert offsets.exists() is detail
     if detail:
+        assert json.loads(offsets.read_bytes()) == {
+            "run": tmp_path.name,
+            "clock": json.loads(path.read_bytes())["clock"],
+            "starts": [[2, 0]],
+        }
         assert b"private" not in path.read_bytes()
         assert [c[2] for c in native_waits(tmp_path, steps)[2]] == ["timeout", "error", "ok"]

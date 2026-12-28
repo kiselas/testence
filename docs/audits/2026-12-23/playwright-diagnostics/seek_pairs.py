@@ -13,6 +13,7 @@ import click_compare
 import seek_report
 from channel_module import transcript
 from dashboard_report import samples, targets
+from path_clock import check_path, corridor, offsets
 from step_clock_check import validate
 from step_sources import CAPTURES, read_capture, signature
 from transition_report import OWNER, spans, steps
@@ -70,6 +71,12 @@ def capture(suite, root, tag, arm):
     assert all(strict_step_edge(e) for e in events if e["kind"] in ("step.start", "step.end"))
     key = signature(name, events), sha256(transcript(events).encode()).digest()
     records = {e["seq"]: (e, own, ops) for e, own, ops, *_ in validate(events, clocks)}
+    by_seq = {e["seq"]: e for e in events}
+    if arm == "archive":
+        assert not (folder / "step-offsets.json").exists()
+        edges = None
+    else:
+        edges = offsets(folder, events, clocks)
     expected = targets(events, name)
     menu = steps(events, expected)
     assert len(menu) == 24 and next(iter(menu.values()))[0] == 460
@@ -117,6 +124,7 @@ def capture(suite, root, tag, arm):
             button=button / 1e6,
             three=(go + own + button) / 1e6,
         )
+        entry.update(corridor(by_seq, seq, case, edges))
         if dom:
             obs = dom[seq]
             for k in (
@@ -154,12 +162,14 @@ def compare(left, right):
     assert set(left) == set(range(442, 466)) and all(type(k) is int for k in (*left, *right))
     fields = left[460].keys() & right[460].keys()
     assert {"navigation", "seek", "action", "button", "three"} <= fields
+    clock = check_path(left[460])
     for side in (left, right):
         for field in BOUNDS:
             assert (field + "_min" in side[460]) == (field + "_max" in side[460])
         for row in side.values():
             assert row.keys() == side[460].keys()
             assert all(type(v) in (float, int) and isfinite(v) and v >= 0 for v in row.values())
+            assert check_path(row) == clock
             for field in BOUNDS:
                 if field + "_min" in row:
                     assert row[field + "_min"] <= row[field + "_max"] <= row["seek"]
@@ -186,8 +196,35 @@ def compare(left, right):
             median_abs_delta=round(median(map(abs, changes)), 3),
             lower=sum(n < 0 for n in changes),
         )
+    full = {}
+    if clock is not None:
+        path = f"{clock}_path"
+        # A difference between two durations uses four millisecond stamps.
+        # Without clock adjustment the combined rounding uncertainty is 2 ms.
+        tolerance = 2 if clock == "wall" else 0
+        changes = [change(a, b, path) for a, b in rows]
+        faster = [change(a, b, "seek") < 0 for a, b in rows]
+        three = [change(a, b, "three") for a, b in rows]
+        full = dict(
+            clock=clock,
+            first=[left[460][path], right[460][path]],
+            resolution_margin_ms=tolerance,
+            faster=sum(x < -tolerance for x in changes),
+            slower=sum(x > tolerance for x in changes),
+            unresolved=sum(abs(x) <= tolerance for x in changes),
+            shorter_seek_slower_path=sum(
+                short and x > tolerance for short, x in zip(faster, changes, strict=True)
+            ),
+            other_seek_faster_path=sum(
+                not short and x < -tolerance for short, x in zip(faster, changes, strict=True)
+            ),
+            reversed_vs_three=sum(
+                abs(x) > tolerance and x * y < 0 for x, y in zip(changes, three, strict=True)
+            ),
+        )
     return dict(
         fields=result,
+        full=full,
         bounds={
             field: dict(
                 first_delta=delta_bounds([(left[460], right[460])], field),

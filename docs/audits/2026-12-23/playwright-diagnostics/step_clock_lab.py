@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 from time import perf_counter_ns
 
+from path_clock import offsets
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import expect
 from step_clock import event_totals, observe
@@ -36,7 +37,9 @@ def run(folder):
             a = Actions(engine, w, "synthetic")
             assert Reader()._query(False) == 7
             with a.step("outer"):
-                instance = page.context.browser.browser_type.launch(headless=True)
+                browser = page.context.browser
+                assert browser is not None
+                instance = browser.browser_type.launch(headless=True)
                 try:
                     context = instance.new_context()
                     assert context.cookies() == []
@@ -81,6 +84,13 @@ def run(folder):
     steps = [e for e in events if e["kind"] == "step.end"]
     assert [s["status"] for s in steps] == ["ok"] * 3 + ["fail"] * 2
     rows = json.loads((folder / "step-clock.json").read_bytes())
+    edges = offsets(folder, events, rows)
+    assert len(edges) == 10
+    for event in events:
+        if event["kind"] == "step.start":
+            end = next(row for row in steps if row["step"] == event["step"])
+            elapsed_ns = edges[end["seq"]] - edges[event["seq"]]
+            assert abs(elapsed_ns / 1e6 - end["duration_ms"]) < 1
     for step, (seq, elapsed, own, costs) in zip(steps, rows, strict=True):
         assert seq == step["seq"] and 0 <= sum(c[1] for c in costs.values()) <= own <= elapsed
         assert abs(step["duration_ms"] - elapsed / 1e6) < 1

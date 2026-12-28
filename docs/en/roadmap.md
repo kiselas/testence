@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-519 · Measure through button confirmation
+
+[144 archived paths](../audits/2026-12-23/playwright-diagnostics/path-gaps.md) include both inter-step gaps. Together they
+account for 1,166 of 6,100 ms on first visits and 102 of 55,040 ms
+on later ones. Keep CORE-460 separate. Verify 53 new controls and
+compare complete paths, p95 and driver load in both orders of S8-508.
+Then inspect repeated Playwright calls after the navigation.
+
 ## S8-518 · Dispatch an SPA route in one Playwright call
 
 [Mount check and route dispatch](../audits/2026-12-23/playwright-diagnostics/route-dispatch.md) share a browser call and wake on
