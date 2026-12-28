@@ -255,6 +255,10 @@ _ORDINARY_FIELDS = frozenset(
         " operation producer engine_type method dispatch children ok detail text"
         " expected scenario_title display_name statement claim_statements path schema"
         " capabilities requirements risk owner url"
+        " v worker event_id seq ts weakenings soft fingerprint error assertion_id"
+        " oracle_kind outcome actual source diff observation browser_context pattern"
+        " content_type size request response role attempts action protocol custom_drop"
+        " offline sockets dropped delivered drain_ms"
     ).split()
     if not _sensitive_key(key, DEFAULT_POLICY)
 )

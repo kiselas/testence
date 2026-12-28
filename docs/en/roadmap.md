@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-484 · Faster failure history
+
+[32 histories](../audits/2026-12-23/playwright-diagnostics/history-decoder.md) matched byte for byte. Building them took 10.6%
+less time on two large journals and 15.0% less on NextDish. The strict
+reader also rejects floating-point overflow. Next measure duplicate
+text sanitization within one history while retaining all redaction rules.
+
 ## S8-483 · Settling during failure capture
 
 [Measure the pack's settle call directly](../audits/2026-12-23/playwright-diagnostics/pack-settle.md) and distinguish its

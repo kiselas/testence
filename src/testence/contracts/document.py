@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 from importlib.resources import files
 from pathlib import Path
+from threading import local
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -20,16 +22,39 @@ DEFAULT_MAX_BYTES = 1024 * 1024
 
 
 def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise DocumentError(f"duplicate JSON object key: {key!r}")
-        result[key] = value
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        # Preserve the first duplicate's diagnostic, including escaped keys.
+        seen: set[str] = set()
+        for key, _ in pairs:
+            if key in seen:
+                raise DocumentError(f"duplicate JSON object key: {key!r}")
+            seen.add(key)
     return result
 
 
 def _constant(value: str) -> None:
     raise DocumentError(f"non-finite JSON number is not supported: {value}")
+
+
+def _finite_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        # A legal exponent can overflow without invoking parse_constant.
+        raise DocumentError("non-finite JSON number is not supported")
+    return value
+
+
+class _Reader(local):
+    """Reuse the strict scanner across ledger lines, never across threads."""
+
+    def __init__(self) -> None:
+        self.decoder = json.JSONDecoder(
+            object_pairs_hook=_object, parse_constant=_constant, parse_float=_finite_float
+        )
+
+
+_reader = _Reader()
 
 
 def loads_document(raw: bytes, *, max_bytes: int = DEFAULT_MAX_BYTES) -> Any:
@@ -40,7 +65,9 @@ def loads_document(raw: bytes, *, max_bytes: int = DEFAULT_MAX_BYTES) -> Any:
     except UnicodeDecodeError as exc:
         raise DocumentError(f"JSON document is not UTF-8: {exc}") from exc
     try:
-        return json.loads(text, object_pairs_hook=_object, parse_constant=_constant)
+        if text.startswith("\ufeff"):
+            raise json.JSONDecodeError("Unexpected UTF-8 BOM (decode using utf-8-sig)", text, 0)
+        return _reader.decoder.decode(text)
     except json.JSONDecodeError as exc:
         raise DocumentError(f"invalid JSON: {exc}") from exc
 
