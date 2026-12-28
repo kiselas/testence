@@ -653,6 +653,20 @@ def _resolve_contract(
     )
 
 
+def _fail_worker_collection(item: pytest.Item, items: list[pytest.Item], message: str) -> None:
+    # UsageError still sends xdist a nonempty collection from pytest's finally
+    # block. Report the failure before the scheduler receives any runnable IDs.
+    item.config.hook.pytest_collectreport(
+        report=pytest.CollectReport(
+            nodeid=item.nodeid,
+            outcome="failed",
+            longrepr=f"{message} Aborted collection of {len(items)} items.",
+            result=[],
+        )
+    )
+    items.clear()
+
+
 class _LongestFirst:
     """Orders a worker's collection by the controller's durations, after every other
     plugin has filtered it. Every worker gets the same durations and sorts stably, so
@@ -672,19 +686,11 @@ class _LongestFirst:
             for item in items:
                 if not xdist_groups(item):
                     continue
-                # Raising UsageError here still sends xdist a nonempty collection
-                # in pytest's finally block. Report a failed collection instead
-                # and give the controller no runnable items on any worker.
-                item.config.hook.pytest_collectreport(
-                    report=pytest.CollectReport(
-                        nodeid=item.nodeid,
-                        outcome="failed",
-                        longrepr="--testence-schedule balanced requires --dist loadgroup "
-                        f"for xdist_group tests. Aborted collection of {len(items)} items.",
-                        result=[],
-                    )
+                _fail_worker_collection(
+                    item,
+                    items,
+                    "--testence-schedule balanced requires --dist loadgroup for xdist_group tests.",
                 )
-                items.clear()
                 return
         items[:] = longest_first(
             items,
@@ -724,7 +730,11 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
                 "parameters": parameters,
             }
         except ContractError as exc:
-            raise pytest.UsageError(f"{_test_id(item)}: invalid Testence contract: {exc}") from exc
+            message = f"{_test_id(item)}: invalid Testence contract: {exc}"
+            if _xdist_worker(config):
+                _fail_worker_collection(item, items, message)
+                return
+            raise pytest.UsageError(message) from exc
     _warn_about_allure_identity(config, items)
     _apply_testplan(config, items)
 

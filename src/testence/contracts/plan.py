@@ -18,6 +18,8 @@ from ._validation import (
     string_list,
     text,
 )
+from .document import DocumentError
+from .document import _object as _unique_keys
 
 PLAN_SCHEMA = "testence/planspec/2"
 LEGACY_PLAN_SCHEMA = "testence/planspec/1"
@@ -357,7 +359,11 @@ def load_plan(path: Path | str) -> PlanSpec:
             )
         body = matches[0].group("body")
     try:
-        document = json.loads(body)
+        # A second "actions" or "required" member can silently erase a UI
+        # obligation before either collection or review sees the parsed plan.
+        document = json.loads(body, object_pairs_hook=_unique_keys)
+    except DocumentError as exc:
+        raise ContractError(f"invalid PlanSpec JSON in {source}: {exc}") from exc
     except json.JSONDecodeError as exc:
         raise ContractError(
             f"invalid PlanSpec JSON in {source}: line {exc.lineno}, column {exc.colno}: {exc.msg}"
