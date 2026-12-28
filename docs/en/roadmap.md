@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-493 · HTML report data preparation
+
+[Loading, redaction and script serialization](../audits/2026-12-23/playwright-diagnostics/report-json.md) took 6.29 s
+instead of 16.02 s across six NextDish runs and 7.03 s instead of
+7.48 s across two 1,000-case runs. All 13 archives retained the same
+JSON and attempt outcomes. Next check simultaneous warnings for an
+incomplete run and a change to the application under test.
+
 ## S8-492 · Repeated evidence values
 
 [Across 96,988 archived events](../audits/2026-12-23/playwright-diagnostics/redaction-scalars.md) reapplying redaction took

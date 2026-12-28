@@ -239,8 +239,12 @@ for (const events of byTest.values()) {
 # end a line in older JavaScript. Console messages, URLs and page text all reach the
 # events, so each of these is written as its JSON escape, which parses back to the
 # same string.
-_SCRIPT_SAFE = str.maketrans(
-    {"<": "\\u003c", ">": "\\u003e", "&": "\\u0026", " ": "\\u2028", " ": "\\u2029"}
+_SCRIPT_ESCAPES = (
+    ("<", r"\u003c"),
+    (">", r"\u003e"),
+    ("&", r"\u0026"),
+    ("\u2028", r"\u2028"),
+    ("\u2029", r"\u2029"),
 )
 
 
@@ -248,7 +252,15 @@ _PLACEHOLDER = re.compile("__RUN_ID__|__EVENTS__")
 
 
 def _script_json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False).translate(_SCRIPT_SAFE)
+    # Literal scans avoid a translation-table lookup at every Unicode
+    # character. None of the replacements contains another trigger.
+    text = json.dumps(value, ensure_ascii=False)
+    for character, escape in _SCRIPT_ESCAPES:
+        # A failed search is cheaper than counting matches for an expanding
+        # replacement across a large ledger with no special characters.
+        if character in text:
+            text = text.replace(character, escape)
+    return text
 
 
 def render_report(run_dir: Path, out: Path) -> Path:
