@@ -1890,6 +1890,8 @@ class Actions:
         else:
             fragment, verb, predicate = request, method, None
         validate_network_wait("expect_request", fragment, verb, timeout_ms)
+        if isinstance(request, RequestExpectation):
+            request._check_capture(engine)
         if verb is not None:
             verb = verb.upper()
         label = f"{verb + ' ' if verb else ''}{fragment}"

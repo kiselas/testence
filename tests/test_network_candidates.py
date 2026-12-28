@@ -27,7 +27,9 @@ def post(**changes):
 
 def engine():
     instance = PlaywrightCdpEngine()
-    instance._page = SimpleNamespace(wait_for_timeout=Mock(side_effect=AssertionError))
+    instance._page = Mock(
+        spec_set=["wait_for_timeout"], wait_for_timeout=Mock(side_effect=AssertionError)
+    )
     return instance
 
 
@@ -166,18 +168,20 @@ def test_read_only_methods_cannot_be_mutation_expectations(verb):
 
 @pytest.mark.parametrize("mark", [None, -1, True])
 @pytest.mark.parametrize("api", ["legacy", "state", "block"])
-def test_invalid_adapter_mark_prevents_the_click(mark, api):
+def test_invalid_adapter_mark_prevents_the_click(monkeypatch, mark, api):
     instance = engine()
+    instance.capture_network_bodies = api == "state"
     instance.net_mark = Mock(return_value=mark)
     owner = Actions(instance, Mock(), "case")
-    owner.click = Mock(side_effect=AssertionError)
+    click = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(owner, "click", click)
     view = Mock(side_effect=AssertionError)
     with pytest.raises(
         StepFailed if api == "block" else OracleInconclusive, match="network capture position"
     ):
         if api == "block":
             with owner.expect_request(PATH):
-                owner.click()
+                click()
         elif api == "legacy":
             save_and_verify(
                 owner, object(), name="save", expect_request=PATH, ui_view=view, api_view=view
@@ -193,7 +197,7 @@ def test_invalid_adapter_mark_prevents_the_click(mark, api):
                 assertion_id="a.saved",
                 claim_id="c.saved",
             )
-    owner.click.assert_not_called()
+    click.assert_not_called()
     view.assert_not_called()
 
 
@@ -271,6 +275,7 @@ def test_block_never_publishes_invalid_responses(defect):
 @pytest.mark.parametrize("defect", ["ignored", "other", "changed"])
 def test_adapter_must_return_the_record_accepted_by_the_structured_filter(defect):
     instance = engine()
+    instance.capture_network_bodies = True
     accepted = post(request_body='{"operationName":"Save"}')
     other = post(request_body='{"operationName":"Preview"}')
 

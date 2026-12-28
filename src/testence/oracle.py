@@ -193,6 +193,23 @@ class RequestExpectation:
             if re.search(r"~(?![01])", self.correlation_path):
                 raise ValueError("invalid JSON Pointer escape in correlation_path")
 
+    def _check_capture(self, engine: Any, *, response_required: bool = False) -> None:
+        # A plain correlation ID can also match a query parameter. A custom
+        # predicate or an adapter without a policy must be judged at runtime.
+        if self.graphql_operation is not None or self.correlation_path is not None:
+            required = "request JSON"
+        elif response_required:
+            required = "response JSON"
+        else:
+            return
+        blocker = getattr(engine, "network_body_blocker", None)
+        if isinstance(blocker, str) and blocker in (
+            "network_bodies",
+            "body_cap_bytes",
+            "body_content_types",
+        ):
+            raise ValueError(f"capture_policy.{blocker} prevents capture of required {required}")
+
     def matches(self, record: NetRecord) -> bool:
         return self._matches(record, _request_json)
 
@@ -1087,6 +1104,8 @@ def _verify_mutation(
     validate_network_wait("mutation", request.path, request.method, request_timeout_ms)
     if isinstance(expected, ExpectedState):
         _check_observation_window(expected, deadline_ms, poll_ms)
+    if not deletion:
+        request._check_capture(actions.engine, response_required=True)
     state = (
         expected
         if isinstance(expected, ExpectedState)

@@ -1,5 +1,6 @@
 """Keep a single truthful wait and refuse absence or uniqueness after record loss."""
 
+from collections.abc import Callable
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -36,12 +37,15 @@ class Request:
 
 
 def tapped(**options):
-    handlers = {}
+    handlers: dict[str, Callable[..., None]] = {}
     engine = PlaywrightCdpEngine(**options)
-    engine._page = SimpleNamespace(
-        on=handlers.__setitem__, wait_for_timeout=Mock(side_effect=AssertionError)
+    page = Mock(
+        spec_set=["on", "wait_for_timeout"],
+        on=handlers.__setitem__,
+        wait_for_timeout=Mock(side_effect=AssertionError),
     )
-    engine._attach_taps(engine._page)
+    engine._page = page
+    engine._attach_taps(page)
     return engine, handlers
 
 
@@ -189,7 +193,7 @@ def test_later_window_excludes_a_drop_only_after_the_position_advances(monkeypat
 
 @pytest.mark.parametrize("kept", [0, 1])
 def test_save_cannot_claim_no_mutation_or_unique_mutation_after_a_drop(monkeypatch, kept):
-    engine, handlers = tapped()
+    engine, handlers = tapped(capture_network_bodies=True)
     monkeypatch.setattr(playwright_cdp, "_TAP_RECORD_CAP", kept)
 
     def click(*args, **kwargs):
@@ -234,6 +238,7 @@ def test_reviewed_persistence_does_not_issue_a_write_link_after_loss(when):
         engine._last_network_drop = 1
     engine.wait_for_response = finish
     guard = tracker.begin("save", engine, writer, "case", pending_ms=100)
+    assert guard is not None
     assert "incomplete network capture" in guard.error
     writer.emit.assert_not_called()
 
@@ -260,7 +265,7 @@ def test_an_adapter_cannot_substitute_a_different_response(case):
 
 
 def test_save_parses_response_once_and_still_reads_fresh_state():
-    engine, _ = tapped()
+    engine, _ = tapped(capture_network_bodies=True)
     record = post()
     record.json_body = Mock(wraps=record.json_body)
     owner = actions(engine, lambda *args, **kwargs: engine._net.append(record))
@@ -301,7 +306,7 @@ def test_same_old_views_cannot_rescue_an_unfinished_or_rejected_legacy_save(stat
 
 
 def test_timeout_diagnosis_keeps_the_graphql_operation_and_never_repolls():
-    engine, _ = tapped()
+    engine, _ = tapped(capture_network_bodies=True)
     engine.wait_for_response = Mock(return_value=None)
     engine.wait_for_request = Mock(side_effect=AssertionError)
     owner = Actions(engine, Mock(), "case")
@@ -319,9 +324,9 @@ def test_incomplete_capture_reaches_the_digest_but_never_yields_an_oracle(monkey
         engine._net.append(post())
     engine._last_network_drop = kept
     writer = Mock()
-    item = SimpleNamespace(stash={pytest_plugin._ENGINE_KEY: engine})
+    item = Mock(spec_set=["stash"], stash={pytest_plugin._ENGINE_KEY: engine})
     monkeypatch.setattr(pytest_plugin, "_test_id", lambda _: "case")
-    pytest_plugin._record_net(item, SimpleNamespace(writer=writer))
+    pytest_plugin._record_net(item, Mock(spec_set=["writer"], writer=writer))
     writer.emit.assert_called_once()
     event = {"kind": "net", **writer.emit.call_args.kwargs}
     assert event["capture_incomplete"] is True and len(event["mutations"]) == kept

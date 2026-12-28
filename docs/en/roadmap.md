@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-517 · Detect impossible capture before a write
+
+[Playwright capture policy](../audits/2026-12-23/playwright-diagnostics/capture-preflight.md) now prevents an action when its required
+JSON cannot be captured. Run the 36 controls on the lab host. None of the
+six NextDish archives exercised the response wait. Return to S8-508 for
+navigation through visible confirmation.
+
 ## S8-516 · Match a specific request field
 
 [Request identity](../audits/2026-12-23/playwright-diagnostics/network-identity.md) supports an explicit `correlation_path`.

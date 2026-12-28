@@ -3096,6 +3096,17 @@ class PlaywrightCdpEngine(Engine):
                     return False
                 page.wait_for_timeout(min(_POLL_MS, remaining))
 
+    @property
+    def network_body_blocker(self) -> str | None:
+        """Report a policy that rules out every nonempty body before an action."""
+        if not self.capture_network_bodies:
+            return "network_bodies"
+        if self.body_cap_bytes == 0:
+            return "body_cap_bytes"
+        if not self.admitted_body_content_types:
+            return "body_content_types"
+        return None
+
     def net_mark(self) -> int:
         return len(self._net)
 

@@ -195,7 +195,7 @@ def test_invalid_utf8_cannot_turn_into_a_matching_replacement_character():
 
 
 def test_action_block_skips_foreign_operation_and_matches_the_right_record(monkeypatch):
-    engine = PlaywrightCdpEngine()
+    engine = PlaywrightCdpEngine(capture_network_bodies=True)
     page = Mock()
     monkeypatch.setattr(engine, "_page", page)
     correct = post()
@@ -208,7 +208,7 @@ def test_action_block_skips_foreign_operation_and_matches_the_right_record(monke
 
 @pytest.mark.parametrize("reply", AMBIGUOUS)
 def test_ambiguous_mutation_response_cannot_choose_the_fresh_read(monkeypatch, reply):
-    engine = PlaywrightCdpEngine()
+    engine = PlaywrightCdpEngine(capture_network_bodies=True)
     monkeypatch.setattr(engine, "_page", Mock())
     owner = SimpleNamespace(
         engine=engine,
@@ -236,7 +236,7 @@ def test_ambiguous_mutation_response_cannot_choose_the_fresh_read(monkeypatch, r
 
 
 def test_request_field_cannot_replace_the_fresh_read(monkeypatch):
-    engine = PlaywrightCdpEngine()
+    engine = PlaywrightCdpEngine(capture_network_bodies=True)
     monkeypatch.setattr(engine, "_page", Mock())
     owner = SimpleNamespace(
         engine=engine,

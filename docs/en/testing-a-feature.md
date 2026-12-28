@@ -367,6 +367,15 @@ with ex.expect_request(save) as sent:
     ex.click(SAVE_BUTTON)
 ```
 
+With the Playwright engine, `graphql_operation` and `correlation_path`
+require request JSON. `save_and_verify_state` also needs response JSON,
+even for a fixed expected state. If capture is off, the byte limit is zero
+or the media type list is empty, Testence raises `ValueError` before the
+action and names the blocking `capture_policy` setting. It never turns
+capture on for you. A nonempty policy cannot guarantee a particular body
+will be recorded. A method and path, a query parameter alone or the
+dedicated DELETE 204 checks can still work without bodies.
+
 `correlation_path` also accepts `/variables/input/runMarker`. A missing
 field, a different field, an echoed response value or a URL parameter
 cannot satisfy that path. Without a path, Testence looks for a string in
