@@ -148,3 +148,77 @@ def test_report_counts_variants_once_and_shows_all_attempts(report_page, tmp_pat
     ]
     assert "RERUN" not in cards.last.locator("summary").inner_text()
     assert cards.last.locator("summary .chip").first.inner_text() == final_status.upper()
+
+
+@pytest.mark.parametrize("field", ["project_id", "case_id", "variant_id", "attempt_id"])
+def test_worker_reuse_keeps_interleaved_evidence_separate(report_page, tmp_path, field):
+    left: dict[str, Any] = dict(
+        test="menu", project_id="shop", case_id="open", variant_id="a", attempt_id="first"
+    )
+    right = {**left, field: "other"}
+    events = [
+        dict(left, kind="test.start", worker="w1", nodeid="first card"),
+        dict(right, kind="test.start", worker="w2", nodeid="second card"),
+        dict(left, kind="step.start", worker="w1", step="s1", intent="left step"),
+        dict(right, kind="step.start", worker="w1", step="s1", intent="right step"),
+        dict(left, kind="step.end", worker="w2", step="s1", status="ok", duration_ms=12),
+        dict(right, kind="step.end", worker="w1", step="s1", status="fail", duration_ms=30),
+        dict(left, kind="oracle", worker="w2", name="stored value", ok=True),
+        dict(right, kind="oracle", worker="w1", name="updated value", ok=False),
+        dict(left, kind="test.end", worker="w1", status="passed"),
+        dict(right, kind="test.end", worker="w2", status="failed"),
+    ]
+    path = html._render_reconciled(events, tmp_path, tmp_path / "interleaved.html")
+    report_page.goto(path.as_uri())
+    cards = report_page.locator("#tests details")
+    assert cards.locator(".tname").all_text_contents() == ["first card", "second card"]
+    assert cards.first.get_attribute("open") is None
+    assert cards.last.locator("td.ms").is_visible()
+    assert cards.last.locator("td.ms").inner_text() == "30 ms"
+    assert cards.last.locator("td:first-child").all_inner_texts() == [
+        "right step",
+        "oracle: updated value",
+    ]
+    # The complete evidence stays in the document even before opening the card.
+    assert cards.first.locator("td:first-child").all_text_contents() == [
+        "left step",
+        "oracle: stored value",
+    ]
+    cards.first.locator("summary").press("Enter")
+    assert cards.first.locator("td.ms").is_visible()
+    assert cards.first.locator("td.ms").inner_text() == "12 ms"
+    assert cards.first.locator(".oracle-diff").inner_text() == "matched"
+    report_page.emulate_media(media="print")
+    assert cards.locator("td.ms").all_text_contents() == ["12 ms", "30 ms"]
+
+
+def test_legacy_report_keeps_first_records_and_step_end_order(report_page, tmp_path):
+    events: list[dict[str, Any]] = [
+        dict(kind="test.start", test="one", nodeid="first name"),
+        dict(kind="step.start", test="one", step="s1", intent="old intent"),
+        dict(kind="step.start", test="two", step="s1", intent="unrelated"),
+        dict(kind="step.start", test="one", step="s1", intent="last intent"),
+        dict(kind="step.end", test="one", step="s2", status="fail", duration_ms=5),
+        dict(kind="step.end", test="one", step="s1", status="ok", duration_ms=7),
+        dict(kind="oracle", test="one", name="first", plan={"id": "original"}, ok=False),
+        dict(kind="oracle", test="one", name="second", plan={"id": "later"}, ok=True),
+        dict(kind="pack", test="one", dir="first-pack"),
+        dict(kind="pack", test="one", dir="other-pack"),
+        dict(kind="test.end", test="one", status="failed"),
+        dict(kind="test.end", test="one", status="passed"),
+    ]
+    path = html._render_reconciled(events, tmp_path, tmp_path / "legacy.html")
+    report_page.goto(path.as_uri())
+    cards = report_page.locator("#tests details")
+    assert cards.locator(".tname").all_inner_texts() == ["first name", "two"]
+    assert cards.first.locator("summary .chip").first.inner_text() == "FAILED"
+    assert cards.first.locator(".trace code").inner_text() == "original"
+    assert cards.first.locator(".pack code").inner_text() == "first-pack"
+    assert cards.first.locator("td:first-child").all_text_contents() == [
+        "",
+        "last intent",
+        "oracle: first",
+        "oracle: second",
+    ]
+    assert cards.first.locator("td.ms").all_inner_texts() == ["5 ms", "7 ms"]
+    assert cards.last.locator("td").count() == 0

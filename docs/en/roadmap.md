@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-495 · Prepare report cards in one pass
+
+[Replaying 90 saved ledgers](../audits/2026-12-23/playwright-diagnostics/report-index.md) preserved event references and order
+across 2,474 cards. Data preparation in Node took 33.18 ms versus 72.30 ms
+total for two thousand-case runs, and 34.53 ms versus 60.13 ms for six
+NextDish runs. Measure time to the first interactive failed card and markup
+parsing in Chromium next. Pytest execution time remains outside this sample.
+
 ## S8-494 · Reruns and report warnings
 
 [90 archives](../audits/2026-12-23/playwright-diagnostics/report-warnings.md) contain 2,348 final outcomes and 126 earlier

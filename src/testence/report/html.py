@@ -105,16 +105,35 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g,
   c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const byTest = new Map();
 let runStart = null, runEnd = null, targetStart = null, targetEnd = null;
+const lastByWorker = new Map();
 for (const e of EVENTS) {
   if (e.kind === "run.start") runStart = e;
   else if (e.kind === "run.end") runEnd = e;
   else if (e.kind === "target.info") { if (e.phase === "end") targetEnd = e; else targetStart = e; }
   else if (e.test) {
-    const identity = [e.project_id, e.case_id, e.variant_id, e.attempt_id];
-    // Keep an arbitrary legacy name distinct from a structured attempt.
-    const key = identity.every(Boolean) ? JSON.stringify(identity) : JSON.stringify([e.test]);
-    if (!byTest.has(key)) byTest.set(key, []);
-    byTest.get(key).push(e);
+    // Interleaved workers usually resume the same attempt. The worker
+    // only selects a candidate. The full identity still decides membership.
+    let card = lastByWorker.get(e.worker);
+    const previous = card?.first;
+    if (!previous || previous.test !== e.test || previous.project_id !== e.project_id ||
+        previous.case_id !== e.case_id || previous.variant_id !== e.variant_id ||
+        previous.attempt_id !== e.attempt_id) {
+      const identity = [e.project_id, e.case_id, e.variant_id, e.attempt_id];
+      // Keep an arbitrary legacy name distinct from a structured attempt.
+      const key = identity.every(Boolean) ? JSON.stringify(identity) : JSON.stringify([e.test]);
+      card = byTest.get(key);
+      if (!card) {
+        card = { first: e, starts: new Map(), steps: [], oracle: [] };
+        byTest.set(key, card);
+      }
+      lastByWorker.set(e.worker, card);
+    }
+    if (e.kind === "step.start") card.starts.set(e.step, e);
+    else if (e.kind === "step.end") card.steps.push(e);
+    else if (e.kind === "oracle") card.oracle.push(e);
+    else if (e.kind === "pack") card.pack ??= e;
+    else if (e.kind === "test.end") card.end ??= e;
+    if (e.plan?.id) card.contract ??= e;
   }
 }
 function targetText(record) {
@@ -164,18 +183,11 @@ const stats = [
 document.getElementById("summary").innerHTML = stats.map(([label, value]) =>
   `<div class="stat"><b>${esc(value)}</b><span>${esc(label)}</span></div>`).join("");
 const container = document.getElementById("tests");
-for (const events of byTest.values()) {
-  const end = events.find(e => e.kind === "test.end");
+for (const { first, end, steps, starts, pack, contract, oracle } of byTest.values()) {
   const status = end?.status === "pass" ? "passed" : (end?.status ?? "not_run");
   const assurance = end?.assurance ?? "unverified";
   const failed = ["fail", "failed", "broken", "aborted"].includes(status);
   const chip = failed ? "fail" : (status === "passed" ? "pass" : "skip");
-  const steps = events.filter(e => e.kind === "step.end");
-  const starts = new Map(events.filter(e => e.kind === "step.start")
-                               .map(e => [e.step, e]));
-  const pack = events.find(e => e.kind === "pack");
-  const contract = events.find(e => e.plan?.id);
-  const oracle = events.filter(e => e.kind === "oracle");
   const rows = steps.map(s => {
     const st = starts.get(s.step) || {};
     return `<tr class="${s.status === "fail" ? "fail" : ""}">
@@ -222,7 +234,7 @@ for (const events of byTest.values()) {
         ${end?.rerun === true ? '<span class="chip skip">RERUN</span>' : ""}
         <span class="chip ${assurance === "verified" ? "pass" : (assurance === "violated" ? "fail" : "skip")}">
           ${esc(assurance.toUpperCase())}</span>
-        <span class="tname">${esc(end?.nodeid ?? events[0]?.nodeid ?? events[0]?.test)}</span>
+        <span class="tname">${esc(end?.nodeid ?? first.nodeid ?? first.test)}</span>
         <span class="tdur">${seconds(end?.duration_ms)}</span>
       </summary>
       ${traceHtml}
