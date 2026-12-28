@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-500 · Verify worker completion before merging
+
+[Review of 181 archives](../audits/2026-12-23/playwright-diagnostics/xdist-boundaries.md) found two false passes.
+Check boundaries, ownership and sequence in physical xdist order.
+Next compare an integrated scan against this separate in-memory pass.
+Preserve all five new diagnostics and every confirmed crash outcome.
+
 ## S8-499 · Consistent shared xdist collections
 
 [Among 181 archives](../audits/2026-12-23/playwright-diagnostics/shared-inventory.md) one previously successful run declared three

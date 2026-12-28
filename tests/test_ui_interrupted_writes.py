@@ -70,6 +70,10 @@ def test_missing_start_respects_distinct_plans_with_shared_ids(observed, collisi
         )
     )
     primary, other = ui_plan_errors_batch(run, [first, second])
+    # Loss of the entire shard also invalidates the run for both plans.
+    # Check that separately from attribution of individual missing attempts.
+    assert primary[-1] == other[-1] == "run: inconsistent shared xdist collections (load_workers)"
+    primary, other = primary[:-1], other[:-1]
     if collision:
         for errors in (primary, other):
             assert any("ambiguous UI plan" in e for e in errors)

@@ -39,6 +39,17 @@ reconciles collection inventory with terminal events and exposes one logical
 `run.end`. A started case without a terminal becomes `aborted`; a selected case that
 was never started becomes `not_run`.
 
+When a run start or collection declares xdist, validate the original
+files before merging by time. Each file has one initial `run.start`,
+one final `run.end`, the worker named by the file, and consecutive
+`seq` and `worker:seq` event IDs starting at 1. Only a controller
+`worker.crash` naming that worker can explain an absent worker end.
+Missing or misplaced boundaries, a wrong owner or a gap make the run
+`incomplete` even with matching file digests. The diagnostics are
+`xdist_start`, `xdist_end`, `xdist_owner` and `xdist_sequence`.
+The logical projection stores one consolidated end and cannot repeat
+these file checks.
+
 In xdist `load`, `loadscope`, `loadfile`, `loadgroup` and `worksteal`,
 compare the ordered project, case, variant and node IDs in every worker's
 collection. Each occurrence requires one final outcome across the shared

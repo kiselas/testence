@@ -37,6 +37,8 @@ class _Snapshot:
     size: int
     digest: str
     stamp: tuple[int, ...]
+    records: range
+    distributed: bool
     completion: dict[str, Any] | None = None
     collection: dict[str, Any] | None = None
 
@@ -93,12 +95,15 @@ def _read_shard(
     issues.extend(path_issues)
     worker_shard = path.name != "run.jsonl"
     completion = collection = None
+    distributed = False
     for index, document in enumerate(parsed, start=1):
         try:
             event = _adapt_parsed_event(document)
         except (TypeError, ValueError, OverflowError) as exc:
             raise LedgerIntegrityError(f"{path.name}: event {index}: {exc}") from exc
         kind = event.get("kind")
+        if kind in ("run.start", "collection.end") and event.get("xdist_dist"):
+            distributed = True
         if not worker_shard:
             # The writer checkpoints the last physical controller records.
             # A worker's end or an earlier timestamp cannot supersede them.
@@ -113,7 +118,74 @@ def _read_shard(
                 )
             )
         events.append(event)
-    return _Snapshot(size, digest, stamp, completion, collection)
+    records = range(len(events) - len(parsed), len(events))
+    return _Snapshot(size, digest, stamp, records, distributed, completion, collection)
+
+
+def _shard_issues(
+    events: list[dict[str, Any]], snapshots: dict[str, _Snapshot], *, pytest_shards: bool
+) -> list[IntegrityIssue]:
+    """Validate physical records before clock ordering and run.end consolidation."""
+    distributed = any(s.distributed for s in snapshots.values())
+    if not distributed and not pytest_shards:
+        return []
+    issues = []
+    crashed: set[str] = set()
+    if distributed and "run.jsonl" not in snapshots:
+        issues.append(IntegrityIssue("xdist_start", "missing xdist controller ledger"))
+    # ledger_paths puts the controller first. No worker can excuse a missing
+    # end by recording its own crash, even if it claims the controller ID.
+    for name, snapshot in snapshots.items():
+        controller = name == "run.jsonl"
+        worker = "controller" if controller else Path(name).stem[4:]
+        wrong_owner = not controller and worker == "controller"
+        gap = False
+        start = end = None
+        for index, position in enumerate(snapshot.records, 1):
+            event = events[position]
+            if event.get("worker") != worker:
+                wrong_owner = True
+            if not distributed:
+                continue
+            if event.get("seq") != index or event["event_id"] != f"{worker}:{index}":
+                gap = True
+            kind = event.get("kind")
+            if kind == "run.start":
+                start = index == 1 and not event.get("synthetic") and "source_schema" not in event
+            elif kind == "run.end":
+                end = (
+                    end is None
+                    and index == len(snapshot.records)
+                    and not event.get("synthetic")
+                    and "source_schema" not in event
+                )
+            elif controller and kind == "worker.crash":
+                target = event.get("crashed_worker")
+                if (
+                    start
+                    and end is None
+                    and event.get("worker") == "controller"
+                    and isinstance(target, str)
+                    and target.strip()
+                    and not event.get("synthetic")
+                    and "source_schema" not in event
+                ):
+                    crashed.add(target)
+        if wrong_owner:
+            if pytest_shards:
+                raise LedgerIntegrityError("worker does not match ledger")
+            issues.append(IntegrityIssue("xdist_owner", "worker does not match ledger", name))
+        if not distributed:
+            continue
+        if gap:
+            issues.append(
+                IntegrityIssue("xdist_sequence", "invalid xdist record sequence or ID", name)
+            )
+        if not start:
+            issues.append(IntegrityIssue("xdist_start", "expected one initial run.start", name))
+        if end is False or (end is None and (controller or worker not in crashed)):
+            issues.append(IntegrityIssue("xdist_end", "expected one final run.end", name))
+    return issues
 
 
 @dataclass(frozen=True)
@@ -499,18 +571,14 @@ def _read_ledgers(
     snapshots = {}
     for path in paths:
         try:
-            offset = len(events)
+            if path.name in snapshots:
+                raise LedgerIntegrityError("duplicate resolved ledger name")
             snapshots[path.name] = _read_shard(path, events, issues, serial=serial)
-            if pytest_shards:
-                worker = "controller" if path.name == "run.jsonl" else path.stem[4:]
-                if path.name == "run-controller.jsonl" or any(
-                    events[i].get("worker") != worker for i in range(offset, len(events))
-                ):
-                    raise LedgerIntegrityError("worker does not match ledger")
         except FileNotFoundError:
             # The inventory was already captured. Preserve the remaining
             # shards for diagnosis and mark the run incomplete below.
             continue
+    issues.extend(_shard_issues(events, snapshots, pytest_shards=pytest_shards))
     # Concurrent workers normally interleave, so keep the full merge there.
     event_issues, ids = _event_issues(
         events,

@@ -215,6 +215,19 @@ def test_each_integrity_is_not_hidden_by_all_visible_results(project, real, code
     assert ui_plan_errors(run, approved) == [missing]
 
 
+def test_damaged_xdist_files_block_direct_review_after_visible_success(project, real):
+    run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
+    approved = load_plan(project / "approved.json")
+    assert not ui_plan_errors(run, approved)
+    run.integrity_errors = [
+        {"code": code, "error": "private text", "path": "private file"}
+        for code in ("xdist_sequence", "xdist_end", "xdist_end", "xdist_private")
+    ]
+    assert ui_plan_errors(run, approved) == [
+        "run: invalid xdist ledgers (xdist_end, xdist_sequence, other)"
+    ]
+
+
 def test_shared_collection_drift_blocks_ui_review_after_visible_success(project, real):
     run = LoadedRun.from_events(load_run(Path(real["run_dir"])))
     approved = load_plan(project / "approved.json")

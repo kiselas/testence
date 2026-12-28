@@ -518,6 +518,7 @@ _LOAD_ERRORS = {
     "load_unexpected",
     "load_identity",
 }
+_XDIST_ERRORS = {"xdist_start", "xdist_end", "xdist_owner", "xdist_sequence"}
 _RETRY_ERRORS = {"retry_count", "invalid_retry", "incomplete_retry"}
 
 
@@ -533,12 +534,17 @@ def _run_evidence_issues(run: LoadedRun) -> list[str]:
     shared = sorted(_LOAD_ERRORS & observed)
     if any(code.startswith("load_") and code not in _LOAD_ERRORS for code in observed):
         shared.append("other")
+    shards = sorted(_XDIST_ERRORS & observed)
+    if any(code.startswith("xdist_") and code not in _XDIST_ERRORS for code in observed):
+        shards.append("other")
     retries = sorted(_RETRY_ERRORS & observed)
     errors = []
     if each:
         errors.append(f"run: incomplete xdist each worker evidence ({', '.join(each)})")
     if shared:
         errors.append(f"run: inconsistent shared xdist collections ({', '.join(shared)})")
+    if shards:
+        errors.append(f"run: invalid xdist ledgers ({', '.join(shards)})")
     if retries:
         errors.append(f"run: inconsistent pytest retry evidence ({', '.join(retries)})")
     return errors
