@@ -141,7 +141,13 @@ def test_misbound_write_cannot_disappear_in_a_valid_ledger(observed):
     directory, path = observed
     events = load_run(directory)
     ends = [e for e in events if e["kind"] == "test.end"]
-    assert all(e["status"] == "passed" and e["assurance"] == "verified" for e in ends)
+    assert all(e["status"] == "passed" for e in ends)
+    assert {e["test"]: e["assurance"] for e in ends} == {
+        "test_save.py::test_save[normal]": "verified",
+        "test_save.py::test_save[substitute]": "unverified",
+    }
+    bad = next(e for e in ends if e["test"].endswith("[substitute]"))
+    assert "test API request belongs to a different attempt" in bad["assurance_reasons"]
     assert not any(e["kind"] == "ledger.damage" for e in events)
     writes = [e for e in events if e["kind"] == "api.request" and e["method"] == "POST"]
     assert len(writes) == 2 and writes[0]["url"] == writes[1]["url"]
@@ -149,8 +155,11 @@ def test_misbound_write_cannot_disappear_in_a_valid_ledger(observed):
     receipt = evaluate_ci(run_dir=directory, run_id=directory.name, test_exit=0, ui_plan=path)
     assert receipt["final_exit"] == QUALITY_FAILURE_EXIT, receipt["quality"]["errors"]
     errors = receipt["quality"]["errors"]
-    assert len(errors) == 1 and errors[0].endswith(
-        "[substitute]: test API write does not match the active UI attempt"
+    assert sorted(errors) == sorted(
+        [
+            "unverified proof: test_save.py::test_save[substitute]",
+            "test_save.py::test_save[substitute]: test API write does not match the active UI attempt",
+        ]
     )
 
 
