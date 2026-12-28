@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-530 · Button visibility on both sides of the state read
+
+[The extended trial](../audits/2026-12-23/playwright-diagnostics/button-entry.md) targets two commands instead of four on
+ready buttons. Both visibility calls cost 920 ms across 114 checks.
+The combined queries still need measurement. All 96 controls await
+execution. No production change. Next inspect missing engine timings
+when the same operation is absent from both comparison inputs.
+
 ## S8-529 · Track nested steps by active attempt
 
 [All 46,836 step boundaries](../audits/2026-12-23/playwright-diagnostics/profile-stacks.md) retained the same open depths
