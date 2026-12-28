@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-498 · Controller completion and manifest variants
+
+[Across 90 archived runs](../audits/2026-12-23/playwright-diagnostics/manifest-completion.md) all 104,543 source records matched.
+One damaged archive gained a diagnostic for missing controller completion.
+Check completion fields and ordered case identities before merging shards.
+Next examine divergent worker inventories under `load` and missing cases
+with unchanged totals.
+
 ## S8-497 · Saving the run manifest
 
 [Across eight worker ledgers](../audits/2026-12-23/playwright-diagnostics/manifest-checkpoints.md) chunked reads reduced peak traced

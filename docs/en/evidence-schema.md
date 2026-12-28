@@ -78,6 +78,21 @@ Corruption inside a newline-terminated record and unknown schema majors are reje
 because no safe prefix interpretation exists. Legacy `/1` runs without a manifest
 remain readable with unverified assurance.
 
+A complete manifest must include a nonempty `run_status`, an integer or
+null `exit_code` and a dated `completed_at` with a time zone. The reader
+checks the last physical `run.end` in the controller ledger before merging
+workers. Direct writers that omit status or exit code produce `unknown`
+or null respectively. A dated controller clock must match the saved text.
+Older ordering keys without a date still support sorting, but cannot
+corroborate the manifest timestamp.
+
+When the controller records a structured collection, the reader compares
+the ordered project, case, variant and node IDs, including duplicates.
+Later masking can change titles and expectations. An identity that changed
+during masking can no longer be confirmed and raises an integrity issue.
+Worker-only inventories in xdist remain subject to ledger reconciliation.
+The controller manifest does not replace coverage checks against the plan.
+
 For each ledger the reader checks the length and SHA-256 of the bytes it
 parsed against the manifest. The digest includes an unterminated tail, even
 though that tail produces no records. A detected change in the set of ledgers

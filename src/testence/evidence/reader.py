@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from operator import itemgetter
@@ -16,6 +17,7 @@ from testence.assurance import assertion_errors
 from testence.contracts.versions import RUN_MANIFEST_SCHEMA
 from testence.identity import EVIDENCE_SCHEMA, _adapt_parsed_event
 
+from .events import is_count
 from .writer import ledger_paths
 
 
@@ -35,6 +37,8 @@ class _Snapshot:
     size: int
     digest: str
     stamp: tuple[int, ...]
+    completion: dict[str, Any] | None = None
+    collection: dict[str, Any] | None = None
 
 
 def _stamp(path: Path) -> tuple[int, ...]:
@@ -81,26 +85,35 @@ def _read_shard(
     data = path.read_bytes()
     # Bind the full byte sequence (including an ignored tail) to this parse.
     # Reopening after parsing can accidentally authenticate another version.
-    snapshot = _Snapshot(len(data), hashlib.sha256(data).hexdigest(), stamp)
+    size, digest = len(data), hashlib.sha256(data).hexdigest()
     parsed, path_issues = _parse_complete_prefix(path, data)
     if serial and len(parsed) != data.count(b"\n"):
         raise LedgerIntegrityError("serial ledger requires one event per line")
     del data
     issues.extend(path_issues)
     worker_shard = path.name != "run.jsonl"
+    completion = collection = None
     for index, document in enumerate(parsed, start=1):
         try:
             event = _adapt_parsed_event(document)
         except (TypeError, ValueError, OverflowError) as exc:
             raise LedgerIntegrityError(f"{path.name}: event {index}: {exc}") from exc
-        if worker_shard and event.get("kind") in ("worker.handoff", "worker.crash"):
+        kind = event.get("kind")
+        if not worker_shard:
+            # The writer checkpoints the last physical controller records.
+            # A worker's end or an earlier timestamp cannot supersede them.
+            if kind == "run.end":
+                completion = event
+            elif kind == "collection.end":
+                collection = event
+        elif kind in ("worker.handoff", "worker.crash"):
             issues.append(
                 IntegrityIssue(
                     "each_handoff", "controller dispatch event in worker ledger", path.name
                 )
             )
         events.append(event)
-    return snapshot
+    return _Snapshot(size, digest, stamp, completion, collection)
 
 
 @dataclass(frozen=True)
@@ -110,6 +123,109 @@ class _LedgerSummary:
     current_schema: bool
     in_order: bool
     typed_merge: bool
+
+
+_DATE_TIME = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
+    r"(?:\.[0-9]+)?(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
+)
+
+
+def _dated(value: object) -> bool:
+    if not isinstance(value, str) or not _DATE_TIME.fullmatch(value):
+        return False
+    try:
+        # Check calendar and clock ranges independently of Python's version-
+        # dependent support for fractional seconds and the Z suffix.
+        datetime.fromisoformat(value[:19])
+    except ValueError:
+        return False
+    return True
+
+
+def _completion_issues(
+    document: dict[str, Any], controller: _Snapshot | None
+) -> list[IntegrityIssue]:
+    issues = []
+    end = controller.completion if controller else None
+    if end is None:
+        issues.append(
+            IntegrityIssue("manifest_completion", "no controller run.end for complete manifest")
+        )
+    status = document.get("run_status")
+    if (
+        not isinstance(status, str)
+        or not status.strip()
+        or (end is not None and status != (end.get("run_status") or "unknown"))
+    ):
+        issues.append(
+            IntegrityIssue("manifest_run_status", "invalid or conflicting manifest run_status")
+        )
+    code = document.get("exit_code")
+    if (
+        "exit_code" not in document
+        or (code is not None and type(code) is not int)
+        or (
+            end is not None
+            and (type(code) is not type(end.get("exit_code")) or code != end.get("exit_code"))
+        )
+    ):
+        issues.append(
+            IntegrityIssue("manifest_exit_code", "invalid or conflicting manifest exit_code")
+        )
+    completed = document.get("completed_at")
+    # Older imports can use arbitrary ordering keys as event clocks.
+    if not _dated(completed) or (
+        end is not None and completed != end.get("ts") and _dated(end.get("ts"))
+    ):
+        issues.append(
+            IntegrityIssue("manifest_completed_at", "invalid or conflicting manifest completed_at")
+        )
+    return issues
+
+
+def _selection_issue(
+    document: dict[str, Any], controller: _Snapshot | None
+) -> IntegrityIssue | None:
+    collection = controller.collection if controller else None
+    count = document.get("selected_count")
+    if "selected_count" in document and not is_count(count):
+        return IntegrityIssue("manifest_selected_count", "invalid manifest selected_count")
+    cases = document.get("selected")
+    if "selected" in document and (
+        not isinstance(cases, list) or any(not isinstance(case, dict) for case in cases)
+    ):
+        return IntegrityIssue("manifest_selection", "invalid manifest selected cases")
+    # xdist workers can collect without a controller inventory. A direct
+    # writer can also record a count and node IDs without structured cases.
+    if collection is None:
+        if cases is not None and count is not None and len(cases) != count:
+            return IntegrityIssue(
+                "manifest_selected_count", "manifest selection size differs from count"
+            )
+        return None
+    if "selected" in collection and (count is None or not is_count(collection["selected"], count)):
+        return IntegrityIssue("manifest_selected_count", "selection count differs from controller")
+    recorded = collection.get("cases")
+    if recorded is None:
+        return None
+    if not isinstance(recorded, list) or not isinstance(cases, list) or len(recorded) != len(cases):
+        return IntegrityIssue("manifest_selection", "selection size differs from controller")
+    if "selected" in collection and len(cases) != count:
+        return IntegrityIssue(
+            "manifest_selected_count", "manifest selection size differs from count"
+        )
+    # Later secret registration can mask descriptions and expectations.
+    # Compare ordered identities, keeping duplicates and same-name variants.
+    for saved, original in zip(cases, recorded, strict=True):
+        if not isinstance(original, dict) or any(
+            saved.get(key) != original.get(key)
+            for key in ("project_id", "case_id", "variant_id", "nodeid")
+        ):
+            return IntegrityIssue(
+                "manifest_selection", "selection identity differs from controller"
+            )
+    return None
 
 
 def _manifest_issues(
@@ -142,6 +258,11 @@ def _manifest_issues(
     status = document.get("status")
     if status != "complete":
         issues.append(IntegrityIssue("run_not_complete", f"manifest status is {status!r}"))
+    else:
+        controller = snapshots.get("run.jsonl")
+        issues.extend(_completion_issues(document, controller))
+        if selection_issue := _selection_issue(document, controller):
+            issues.append(selection_issue)
 
     run_id = document.get("run_id")
     project_id = document.get("project_id")

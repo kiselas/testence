@@ -154,6 +154,14 @@ def _validated(events: list[Doc], *, chronological: bool = False) -> tuple[_Inve
             or event.get("rerun")
         ):
             raise ComparisonError("damaged, synthetic or repeated execution")
+        if kind == "run.end" and (missing := _missing_fields(event, _END_FIELDS)):
+            # Report missing fields before the reader's appended manifest
+            # damage record can obscure which summary needs repair.
+            message = f"{worker} run.end missing fields: {missing}"
+            collection = next((e for e in shard if e["kind"] == "collection.end"), None)
+            if collection and (missing := _missing_fields(collection, _COLLECTION_FIELDS)):
+                message += f" / collection.end missing fields: {missing}"
+            raise ComparisonError(message)
         shard.append(event)
         if typed_order and type(event.get("ts")) is not str:
             typed_order = False
@@ -170,14 +178,6 @@ def _validated(events: list[Doc], *, chronological: bool = False) -> tuple[_Inve
     reference: list[_Key] = []
     for worker, shard in shards.items():
         first, last = shard[0], shard[-1]
-        if last["kind"] == "run.end" and (missing := _missing_fields(last, _END_FIELDS)):
-            # Older archives can lack both summaries. Inspect the collection
-            # only on this error path so one diagnostic explains both gaps.
-            message = f"{worker} run.end missing fields: {missing}"
-            collection = next((e for e in shard if e["kind"] == "collection.end"), None)
-            if collection and (missing := _missing_fields(collection, _COLLECTION_FIELDS)):
-                message += f" / collection.end missing fields: {missing}"
-            raise ComparisonError(message)
         if (
             first["kind"] != "run.start"
             or first.get("control") is not None
