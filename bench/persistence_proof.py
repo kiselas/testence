@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -12,7 +13,12 @@ from collections import Counter
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
-from session_scale import LoadedRun, LoopbackHTTPServer, evaluate_ci, load_run, write
+if __package__:
+    from . import session_scale as scale
+    from .session_scale import load_run, write
+else:
+    import session_scale as scale
+    from session_scale import load_run, write
 
 VALID = ["reference", "stable", "delayed", "helper"]
 GAPS = [
@@ -138,6 +144,45 @@ PLAN = {
 }
 
 
+def form_html(variant):
+    """Canonical bytes are fixed by the requested case, before the server starts."""
+    html = '<button>Save</button><output data-testid="message">Pending</output>'
+    if variant == "shortcut":
+        return html.replace("Pending", "Saved")
+    url = "/api/save/" + ("neighbour" if variant.startswith("other-write") else variant)
+    mutation = "await fetch(" + json.dumps(url) + ",{method:'POST'});"
+    return (
+        html
+        + "<script>document.querySelector('button').onclick=async()=>{"
+        + mutation * (2 if variant == "twice" else 1)
+        + "document.querySelector('output').textContent='Saved'}</script>"
+    )
+
+
+FORM_OBSERVER = """import json
+from pathlib import Path
+
+import pytest
+
+from save_form_observer import observe_form
+
+DIGESTS = json.loads(Path(__file__).with_name("forms.json").read_bytes())
+
+
+@pytest.fixture(autouse=True)
+def checked_form(ex, variant):
+    yield from observe_form(ex, "/form/" + variant, DIGESTS[variant])
+"""
+
+
+def install_form_checks(out, variants):
+    digests = {v: hashlib.sha256(form_html(v).encode()).hexdigest() for v in variants}
+    write(out / "forms.json", digests)
+    observer = Path(__file__).with_name("session_form.py")
+    (out / "save_form_observer.py").write_bytes(observer.read_bytes())
+    (out / "conftest.py").write_text(FORM_OBSERVER, encoding="utf-8")
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -156,19 +201,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         variant = self.path.split("/")[-1]
         if self.path.startswith("/form/"):
-            html = '<button>Save</button><output data-testid="message">Pending</output>'
-            if variant == "shortcut":
-                self.send(html.replace("Pending", "Saved"), content_type="text/html")
-                return
-            url = "/api/save/" + ("neighbour" if variant.startswith("other-write") else variant)
-            mutation = "await fetch(" + json.dumps(url) + ",{method:'POST'});"
-            self.send(
-                html
-                + "<script>document.querySelector('button').onclick=async()=>{"
-                + mutation * (2 if variant == "twice" else 1)
-                + "document.querySelector('output').textContent='Saved'}</script>",
-                content_type="text/html",
-            )
+            if getattr(self.server, "forms", None) is not None:
+                with self.server.lock:
+                    self.server.forms[variant] += 1
+            self.send(form_html(variant), content_type="text/html")
             return
         if not self.path.startswith("/api/state/"):
             self.send("{}", 404)
@@ -207,14 +243,36 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def run(
-    out, variants, *, plan=PLAN, test=TEST, handler=Handler, expected_writes=None, channel=None
+    out,
+    variants,
+    *,
+    plan=PLAN,
+    test=TEST,
+    handler=Handler,
+    expected_writes=None,
+    channel=None,
+    check_integrity=False,
 ):
+    if not __debug__:
+        raise RuntimeError("Enable assertions for the Save proof benchmark")
+    if check_integrity:
+        if __package__:
+            from .loopback_integrity import check
+        else:
+            from loopback_integrity import check
+        channel = channel or "chromium"
+        status = check(channel)
+        if status:
+            raise SystemExit(status)
     out = out.resolve()
     out.mkdir(parents=True, exist_ok=False)
+    if check_integrity:
+        install_form_checks(out, variants)
     write(out / "plan.json", plan)
     (out / "test_save.py").write_text(test.replace("VARIANTS", repr(variants)), encoding="utf-8")
     (out / "pytest.ini").write_text("[pytest]\n")
-    with LoopbackHTTPServer(("127.0.0.1", 0), handler) as server:
+    with scale.LoopbackHTTPServer(("127.0.0.1", 0), handler) as server:
+        server.forms = Counter() if check_integrity else None
         server.reads = Counter()
         server.writes = Counter()
         server.lock = threading.Lock()
@@ -262,11 +320,23 @@ def run(
         finally:
             server.shutdown()
             thread.join()
-    assert proc.returncode == int("offline" in variants), out / "pytest.log"
+    # A failed check can turn a green pytest run red or coincide with a
+    # deliberately failing variant. In either case verify the actual receipts.
+    expected_exit = int("offline" in variants)
+    assert proc.returncode == expected_exit or (check_integrity and proc.returncode == 1), (
+        out / "pytest.log"
+    )
     path = out / "runs" / rid
-    ci = evaluate_ci(run_dir=path, run_id=rid, test_exit=proc.returncode, ui_plan=out / "plan.json")
+    ci = scale.evaluate_ci(
+        run_dir=path, run_id=rid, test_exit=proc.returncode, ui_plan=out / "plan.json"
+    )
     write(out / "ci.json", ci)
-    run = LoadedRun.from_events(load_run(path), path)
+    run = scale.LoadedRun.from_events(load_run(path), path)
+    if check_integrity:
+        scale.verify_form_checks(run, len(variants))
+        if server.forms != Counter(variants):
+            raise RuntimeError("Expected one form GET per Save variant")
+        assert proc.returncode == expected_exit, out / "pytest.log"
     assert not run.integrity_errors and len(run.tests) == len(variants)
     assert all(not t.reruns for t in run.tests)
     failures = {"other-write", "lost", "offline"}
@@ -291,6 +361,8 @@ def run(
         attempts=len(run.tests),
         pytest=proc.returncode,
     )
+    if check_integrity:
+        data["form_checks"] = len(variants)
     write(out / "result.json", data)
     print(json.dumps(data), flush=True)
     return data
@@ -301,8 +373,13 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--group", choices=("valid", "gaps", "all"), default="all")
     parser.add_argument("--channel", choices=("chromium", "chromium-headless-shell"))
+    parser.add_argument(
+        "--check-integrity",
+        action="store_true",
+        help="check static loopback HTML before starting, then verify every Save form response",
+    )
     args = parser.parse_args()
     variants = {"valid": VALID, "gaps": GAPS, "all": list(OUTCOMES)}[args.group]
-    result = run(args.out, variants, channel=args.channel)
+    result = run(args.out, variants, channel=args.channel, check_integrity=args.check_integrity)
     assert result["results"] == {v: OUTCOMES[v] for v in variants}
     assert result["quality"] == (0 if args.group == "valid" else 10)

@@ -34,8 +34,8 @@ def form_status(captures, url, expected_digest):
         return "unreadable"
 
 
-@pytest.fixture(autouse=True)
-def session_form_integrity(ex):
+def observe_form(ex, path, digest):
+    """Wrap one navigation and verify its original response during fixture teardown."""
     from playwright.sync_api import Page
 
     # The DSL discards goto's return value. Retain just this test's responses
@@ -53,8 +53,13 @@ def session_form_integrity(ex):
         yield
     # The test has finished its own assertions and cleanup. Its context still lives.
     start = time.perf_counter_ns()
-    status = form_status(captures, ex.engine.base_url + "/form", os.environ["BENCH_FORM_SHA256"])
+    status = form_status(captures, ex.engine.base_url + path, digest)
     elapsed = (time.perf_counter_ns() - start) // 1000
     ex.note("Session form response", form_integrity=status, form_check_us=elapsed)
     if status != "ok":
         pytest.fail(f"Session form integrity failure ({status})", pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def session_form_integrity(ex):
+    yield from observe_form(ex, "/form", os.environ["BENCH_FORM_SHA256"])
