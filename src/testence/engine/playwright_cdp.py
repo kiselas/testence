@@ -3113,33 +3113,44 @@ class PlaywrightCdpEngine(Engine):
         if type(since) is not int or not 0 <= since <= len(self._net):
             raise ValueError("invalid network capture position")
         wanted = method.upper() if method else None
-        page = self._require_page()
-        deadline = time.monotonic() + budget / 1000
         aborted: str | None = None
         start = since
         watched: list[NetRecord] = []
 
-        def candidates(begin: int, end: int) -> Iterator[NetRecord]:
-            # The tap appends requests, then updates body, status and failure
-            # in place. Only method and URL are stable across dispatcher turns.
-            yield from watched
-            for index in range(begin, end):
-                entry = self._net[index]
-                if url_contains in entry.url and (wanted is None or entry.method == wanted):
-                    watched.append(entry)
-                    yield entry
-
         with self._timed("wait_for_response", f"{method or 'ANY'} {url_contains}") as timing:
+            deadline = time.monotonic() + budget / 1000
+            page = self._require_page()
             while True:
                 stop = len(self._net)
-                for record in candidates(since, stop):
-                    if predicate is not None and not predicate(record):
-                        continue
+                # Revisit live candidates before scanning new arrivals. Freeze
+                # both limits so a callback cannot extend its own scan.
+                prior = len(watched)
+                index = 0
+                while index < prior or since < stop:
+                    if index < prior:
+                        record = watched[index]
+                        index += 1
+                    else:
+                        record = self._net[since]
+                        since += 1
+                        if url_contains not in record.url or (
+                            wanted is not None and record.method != wanted
+                        ):
+                            continue
+                        watched.append(record)
+                    if predicate is not None:
+                        if time.monotonic() > deadline:
+                            break
+                        if not predicate(record):
+                            continue
                     if record.status is not None:
-                        return record
+                        # The complete body and predicate must be confirmed
+                        # within budget, even on the first buffered match.
+                        if time.monotonic() <= deadline:
+                            return record
+                        break
                     if record.failure:
                         aborted = record.failure
-                since = stop
                 if self.network_incomplete_since(start):
                     raise NetworkCaptureError("network capture lost requests; response is unknown")
                 # Responses update existing requests in place. Revisit pending

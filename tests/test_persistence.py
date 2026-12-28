@@ -503,6 +503,8 @@ def test_wait_only_for_the_original_pending_write(outcome):
             record.status = 201
         if outcome == "duplicate":
             log.append(deepcopy(record))
+        # A successful adapter returns the exact captured record.
+        return record if record.status is not None else None
 
     engine.wait_for_response.side_effect = finish
     guard = tracker.begin("a.stored", engine, writer, "test", pending_ms=123)

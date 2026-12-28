@@ -519,7 +519,9 @@ class Engine(Protocol):
         endpoint would show it. Waiting on anything else (network quiet, fixed
         sleeps, polling an oracle) is a race dressed up as a wait. Returns the
         record — its ``json_body()`` typically carries the created/updated entity —
-        or ``None`` on timeout. ``predicate`` binds same-endpoint traffic to an
+        or ``None`` on timeout. The budget includes driver dispatch, body
+        capture and predicate evaluation during the wait. A late match does
+        not confirm a response. ``predicate`` binds same-endpoint traffic to an
         entity, correlation id, or GraphQL operation instead of accepting the first
         coincidental response. If the tap lost requests and no match is
         available, NetworkCaptureError distinguishes missing evidence.

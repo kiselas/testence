@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-515 · Confirm the original response within budget
+
+[Late responses and substituted records](../audits/2026-12-23/playwright-diagnostics/response-deadlines.md) cannot authorize a
+reviewed persistence read. Searching preloaded NextDish mutation groups
+took 2.10 ms compared with 3.50 ms for 1,224 lookups. Run the 39 controls
+and SPA bench. Audit ambiguous JSON in request correlation next.
+
 ## S8-514 · WebSocket delivery and wait outcomes
 
 [Capture timestamps and failed waits](../audits/2026-12-23/playwright-diagnostics/ws-delivery.md) now distinguish a late frame

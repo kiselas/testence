@@ -19,7 +19,7 @@ from .identity import parameter_fingerprints
 if TYPE_CHECKING:
     from .api import Response
     from .contracts.plan import PlanSpec
-    from .engine import Engine
+    from .engine import Engine, NetRecord
     from .evidence import EvidenceWriter
 
 EXTENSION = "x-testence-persistence"
@@ -260,6 +260,22 @@ class ReadGuard:
         )
 
 
+def _write_position(
+    rows: list[NetRecord], mark: int, stop: int, method: str, endpoint: str
+) -> int | None:
+    """Find a single click write, excluding duplicates even after the click."""
+    if not 0 <= mark < stop <= len(rows):
+        return None
+    position = None
+    for i in range(mark, len(rows)):
+        row = rows[i]
+        if row.method == method and row.url == endpoint:
+            if position is not None or i >= stop:
+                return None
+            position = i
+    return position
+
+
 class PersistenceTracker:
     """Bound to one Actions instance. Observe the original write, never send it."""
 
@@ -328,23 +344,28 @@ class PersistenceTracker:
         if not self.click or self.click[1] != rule.click:
             return ReadGuard(url, "", "missing reviewed click before read")
         step, _, mark, stop = self.click
+        if type(mark) is not int or type(stop) is not int or mark < 0 or stop < mark:
+            return ReadGuard(url, "", "invalid network capture interval during click")
         if network_incomplete(engine, mark):
             return ReadGuard(url, "", "incomplete network capture during browser mutation")
-        matching = [
-            (i, r)
-            for i, r in enumerate(engine.network_log()[mark:], mark)
-            if r.method == rule.method and r.url == self.base + rule.write
-        ]
-        if len(matching) != 1 or matching[0][0] >= stop:
+        endpoint = self.base + rule.write
+        rows = engine.network_log()
+        position = _write_position(rows, mark, stop, rule.method, endpoint)
+        if position is None:
             return ReadGuard(
                 url, "", "expected one browser mutation during click; check api_prefix"
             )
-        _, record = matching[0]
-        if pending_ms > 0 and record.status is None and not record.mocked and not record.failure:
+        record = rows[position]
+        if (
+            pending_ms > 0
+            and record.status is None
+            and record.mocked is False
+            and record.failure is None
+        ):
             # Playwright publishes status last, after capturing the body. A
             # visible success message can precede that callback's completion.
             try:
-                engine.wait_for_response(
+                confirmed = engine.wait_for_response(
                     rule.write,
                     method=rule.method,
                     since=mark,
@@ -355,15 +376,21 @@ class PersistenceTracker:
                 return ReadGuard(url, "", "incomplete network capture during response wait")
             if network_incomplete(engine, mark):
                 return ReadGuard(url, "", "incomplete network capture during response wait")
-            if (
-                sum(
-                    r.method == rule.method and r.url == self.base + rule.write
-                    for r in engine.network_log()[mark:]
+            # A callback can update status even if the wait timed out.
+            # Neither that update nor a replacement in the log proves a match.
+            rows = engine.network_log()
+            if confirmed is not record or position >= len(rows) or rows[position] is not record:
+                return ReadGuard(url, "", "original browser mutation response was not confirmed")
+            if _write_position(rows, mark, stop, rule.method, endpoint) != position:
+                return ReadGuard(
+                    url, "", "changed or repeated browser mutation during response capture"
                 )
-                != 1
-            ):
-                return ReadGuard(url, "", "repeated browser mutation during response capture")
-        if record.mocked or record.failure or not record.status or not 200 <= record.status < 300:
+        if (
+            record.mocked is not False
+            or record.failure is not None
+            or type(record.status) is not int
+            or not 200 <= record.status < 300
+        ):
             return ReadGuard(url, "", "missing successful unmocked browser mutation")
         event = writer.emit(
             "persistence.write",

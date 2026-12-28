@@ -357,6 +357,13 @@ zero and its length. Take a new mark after a reset. Adapters exposing
 The block rejects incomplete capture and an unconfirmed structured filter.
 Adapters without a log cannot independently establish record membership.
 
+Playwright counts response capture and predicate work during the wait
+against the same deadline. A late match cannot confirm a write. If a
+reviewed click still has a pending write, the adapter must return the
+original record. Its position, method and endpoint must still match, with
+no second matching write through the final scan. A timeout followed by a
+status update cannot establish persistence.
+
 With a network log, `save_and_verify(expect_request=...)` requires a single
 matching write. Background GET, HEAD, OPTIONS and TRACE requests cannot
 confirm a save. Use `save_and_verify_state` for operations that share a
