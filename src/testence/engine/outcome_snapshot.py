@@ -20,6 +20,28 @@ from testence.engine.protocol import Target
 SELECTOR = """(() => {
     const fingerprint = __CURRENT_FINGERPRINT__;
     let events, count, seen, duplicates;
+    // A diagnostic after failure, never an input to a visibility assertion.
+    // innerText also returns text for transparent or unrendered elements.
+    function preview(root) {
+        const check = Element.prototype.checkVisibility;
+        if (check) {
+            for (let el = root, win = window; ; win = win.parent) {
+                if (!check.call(el, {opacityProperty: true, visibilityProperty: true}))
+                    return ['hidden', null];
+                const box = el.getBoundingClientRect();
+                if (box.width <= 0 || box.height <= 0) return ['hidden', null];
+                if (win === win.top) {
+                    // A descendant can be transparent even when its parent is visible.
+                    if (!root.childElementCount && !root.shadowRoot && root.tagName !== 'SLOT')
+                        return ['plain', root.innerText ?? null];
+                    break;
+                }
+                el = win.frameElement;
+                if (!el) break;  // A cross-origin ancestor cannot be inspected.
+            }
+        }
+        return ['innerText', root.innerText ?? null];
+    }
     function queryAll(root, token) {
         if (token === 'ancestors') {
             const result = [];
@@ -68,7 +90,7 @@ SELECTOR = """(() => {
             return [];
         }
         if (count === undefined) events.push(token);
-        else if (++count <= 3) events.push(root.innerText ?? null);
+        else if (++count <= 3) events.push(preview(root));
         return [];
     }
     return {queryAll, query(root, token) { return queryAll(root, token)[0] || null; }};
@@ -125,8 +147,10 @@ def snapshot(
     return visible, duplicate
 
 
-def describe(scope: Page | FrameLocator, locator: Locator) -> tuple[int, list[str | None]]:
-    """Read the count and up to three inner texts in the same isolated query."""
+def describe(
+    scope: Page | FrameLocator, locator: Locator
+) -> tuple[int, list[tuple[str, str | None]]]:
+    """Read the count and up to three labelled previews in one isolated query."""
     scan = (
         scope.locator("testence_scan=preview")
         .or_(locator.locator("testence_scan=match"))
@@ -135,16 +159,25 @@ def describe(scope: Page | FrameLocator, locator: Locator) -> tuple[int, list[st
     raw = scan.get_attribute("data-scan", timeout=500)
     if raw is None:
         raise ValueError("missing match summary")
-    count, texts = json.loads(raw)
+    count, samples = json.loads(raw)
     if (
         type(count) is not int
         or count < 0
-        or not isinstance(texts, list)
-        or len(texts) != min(count, 3)
-        or any(t is not None and not isinstance(t, str) for t in texts)
+        or not isinstance(samples, list)
+        or len(samples) != min(count, 3)
     ):
         raise ValueError("invalid match summary")
-    return count, texts
+    previews = []
+    for sample in samples:
+        if not isinstance(sample, list) or len(sample) != 2:
+            raise ValueError("invalid match preview")
+        kind, text = sample
+        if kind not in ("plain", "innerText", "hidden") or (
+            text is not None and (kind == "hidden" or not isinstance(text, str))
+        ):
+            raise ValueError("invalid match preview")
+        previews.append((kind, text))
+    return count, previews
 
 
 # Match only a complete, unescaped marker and an optional simple descendant field.

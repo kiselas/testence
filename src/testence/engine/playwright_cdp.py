@@ -3327,13 +3327,21 @@ class PlaywrightCdpEngine(Engine):
             # strictness violation already observed by visible_outcomes.
             return "match details unavailable"
         if count == 1:
-            text = samples[0]
+            kind, text = samples[0]
+            if kind == "hidden":
+                return "1 element matches, no visible box"
             if text is None:
                 return "1 element matches"
-            return f"1 element matches, showing {_text_preview(text)}"
+            label = "showing" if kind == "plain" else "innerText"
+            return f"1 element matches, {label} {_text_preview(text)}"
         if count > 1:
-            texts = [" ".join(t.split()) if t is not None else "?" for t in samples]
-            shown = ", ".join(f"nth={index}: {_clip(text)!r}" for index, text in enumerate(texts))
+            texts = [
+                "no visible box"
+                if kind == "hidden"
+                else repr(_clip(" ".join(t.split()) if t is not None else "?"))
+                for kind, t in samples
+            ]
+            shown = ", ".join(f"nth={index}: {text}" for index, text in enumerate(texts))
             more = ", ..." if count > 3 else ""
             return (
                 f"{count} elements match ({shown}{more}); narrow with within=Target(...) "

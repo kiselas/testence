@@ -58,6 +58,55 @@ def test_a_wrong_text_names_the_text_that_is_there(ex):
     assert str(failure).index("showing") < str(failure).index("AssertionError")
 
 
+def test_transparent_confirmation_cannot_be_reported_as_showing(ex):
+    page = ex.engine.native_page()
+    page.set_content('<output data-testid="message" style="opacity:0">Saved</output>')
+    target = Target("testid", "message")
+    failure = _failed(lambda: ex.expect_text(target, "Saved"))
+    hint = "1 element matches, no visible box"
+    assert hint in str(failure) and "showing" not in str(failure)
+    ex.writer.close()
+    ledger = (ex.writer.run_dir / "run.jsonl").read_text(encoding="utf-8")
+    assert hint in ledger and "showing 'Saved'" not in ledger
+
+
+def test_preview_preserves_hidden_positions_and_reads_replacements_afresh(ex):
+    page = ex.engine.native_page()
+    page.set_content("""
+        <section style="opacity:0"><output>Transparent</output></section>
+        <output>Pending</output><output hidden>Hidden</output>
+        <output style="visibility:hidden">Fourth</output>""")
+    target = Target("css", "output")
+    summary = ex.engine.describe_matches(target)
+    assert (
+        "4 elements match (nth=0: no visible box, nth=1: 'Pending', nth=2: no visible box, ...)"
+        in summary
+    )
+    assert "Transparent" not in summary and "Hidden" not in summary
+    page.set_content('<output><span style="opacity:0">Saved</span></output>')
+    assert ex.engine.describe_matches(target) == "1 element matches, innerText 'Saved'"
+    page.set_content('<output style="display:block;transform:scale(0)">Saved</output>')
+    assert ex.engine.describe_matches(target) == "1 element matches, no visible box"
+    page.set_content("<output>Updated</output>")
+    assert ex.engine.describe_matches(target) == "1 element matches, showing 'Updated'"
+
+
+def test_preview_checks_the_frame_and_ignores_page_visibility_overrides(ex):
+    page = ex.engine.native_page()
+    page.set_content('<iframe style="opacity:0" srcdoc="<output>Saved</output>"></iframe>')
+    frame = page.frames[1]
+    frame.locator("output").wait_for()
+    frame.evaluate("() => {Element.prototype.checkVisibility=()=>true}")
+    with ex.engine.frame(Target("css", "iframe")):
+        target = Target("css", "output")
+        assert ex.engine.describe_matches(target) == "1 element matches, no visible box"
+        page.locator("iframe").evaluate("el=>el.style.opacity=1")
+        frame.locator("output").evaluate("el=>el.style.visibility='hidden'")
+        assert ex.engine.describe_matches(target) == "1 element matches, no visible box"
+        frame.locator("output").evaluate("el=>el.style.visibility='visible'")
+        assert ex.engine.describe_matches(target) == "1 element matches, showing 'Saved'"
+
+
 def test_an_ambiguous_target_says_how_many_matched(ex):
     failure = _failed(lambda: ex.click(ITEMS))
 
