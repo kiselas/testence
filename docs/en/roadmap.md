@@ -1,5 +1,14 @@
 # Roadmap
 
+## S8-505 · Compare step identities with less work
+
+[Replay of 181 archives](../audits/2026-12-23/playwright-diagnostics/step-identities.md)
+preserved the index for 23,338 step pairs. Building the profile from
+reconciled events took 10.0% less time on the two scale archives and
+13.1% less on NextDish. End-to-end results were mixed. Exclude positions
+with weakenings on either boundary. Next audit malformed weakening
+metadata across assurance and workload checks.
+
 ## S8-504 · Account for locator work before a click
 
 [138 archived dashboard transitions](../audits/2026-12-23/playwright-diagnostics/selector-clock.md)

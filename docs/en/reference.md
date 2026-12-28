@@ -655,8 +655,9 @@ point is `timing.compare_runs(before, after, profile_limit=5)`.
 coverage. Only unique successful positions with the same project, test,
 case, variant, step, revisions, source line, nesting depth, child count,
 sanitized labels and operation identity qualify. Labels longer than 1,024
-characters combined, recorded weakenings and missing details can exclude
-positions. Ambiguous attempts, broken pairing or more than 250,000
+characters combined and missing details can exclude positions. If either
+`step.start` or `step.end` records `weakenings`, only an empty list is
+accepted for that position. Ambiguous attempts, broken pairing or more than 250,000
 positions per run withhold the section. These are local diagnostics.
 Matching positions in a failed run do not establish equal work or a
 speedup. Check the separate workload verdict.

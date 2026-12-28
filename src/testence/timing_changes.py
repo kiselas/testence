@@ -18,6 +18,7 @@ Position = tuple[str, str, str, str]
 _position = itemgetter("project_id", "case_id", "variant_id", "step")
 _revision = itemgetter("test", "plan_digest", "test_digest", "policy_digest")
 _local = itemgetter("attempt_id", "proof_id", "worker")
+_WORKER = re.compile(r"controller|gw[0-9]{1,9}")
 
 # A failed run can still help locate a slow step. Timing_workload separately
 # withholds the wall percentage. Do not tolerate damaged or ambiguous attempts.
@@ -54,21 +55,29 @@ class _Sample(NamedTuple):
         return self.signature[3:] if target and target.strip() else None
 
 
+def _identifiers(values: tuple[Any, ...]) -> bool:
+    # Check every component before using a position or revision as a dict key.
+    for value in values:
+        if not isinstance(value, str) or not value.strip():
+            return False
+    return True
+
+
 def _position_sample(
     start: Event,
     end: Event,
     ticks: int,
     revision: tuple[str, ...],
+    local: tuple[str, ...],
     key: Position,
     previous: _Leaf | None,
 ) -> _Sample | None:
-    local = _local(start)
-    if local != _local(end) or not all(isinstance(s, str) and s.strip() for s in local):
+    if local != _local(end) or not _identifiers(local):
         return None
     worker = local[-1]
     seq, line, depth, children = end["seq"], start["source_line"], start["depth"], end["children"]
     if (
-        not re.fullmatch(r"controller|gw[0-9]{1,9}", worker)
+        not _WORKER.fullmatch(worker)
         or type(seq) is not int
         or not 0 < seq < 2**63
         or type(line) is not int
@@ -77,7 +86,8 @@ def _position_sample(
         or type(end["depth"]) is not int
         or depth != end["depth"]
         or type(children) is not int
-        or start.get("weakenings", []) != []
+        or ("weakenings" in start and start["weakenings"] != [])
+        or ("weakenings" in end and end["weakenings"] != [])
     ):
         return None
     intent, target = start["intent"], start.get("target")
@@ -105,7 +115,8 @@ def _position_sample(
             or opening["method"] != method
             or opening["dispatch"] != "not_called"
             or closing["dispatch"] != "returned"
-            or any(v is not None and not isinstance(v, str) for v in (producer, engine))
+            or (producer is not None and not isinstance(producer, str))
+            or (engine is not None and not isinstance(engine, str))
             or opening.get("producer") != producer
             or opening.get("engine_type") != engine
         ):
@@ -159,7 +170,7 @@ class ComparedSteps(RepeatedSteps):
         except KeyError:
             self.problem = "invalid_position"
             return
-        if not same or not all(isinstance(s, str) and s.strip() for s in key):
+        if not same or not _identifiers(key):
             self.problem = "invalid_position"
             return
         if key in self.samples:
@@ -177,13 +188,14 @@ class ComparedSteps(RepeatedSteps):
             return
         try:
             revision = _revision(start)
-            if revision != _revision(end) or not all(
-                isinstance(s, str) and s.strip() for s in revision
-            ):
+            if revision != _revision(end) or not _identifiers(revision):
                 return
             # Reuse the same revision tuple across all steps in a test.
             revision = self._revisions.setdefault(revision, revision)
-            sample = _position_sample(start, end, round(self_ms * 10), revision, key, previous)
+            local = _local(start)
+            sample = _position_sample(
+                start, end, round(self_ms * 10), revision, local, key, previous
+            )
             self.samples[key] = sample
             if (
                 sample is not None
@@ -192,9 +204,7 @@ class ComparedSteps(RepeatedSteps):
                 and type(start.get("seq")) is int
                 and 0 < start["seq"] < sample.seq
             ):
-                self._last[sample.worker] = _Leaf(
-                    key, revision, _local(start), start["depth"], sample.seq
-                )
+                self._last[sample.worker] = _Leaf(key, revision, local, start["depth"], sample.seq)
         except KeyError:
             # Older ledgers may lack individual identifiers or source lines.
             return
