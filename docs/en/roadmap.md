@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-497 · Saving the run manifest
+
+[Across eight worker ledgers](../audits/2026-12-23/playwright-diagnostics/manifest-checkpoints.md) chunked reads reduced peak traced
+Python allocations from 17.44 to 0.26 MiB for size and digest calculation.
+Masking the selected cases again took about 38% less time on six NextDish
+archives. Next compare completed manifest requirements with reader checks
+and characterize older formats.
+
 ## S8-496 · Mask the collected inventory once per record
 
 [Across two thousand-case archives](../audits/2026-12-23/playwright-diagnostics/collection-redaction.md) each of four workers saved

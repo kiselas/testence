@@ -162,6 +162,19 @@ def ledger_paths(run_dir: Path | str) -> list[Path]:
     return ([main] if main is not None else []) + workers
 
 
+def _worker_digest(path: Path) -> tuple[int, str]:
+    """Count and hash the same bytes, even if a worker is still appending."""
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as stream:
+        buffer = bytearray(256 * 1024)
+        view = memoryview(buffer)
+        while count := stream.readinto(buffer):
+            digest.update(view[:count])
+            size += count
+    return size, digest.hexdigest()
+
+
 #: One attachment's size ceiling: a run keeps what a report should carry, not a recording.
 MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
 _TEXT_TYPES = ("application/json", "application/xml", "application/yaml", "application/x-ndjson")
@@ -478,17 +491,8 @@ class EvidenceWriter:
                     merged["claims"] = list(merged["claims"])
                 if "plan" not in clean and isinstance(merged.get("plan"), dict):
                     merged["plan"] = dict(merged["plan"])
-            elif kind == "collection.end" and test is None and self._fixed_policy:
-                # Each worker records the whole inventory. Reuse unchanged strings
-                # and key classifications only while masking this one record.
-                merged = _sanitize(
-                    merged,
-                    self._redact_values,
-                    "",
-                    LEDGER_STRING_LIMIT,
-                    self._policy,
-                    _LedgerMemo(),
-                )
+            elif kind == "collection.end" and test is None:
+                merged = self._mask_inventory(merged)
             else:
                 merged = sanitize(merged, secrets=self._redact_values, policy=self._policy)
                 if test is not None:
@@ -580,6 +584,15 @@ class EvidenceWriter:
                     )
         return event, line
 
+    def _mask_inventory(self, document: dict[str, Any]) -> dict[str, Any]:
+        # A collection and each manifest checkpoint can contain the entire
+        # inventory. Recheck it with the current secrets, never an earlier memo.
+        if not self._fixed_policy:
+            return sanitize(document, secrets=self._redact_values, policy=self._policy)
+        return _sanitize(
+            document, self._redact_values, "", LEDGER_STRING_LIMIT, self._policy, _LedgerMemo()
+        )
+
     def _write_run_manifest(self, kind: str, timestamp: str, payload: dict[str, Any]) -> None:
         """Atomically checkpoint controller-owned run identity and shard digests."""
 
@@ -602,8 +615,7 @@ class EvidenceWriter:
             if path == own:
                 size, digest = self._ledger_bytes, self._ledger_sha.hexdigest()
             else:  # a worker's ledger, written by another process
-                content = path.read_bytes()
-                size, digest = len(content), hashlib.sha256(content).hexdigest()
+                size, digest = _worker_digest(path)
             ledgers.append({"path": path.name, "bytes": size, "sha256": digest})
         document: dict[str, Any] = {
             "schema": RUN_MANIFEST_SCHEMA,
@@ -624,7 +636,7 @@ class EvidenceWriter:
             document["exit_code"] = payload.get("exit_code")
             document["completed_at"] = timestamp
 
-        document = sanitize(document, secrets=self._redact_values, policy=self._policy)
+        document = self._mask_inventory(document)
         self._manifest = document
         temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
         with open(temporary, "w", encoding="utf-8", newline="\n") as stream:
