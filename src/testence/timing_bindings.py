@@ -23,6 +23,18 @@ _encode = json.JSONEncoder(
 ).encode
 
 
+def step_context(opening: Any, closing: Any) -> str | None:
+    """Return a run-local token only if both operation edges agree."""
+    if not isinstance(opening, dict) or "browser_context" not in opening:
+        if not isinstance(closing, dict) or "browser_context" not in closing:
+            return None
+    elif isinstance(closing, dict):
+        token = opening["browser_context"]
+        if isinstance(token, str) and token.strip() and closing.get("browser_context") == token:
+            return token
+    raise ValueError("Invalid browser context on step boundaries")
+
+
 def selection_mode(operation: Any) -> str | None:
     """Keep the public selection mode only, never the chosen option."""
     if not isinstance(operation, dict) or operation.get("method") != "select":

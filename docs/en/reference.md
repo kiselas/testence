@@ -687,10 +687,20 @@ positions per run withhold the section. These are local diagnostics.
 Matching positions in a failed run do not establish equal work or a
 speedup. Check the separate workload verdict.
 
+If an operation records `browser_context`, both step boundaries must carry
+the same nonblank string. A broken pair raises `invalid_operations`. Timing
+numbers contexts within each attempt in step completion order. This lets
+fresh IDs compare across runs while a change from A → B → A to A → B → B
+withholds the wall percentage (`operations`). The report omits the IDs.
+Contexts distinguish recorded engines. They cannot establish user identity
+or distinguish tabs. Two missing fields leave the context unknown.
+
 `step_changes.adjacent` counts matched pairs of consecutive steps without
 children. In each run the next step must start at the very next event on
 the same worker, within the same attempt, proof and depth. Other workers
-can interleave. `opposing` counts pairs whose deltas have opposite signs.
+can interleave. Distinct recorded contexts exclude the pair. Repeated click
+groups keep unknown contexts separate from recorded ones at each position.
+`opposing` counts pairs whose deltas have opposite signs.
 The separate `offsets` list ranks them by the smaller absolute change
 (`offset_ms`) before applying `--top`. Each entry includes `first`, `second`
 and their signed sum `delta_ms`. For example, −46.5 ms then +41.7 ms

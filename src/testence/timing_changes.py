@@ -12,7 +12,7 @@ from typing import Any, NamedTuple
 from ._repeated_steps import RepeatedSteps
 from .assurance import strict_step_edge
 from .profiling import OP_HINTS
-from .timing_bindings import selection_mode
+from .timing_bindings import selection_mode, step_context
 
 Event = dict[str, Any]
 Position = tuple[str, str, str, str]
@@ -38,6 +38,7 @@ class _Leaf(NamedTuple):
     local: tuple[str, ...]
     depth: int
     seq: int
+    context: int | None
 
 
 class _Sample(NamedTuple):
@@ -73,6 +74,7 @@ def _position_sample(
     local: tuple[str, ...],
     key: Position,
     previous: _Leaf | None,
+    context: int | None,
 ) -> _Sample | None:
     if local != _local(end) or not _identifiers(local):
         return None
@@ -128,7 +130,7 @@ def _position_sample(
         mode = selection_mode(closing)
         if mode not in ("label", "value") or mode != selection_mode(opening):
             return None
-    signature = (revision, depth, children, intent, target, method, producer, engine, mode)
+    signature = (revision, depth, children, intent, target, method, producer, engine, mode, context)
     adjacent = None
     opening_seq = start.get("seq")
     if (
@@ -138,6 +140,7 @@ def _position_sample(
         and type(opening_seq) is int
         and previous.seq + 1 == opening_seq < seq
         and local == previous.local
+        and (context is None or previous.context is None or context == previous.context)
         and revision == previous.revision
         and key[:3] == previous.key[:3]
     ):
@@ -156,6 +159,7 @@ class ComparedSteps(RepeatedSteps):
         self.problem: str | None = None
         self._revisions: dict[tuple[str, ...], tuple[str, ...]] = {}
         self._last: dict[str, _Leaf] = {}
+        self._contexts: dict[tuple[str, ...], dict[str, int]] = {}
 
     def add(self, start: Event, end: Event, self_ms: float) -> None:
         super().add(start, end, self_ms)
@@ -184,19 +188,31 @@ class ComparedSteps(RepeatedSteps):
             self.samples.clear()
             self._revisions.clear()
             self._last.clear()
+            self._contexts.clear()
             return
         self.samples[key] = None
-        if not ok:
+        try:
+            token = step_context(start.get("operation"), end.get("operation"))
+        except ValueError:
             return
         try:
+            local = _local(start)
+            context = None
+            if token is not None:
+                # Include failed operations in the order, as in the workload digest.
+                if local != _local(end) or not _identifiers(local):
+                    return
+                contexts = self._contexts.setdefault(local + key[:3], {})
+                context = contexts.setdefault(token, len(contexts))
+            if not ok:
+                return
             revision = _revision(start)
             if revision != _revision(end) or not _identifiers(revision):
                 return
             # Reuse the same revision tuple across all steps in a test.
             revision = self._revisions.setdefault(revision, revision)
-            local = _local(start)
             sample = _position_sample(
-                start, end, round(self_ms * 10), revision, local, key, previous
+                start, end, round(self_ms * 10), revision, local, key, previous, context
             )
             self.samples[key] = sample
             if (
@@ -206,7 +222,9 @@ class ComparedSteps(RepeatedSteps):
                 and type(start.get("seq")) is int
                 and 0 < start["seq"] < sample.seq
             ):
-                self._last[sample.worker] = _Leaf(key, revision, local, start["depth"], sample.seq)
+                self._last[sample.worker] = _Leaf(
+                    key, revision, local, start["depth"], sample.seq, context
+                )
         except KeyError:
             # Older ledgers may lack individual identifiers or source lines.
             return

@@ -14,7 +14,7 @@ from typing import Any, NamedTuple
 from .assurance import strict_step_edge
 from .evidence.events import is_count
 from .identity import EVIDENCE_SCHEMA
-from .timing_bindings import binding_digest, selection_mode
+from .timing_bindings import binding_digest, selection_mode, step_context
 from .timing_network import NetworkWorkload
 from .timing_polling import Polling
 
@@ -73,6 +73,7 @@ class _Attempt(NamedTuple):
     scope: tuple[Any, ...]
     steps: dict[str, Event]
     owner: tuple[str, str, str] | None
+    contexts: dict[str, int]
 
 
 class ShardSummary:
@@ -272,6 +273,15 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
                         issues.add("invalid_operations")
                     else:
                         method += (mode,)
+                try:
+                    token = step_context(initial, op)
+                except ValueError:
+                    issues.add("invalid_operations")
+                else:
+                    if token is not None:
+                        # Random IDs change across runs. Compare reuse in step completion order.
+                        contexts = current.contexts
+                        method += ("context", str(contexts.setdefault(token, len(contexts))))
             operations.append(owner + (str(ordinal), kind) + method)
             if kind == "api.request":
                 per_worker[worker].request(e)
@@ -351,7 +361,7 @@ def describe_shards(shards: ShardSummary, events: list[Event]) -> dict[str, Any]
                     issues.add("invalid_operations")
                 # Invalid JSON types can compare equal (True == 1) while
                 # producing distinct diagnostics. Keep their original values.
-                active[worker] = _Attempt(scope, {}, owner if valid_scope else None)
+                active[worker] = _Attempt(scope, {}, owner if valid_scope else None, {})
                 starts.append(key)
                 started_cases.append(e)
                 specs = e.get("assertions", [])

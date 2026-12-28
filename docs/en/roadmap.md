@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-521 · Compare browser reuse within each attempt
+
+[21 of 181 saved runs](../audits/2026-12-23/playwright-diagnostics/timing-contexts.md) recorded browser contexts. A change of context
+within a step blocks a speed claim. Five NextDish comparisons kept 2,432
+positions each. Verify 41 controls. Next trace the 576 untyped steps
+following clicks, including dialog closure, through the visible result.
+
 ## S8-520 · Prepare diagnostic locators after row actions
 
 [6,984 projected queries](../audits/2026-12-23/playwright-diagnostics/row-factories.md) retained the same selectors and frames.
