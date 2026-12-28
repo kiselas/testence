@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-496 · Mask the collected inventory once per record
+
+[Across two thousand-case archives](../audits/2026-12-23/playwright-diagnostics/collection-redaction.md) each of four workers saved
+the entire inventory. Preparing the eight records took 746 ms in total
+versus 1,741 ms. Queue contents matched for 96,988 events. Measure
+repeated inventory processing in the manifest next, including a change
+of registered secrets across checkpoints. Live pytest startup is pending.
+
 ## S8-495 · Prepare report cards in one pass
 
 [Replaying 90 saved ledgers](../audits/2026-12-23/playwright-diagnostics/report-index.md) preserved event references and order

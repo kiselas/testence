@@ -478,6 +478,17 @@ class EvidenceWriter:
                     merged["claims"] = list(merged["claims"])
                 if "plan" not in clean and isinstance(merged.get("plan"), dict):
                     merged["plan"] = dict(merged["plan"])
+            elif kind == "collection.end" and test is None and self._fixed_policy:
+                # Each worker records the whole inventory. Reuse unchanged strings
+                # and key classifications only while masking this one record.
+                merged = _sanitize(
+                    merged,
+                    self._redact_values,
+                    "",
+                    LEDGER_STRING_LIMIT,
+                    self._policy,
+                    _LedgerMemo(),
+                )
             else:
                 merged = sanitize(merged, secrets=self._redact_values, policy=self._policy)
                 if test is not None:
