@@ -49,14 +49,14 @@ h1 { font-size:20px; margin:0 0 4px; }
 .stat span { color:var(--muted); font-size:12px; }
 details.test { background:var(--card); border:1px solid var(--line); border-radius:10px;
                margin-bottom:10px; overflow:hidden; }
-details.test > summary { list-style:none; cursor:pointer; display:flex; gap:10px;
+details.test > summary { list-style:none; cursor:pointer; display:flex; flex-wrap:wrap; gap:10px;
                          align-items:center; padding:12px 16px; }
 details.test > summary::-webkit-details-marker { display:none; }
 .chip { border-radius:20px; padding:2px 10px; font-size:12px; font-weight:600; }
 .chip.pass { color:var(--ok); background:var(--ok-bg); }
 .chip.fail { color:var(--fail); background:var(--fail-bg); }
 .chip.skip { color:var(--muted); background:var(--line); }
-.tname { font-weight:600; flex:1; overflow-wrap:anywhere; }
+.tname { font-weight:600; flex:1 1 12em; overflow-wrap:anywhere; }
 .tdur { color:var(--muted); font-variant-numeric:tabular-nums; }
 table { width:100%; border-collapse:collapse; font-size:13px; }
 th, td { text-align:left; padding:6px 16px; border-top:1px solid var(--line);
@@ -92,6 +92,7 @@ footer { color:var(--muted); font-size:12px; margin-top:32px; }
   <h1>Testence run <code>__RUN_ID__</code></h1>
   <div class="sub" id="fingerprint"></div>
   <div class="integrity" id="integrity" hidden></div>
+  <div class="integrity" id="target-change" hidden></div>
   <div class="negative" id="negative" hidden></div>
   <div class="summary" id="summary"></div>
   <div id="tests"></div>
@@ -127,7 +128,7 @@ document.getElementById("fingerprint").textContent =
   (fp.base_url ? ` · ${fp.base_url}` : "") +
   (targetStart ? ` · target ${targetText(targetStart)}` : "");
 if (targetEnd?.changed) {
-  const moved = document.getElementById("integrity");
+  const moved = document.getElementById("target-change");
   moved.hidden = false;
   moved.textContent = `TARGET CHANGED DURING THE RUN · now ${targetText(targetEnd)}`;
 }
@@ -147,14 +148,18 @@ if (runStart?.control) {
     ` · targets ${(control.claims || []).join(", ")}` +
     " · a failure here shows a test can fail for its claim; it is not a product verdict";
 }
+const seconds = ms => Number.isFinite(ms) && ms >= 0 ? (ms / 1000).toFixed(1) + " s" : "—";
+// run.end excludes repeated attempts. Keep every attempt's evidence below.
+const outcomes = ["passed", "failed", "broken", "skipped", "aborted", "not_run"];
+const counts = outcomes.map(key => runEnd?.[key]);
+const tests = counts.every(n => Number.isSafeInteger(n) && n >= 0)
+  ? counts.reduce((total, n) => total + n, 0) : "—";
 const stats = [
-  ["tests", byTest.size],
-  ["passed", runEnd?.passed ?? "—"],
-  ["failed", runEnd?.failed ?? "—"],
-  ["broken", runEnd?.broken ?? 0],
-  ["skipped", runEnd?.skipped ?? 0],
-  ["aborted", runEnd?.aborted ?? 0],
-  ["duration", runEnd ? (runEnd.duration_ms / 1000).toFixed(1) + " s" : "—"],
+  ["tests", tests],
+  ["attempts", byTest.size],
+  ["reruns", runEnd?.reruns ?? "—"],
+  ...outcomes.map((key, index) => [key === "not_run" ? "not run" : key, counts[index] ?? "—"]),
+  ["duration", seconds(runEnd?.duration_ms)],
 ];
 document.getElementById("summary").innerHTML = stats.map(([label, value]) =>
   `<div class="stat"><b>${esc(value)}</b><span>${esc(label)}</span></div>`).join("");
@@ -176,7 +181,7 @@ for (const events of byTest.values()) {
     return `<tr class="${s.status === "fail" ? "fail" : ""}">
       <td>${esc(st.intent)}</td><td>${esc(st.target ?? "")}</td>
       <td>${esc(s.status)}${s.error ? " — " + esc(s.error) : ""}</td>
-      <td class="ms">${s.duration_ms} ms</td></tr>`;
+      <td class="ms">${esc(s.duration_ms)} ms</td></tr>`;
   }).join("");
   const oracleRows = oracle.map(o => {
     // Older ledgers use ui/api as the wire keys even for custom comparisons.
@@ -194,7 +199,7 @@ for (const events of byTest.values()) {
   const packHtml = pack ? `<div class="pack">
       <b>Evidence pack:</b> <code>${pack.pack_unavailable === "shared_pack" ? "unavailable (shared by attempts)" : esc(pack.dir)}</code> ·
       ${Object.entries(pack.sections_est_tokens || {})
-        .map(([k, v]) => `${esc(k)} ~${v} tok`).join(" · ")}
+        .map(([k, v]) => `${esc(k)} ~${esc(v)} tok`).join(" · ")}
       <div class="err">${esc(pack.error)}</div></div>` : "";
   const traceHtml = contract ? `<div class="trace">
       <b>Proof contract:</b> <code>${esc(contract.plan.id)}</code>
@@ -214,10 +219,11 @@ for (const events of byTest.values()) {
   container.insertAdjacentHTML("beforeend", `
     <details class="test" ${failed ? "open" : ""}>
       <summary><span class="chip ${chip}">${esc(status.toUpperCase())}</span>
+        ${end?.rerun === true ? '<span class="chip skip">RERUN</span>' : ""}
         <span class="chip ${assurance === "verified" ? "pass" : (assurance === "violated" ? "fail" : "skip")}">
           ${esc(assurance.toUpperCase())}</span>
         <span class="tname">${esc(end?.nodeid ?? events[0]?.nodeid ?? events[0]?.test)}</span>
-        <span class="tdur">${end ? (end.duration_ms / 1000).toFixed(1) + " s" : ""}</span>
+        <span class="tdur">${seconds(end?.duration_ms)}</span>
       </summary>
       ${traceHtml}
       <div class="overflow"><table>

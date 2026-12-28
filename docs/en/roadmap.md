@@ -1,5 +1,12 @@
 # Roadmap
 
+## S8-494 · Reruns and report warnings
+
+[90 archives](../audits/2026-12-23/playwright-diagnostics/report-warnings.md) contain 2,348 final outcomes and 126 earlier
+attempts. HTML separates these counts and keeps target changes visible
+alongside incomplete runs. Next measure the cost of preparing collapsed
+details on a thousand cases. Preserve steps, page search and printing.
+
 ## S8-493 · HTML report data preparation
 
 [Loading, redaction and script serialization](../audits/2026-12-23/playwright-diagnostics/report-json.md) took 6.29 s

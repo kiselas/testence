@@ -218,6 +218,13 @@ and `report.html` under `build/reports`. Without `-o` the parent is the
 run directory. For one exporter alone, `-o` still names its exact directory.
 For HTML alone use `testence report`.
 
+The HTML summary counts each variant's final outcome once in **tests**.
+**Attempts** counts the cards below, including earlier attempts marked
+`RERUN`. **Reruns** counts those earlier attempts. For example, two
+variants with one retry give two tests and three attempts. A dash means
+the measurement or count is unavailable. A target change and an incomplete
+run each have their own warning.
+
 In Python, `testence.export.export_many(run_dir, ["allure", "junit"], out_dir, html=True)`
 returns a flat list of paths. The batch reads and redacts the ledger once.
 Exporters run in order with independent models. Attachments are read on
