@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-516 · Match a specific request field
+
+[Request identity](../audits/2026-12-23/playwright-diagnostics/network-identity.md) supports an explicit `correlation_path`.
+Strict decoding cost 6–8 ms more on one pass over 1,000 archived rows.
+Reusing a parse within the same wait paid off on the second pass in
+both samples. Run 69 controls. Investigate capture diagnostics before
+a click and the S8-508 transition latency.
+
 ## S8-515 · Confirm the original response within budget
 
 [Late responses and substituted records](../audits/2026-12-23/playwright-diagnostics/response-deadlines.md) cannot authorize a

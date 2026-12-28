@@ -1876,7 +1876,7 @@ class Actions:
                 not isinstance(method, str) or method.upper() != verb.upper()
             ):
                 raise ValueError("method conflicts with RequestExpectation")
-            matches = request.matches
+            matches = request._for_wait()
 
             def observed(entry: NetRecord) -> bool:
                 nonlocal accepted, snapshot

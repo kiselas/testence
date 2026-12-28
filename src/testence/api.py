@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 from ipaddress import ip_address
 from typing import TYPE_CHECKING, Any, Callable, Iterable
 
+from testence._network_json import network_json
 from testence.auth.base import AuthContext
 
 if TYPE_CHECKING:
@@ -339,15 +340,12 @@ class Response:
     body: str
     cookies: dict[str, str] = field(default_factory=dict)
     _redirected: bool = field(default=False, init=False, repr=False, compare=False)
+    _invalid_utf8: bool = field(default=False, init=False, repr=False, compare=False)
 
     @property
     def json(self) -> Any:
-        if not self.body:
-            return None
-        try:
-            return json.loads(self.body)
-        except json.JSONDecodeError:
-            return None
+        """Return a fresh JSON value or None for absent, invalid or ambiguous input."""
+        return None if self._invalid_utf8 else network_json(self.body)
 
     @property
     def ok(self) -> bool:
@@ -444,7 +442,13 @@ def http_json(
         current_method = follow
     else:
         raise RuntimeError(f"{method} {url}: more than {_MAX_REDIRECTS} redirects")
-    response = Response(status, answer_headers, raw.decode("utf-8", "replace"))
+    try:
+        response = Response(status, answer_headers, raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        # Preserve readable diagnostics, but never treat replacement
+        # characters introduced by the transport as evidence.
+        response = Response(status, answer_headers, raw.decode("utf-8", "replace"))
+        response._invalid_utf8 = True
     response._redirected = redirects > 0
     response.cookies = parse_set_cookie(response.headers)
     return response

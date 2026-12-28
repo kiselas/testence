@@ -349,6 +349,36 @@ may already have changed server state. Use an independent fresh read.
 Pass a `RequestExpectation` for a method, origin, correlation id or
 GraphQL operation. `sent.response.mocked` identifies an answer from `ex.route`.
 
+When multiple operations share an endpoint, bind the exact request field
+to a string from the test seed. For a synthetic target with
+[`capture_policy.network_bodies` enabled](configuration.md#evidence-capture-policy),
+the operation name and ID must both match the same captured request.
+
+```python
+from testence.oracle import RequestExpectation
+
+save = RequestExpectation(
+    "/graphql", "POST", origin=settings.base_url,
+    graphql_operation="SaveWidget",
+    correlation_id=widget.run_marker,
+    correlation_path="variables.input.runMarker",
+)
+with ex.expect_request(save) as sent:
+    ex.click(SAVE_BUTTON)
+```
+
+`correlation_path` also accepts `/variables/input/runMarker`. A missing
+field, a different field, an echoed response value or a URL parameter
+cannot satisfy that path. Without a path, Testence looks for a string in
+the request JSON, a single-valued query key or the response JSON. Numbers,
+booleans and null no longer match their string representations. Do not rely
+on the broader search when a marker can occur elsewhere.
+
+Duplicate JSON keys, non-finite numbers and malformed JSON cannot supply
+an ID. `Response.json` and `NetRecord.json_body()` return `None` for these
+inputs. Bodies larger than the capture limit are omitted in full. Keep
+the visible result and fresh independent read in the scenario.
+
 Use a nonempty URL fragment and a positive integer timeout in milliseconds.
 A bare HTTP verb, surrounding whitespace or conflicting methods fail before
 the action. The engine requires an integer mark from the current log between

@@ -14,6 +14,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, ContextManager, Protocol, runtime_checkable
 
+from testence._network_json import network_json
+
 from .ws_match import WsMatch
 
 #: How a Target may address an element. Order reflects preference: semantics first,
@@ -152,20 +154,13 @@ class NetRecord:
     mocked: bool = False
 
     def json_body(self) -> Any:
-        """Parsed response body, or ``None`` when absent or not JSON.
+        """Parsed response body, or ``None`` when absent, invalid or ambiguous.
 
         With body capture enabled, an admitted mutation or error response
         within the size limits can carry the created entity's id. Use it for
         correlation. A response alone does not establish persistence.
         """
-        if not self.response_body:
-            return None
-        import json
-
-        try:
-            return json.loads(self.response_body)
-        except ValueError:
-            return None
+        return network_json(self.response_body)
 
 
 def dump_net(records: list[NetRecord]) -> str:

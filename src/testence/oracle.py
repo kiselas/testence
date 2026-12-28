@@ -9,8 +9,8 @@ class UI tests exist for — client logic diverging from server logic.
 from __future__ import annotations
 
 import inspect
-import json
 import math
+import re
 import time
 import urllib.parse
 from collections.abc import Mapping
@@ -19,6 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, cast
 
+from testence._network_json import network_json
 from testence.api import ApiClient, Response
 from testence.engine import NetRecord
 from testence.engine.conditions import validate_network_wait
@@ -107,16 +108,44 @@ class OracleInconclusive(AssertionError):
 def _origin(url: str) -> tuple[str, str, int | None]:
     parsed = urllib.parse.urlsplit(url)
     scheme = parsed.scheme.lower()
-    port = parsed.port or (443 if scheme == "https" else 80 if scheme == "http" else None)
+    port = parsed.port
+    if port is None:
+        port = 443 if scheme == "https" else 80 if scheme == "http" else None
     return scheme, (parsed.hostname or "").lower(), port
 
 
 def _contains_scalar(value: Any, wanted: str) -> bool:
-    if isinstance(value, dict):
-        return any(_contains_scalar(item, wanted) for item in value.values())
-    if isinstance(value, list):
-        return any(_contains_scalar(item, wanted) for item in value)
-    return str(value) == wanted
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, str) and item == wanted:
+            return True
+    return False
+
+
+_MISSING = object()
+
+
+def _request_json(raw: str) -> Any:
+    return network_json(raw, invalid=_MISSING)
+
+
+def _request_reader() -> Callable[[str], Any]:
+    previous: str | None = None
+    value: Any = _MISSING
+
+    def decode(raw: str) -> Any:
+        nonlocal previous, value
+        if raw is not previous:
+            value = _request_json(raw)
+            previous = raw
+        return value
+
+    return decode
 
 
 _READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
@@ -124,7 +153,11 @@ _READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
 
 @dataclass(frozen=True)
 class RequestExpectation:
-    """Identity of the one mutation response that belongs to an action."""
+    """Identity of the one mutation response that belongs to an action.
+
+    Set correlation_path to require the string ID in that request JSON
+    field. Dotted paths and JSON Pointer use the ExpectedState conventions.
+    """
 
     path: str
     method: str
@@ -132,6 +165,7 @@ class RequestExpectation:
     correlation_id: str | None = None
     graphql_operation: str | None = None
     predicate: Callable[[NetRecord], bool] | None = None
+    correlation_path: str | None = None
 
     def __post_init__(self) -> None:
         if not self.path.startswith("/"):
@@ -150,38 +184,66 @@ class RequestExpectation:
             scheme, host, _port = _origin(self.origin)
             if scheme not in {"http", "https"} or not host:
                 raise ValueError("request expectation origin must be absolute HTTP(S)")
-        if self.correlation_id == "" or self.graphql_operation == "":
-            raise ValueError("request correlation and GraphQL operation cannot be empty")
+        for value in (self.correlation_id, self.graphql_operation, self.correlation_path):
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError("request correlation and GraphQL filters require nonempty strings")
+        if self.correlation_path is not None and self.correlation_id is None:
+            raise ValueError("correlation_path requires correlation_id")
+        if self.correlation_path and self.correlation_path.startswith("/"):
+            if re.search(r"~(?![01])", self.correlation_path):
+                raise ValueError("invalid JSON Pointer escape in correlation_path")
 
     def matches(self, record: NetRecord) -> bool:
+        return self._matches(record, _request_json)
+
+    def _for_wait(self) -> Callable[[NetRecord], bool]:
+        """Reuse only an immutable request's parse within this one wait."""
+        if type(self) is not RequestExpectation or (
+            self.correlation_id is None and self.graphql_operation is None
+        ):
+            return self.matches
+        decode = _request_reader()
+        return lambda record: self._matches(record, decode)
+
+    def _matches(self, record: NetRecord, decode: Callable[[str], Any]) -> bool:
         parsed = urllib.parse.urlsplit(record.url)
         if parsed.path != self.path or record.method.upper() != self.method.upper():
             return False
         if self.origin is not None and _origin(record.url) != _origin(self.origin):
             return False
         body: Any = None
-        if (
-            self.graphql_operation is not None or self.correlation_id is not None
-        ) and record.request_body:
-            try:
-                body = json.loads(record.request_body)
-            except ValueError:
-                body = record.request_body
+        if self.graphql_operation is not None or self.correlation_id is not None:
+            raw = record.request_body
+            if raw is not None:
+                if type(raw) is not str:
+                    return False
+                body = decode(raw)
+                if body is _MISSING:
+                    return False
         if self.graphql_operation is not None:
             if not isinstance(body, dict) or body.get("operationName") != self.graphql_operation:
                 return False
         if self.correlation_id is not None:
-            query = urllib.parse.parse_qs(parsed.query)
-            if not _contains_scalar(query, self.correlation_id) and not (
-                body is not None and _contains_scalar(body, self.correlation_id)
-            ):
-                response = record.json_body()
-                if response is None or not _contains_scalar(response, self.correlation_id):
+            if self.correlation_path is not None:
+                # Only this request field can identify the action. An echo
+                # in a response, another field or the query cannot replace it.
+                if _at(body, self.correlation_path) != self.correlation_id:
                     return False
+            elif body is None or not _contains_scalar(body, self.correlation_id):
+                try:
+                    query = urllib.parse.parse_qs(
+                        parsed.query, keep_blank_values=True, errors="strict"
+                    )
+                except UnicodeDecodeError:
+                    return False
+                if not any(
+                    len(values) == 1 and values[0] == self.correlation_id
+                    for values in query.values()
+                ):
+                    response = record.json_body()
+                    if response is None or not _contains_scalar(response, self.correlation_id):
+                        return False
         return self.predicate(record) if self.predicate is not None else True
-
-
-_MISSING = object()
 
 
 class _PredicateError(Exception):
@@ -199,8 +261,16 @@ def _at(document: Any, path: str) -> Any:
     for part in parts:
         if isinstance(current, dict) and part in current:
             current = current[part]
-        elif isinstance(current, list) and part.isdigit() and int(part) < len(current):
-            current = current[int(part)]
+        elif isinstance(current, list) and part.isascii() and part.isdigit():
+            if path.startswith("/") and len(part) > 1 and part.startswith("0"):
+                return _MISSING
+            try:
+                index = int(part)
+            except ValueError:
+                return _MISSING
+            if index >= len(current):
+                return _MISSING
+            current = current[index]
         else:
             return _MISSING
     return current
@@ -1029,20 +1099,21 @@ def _verify_mutation(
     if type(mark) is not int or mark < 0:
         raise OracleInconclusive("invalid network capture position before mutation")
     actions.click(save_target, intent=f"delete {name}" if deletion else f"save {name}")
+    matches = request._for_wait()
     try:
         response = actions.engine.wait_for_response(
             request.path,
             method=request.method,
             since=mark,
             timeout_ms=request_timeout_ms,
-            predicate=request.matches,
+            predicate=matches,
         )
     except NetworkCaptureError:
         response = None
         incomplete = True
     else:
         incomplete = network_incomplete(actions.engine, mark)
-    records = [record for record in actions.engine.network_log()[mark:] if request.matches(record)]
+    records = [record for record in actions.engine.network_log()[mark:] if matches(record)]
     operation = {
         "path": request.path,
         "method": request.method.upper(),
@@ -1051,6 +1122,8 @@ def _verify_mutation(
         "matching_requests": len(records),
         "status": response.status if response is not None else None,
     }
+    if request.correlation_path is not None:
+        operation["correlation_source"] = "request_field"
     if deletion:
         operation["present_before"] = True
         if collection_before is not None:

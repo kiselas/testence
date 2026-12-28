@@ -1094,12 +1094,18 @@ class PlaywrightCdpEngine(Engine):
                 for allowed in self.admitted_body_content_types
             )
 
-        def bounded(value: str, limit: int | None = None) -> str:
-            cap = self.body_cap_bytes if limit is None else limit
-            raw = value.encode("utf-8")
+        def bounded_console(value: str) -> str:
+            cap = self.body_cap_bytes
+            raw = value[: cap + 1].encode("utf-8")
             if len(raw) <= cap:
                 return value
             return raw[:cap].decode("utf-8", errors="ignore")
+
+        def body_size(value: str) -> int:
+            # A character count over the cap already rules out capture.
+            if len(value) > self.body_cap_bytes or value.isascii():
+                return len(value)
+            return len(value.encode("utf-8"))
 
         def declared_size(headers: dict[str, str]) -> int | None:
             try:
@@ -1134,7 +1140,7 @@ class PlaywrightCdpEngine(Engine):
                                 size = len(raw)
                         if size is not None and size <= self.body_cap_bytes:
                             body = request.post_data
-                            return bounded(body) if body else None
+                            return body or None
                 except Exception:  # noqa: BLE001 - malformed body must not lose the request
                     omit("request_body_error")
                     return None
@@ -1153,7 +1159,15 @@ class PlaywrightCdpEngine(Engine):
             method = request.method
             captured_body = capture_request(request, method)
             base_bytes = len(method.encode("utf-8")) + len(url.encode("utf-8"))
-            body_bytes = len(captured_body.encode("utf-8")) if captured_body else 0
+            body_bytes = 0
+            if captured_body:
+                # The declared size may describe compressed bytes. A prefix
+                # ending in valid JSON is not the complete request.
+                body_bytes = body_size(captured_body)
+                if body_bytes > self.body_cap_bytes:
+                    omit("request_body_policy")
+                    captured_body = None
+                    body_bytes = 0
             if not reserve(base_bytes + body_bytes, "network_byte_cap"):
                 if captured_body is None or not reserve(base_bytes, "network_byte_cap"):
                     self._last_network_drop = len(self._net)
@@ -1184,8 +1198,11 @@ class PlaywrightCdpEngine(Engine):
                 ):
                     omit("response_body_policy")
                     return
-                captured = bounded(response.text())
-                if reserve(len(captured.encode("utf-8")), "network_byte_cap"):
+                captured = response.text()
+                size = body_size(captured)
+                if size > self.body_cap_bytes:
+                    omit("response_body_policy")
+                elif reserve(size, "network_byte_cap"):
                     rec.response_body = captured
             except Exception:  # noqa: BLE001 - evidence capture is best-effort
                 rec.response_body = "<body unavailable>"
@@ -1232,7 +1249,7 @@ class PlaywrightCdpEngine(Engine):
 
         def on_console(msg: Any) -> None:
             if msg.type in ("error", "warning"):
-                text = bounded(str(msg.text))
+                text = bounded_console(str(msg.text))
                 size = len(msg.type.encode("utf-8")) + len(text.encode("utf-8"))
                 if len(self._console) >= _TAP_RECORD_CAP:
                     omit("console_record_cap")

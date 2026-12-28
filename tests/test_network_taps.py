@@ -1,7 +1,9 @@
 """Network metadata must survive body errors without paying for disabled capture."""
 
 from collections import Counter
-from types import SimpleNamespace
+from collections.abc import Callable
+from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -23,7 +25,7 @@ class Message:
         self.fields = {"content-type": "application/problem+json; charset=UTF-8"}
         if request is not None:
             self.fields["content-length"] = str(len(body))
-        self.reads = Counter()
+        self.reads: Counter[str] = Counter()
         self.pending = None
         self.observed_status = []
 
@@ -56,8 +58,8 @@ class Message:
 
 def taps(**options):
     engine = PlaywrightCdpEngine(**options)
-    callbacks = {}
-    engine._attach_taps(SimpleNamespace(on=callbacks.__setitem__))
+    callbacks: dict[str, Callable[[Any], None]] = {}
+    engine._attach_taps(Mock(on=callbacks.__setitem__))
     return engine, callbacks
 
 
@@ -202,3 +204,27 @@ def test_byte_limit_retains_only_metadata(monkeypatch):
     assert record.status == 201 and record.request_body is record.response_body is None
     assert engine._capture_bytes == limit
     assert engine._capture_omissions == {"network_byte_cap": 2}
+
+
+@pytest.mark.parametrize("suffix", [b"", b" ", "ж".encode(), b'{"id":8}'])
+def test_size_after_decoding_never_turns_a_prefix_into_json(suffix):
+    complete = b'{"id":7}'
+    engine, callbacks = taps(capture_network_bodies=True, body_cap_bytes=len(complete))
+    req = Message(body=complete + suffix)
+    res = Message(request=req, body=complete + suffix)
+    for msg in (req, res):
+        msg.fields["content-length"] = str(len(complete))
+    callbacks["request"](req)
+    callbacks["response"](res)
+    (record,) = engine.network_log()
+    assert record.status == 201
+    expected = None if suffix else complete.decode()
+    assert record.request_body == record.response_body == expected
+    retained = len((req.method + req.url).encode()) + (0 if suffix else 2 * len(complete))
+    assert engine._capture_bytes == retained
+    if suffix:
+        assert record.json_body() is None
+        assert engine._capture_omissions == {"request_body_policy": 1, "response_body_policy": 1}
+    else:
+        assert record.json_body() == {"id": 7}
+        assert not engine._capture_omissions

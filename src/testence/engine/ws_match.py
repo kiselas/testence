@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import json
 import math
 import re
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
+
+from testence._network_json import network_json
 
 
 def _validate(value: Any, depth: int = 0) -> None:
@@ -41,19 +42,7 @@ def _matches(expected: Any, actual: Any) -> bool:
     return bool(expected == actual)
 
 
-def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    parsed = dict(pairs)
-    if len(parsed) != len(pairs):
-        raise ValueError("ambiguous JSON")
-    return parsed
-
-
-def _invalid_constant(_: str) -> None:
-    raise ValueError("non-JSON constant")
-
-
 _HEADER = re.compile(r"42(?:(/[^,]*),)?[0-9]*(?=\[)")
-_DECODE = json.JSONDecoder(object_pairs_hook=_unique, parse_constant=_invalid_constant).decode
 
 
 @dataclass(frozen=True, repr=False, kw_only=True)
@@ -103,10 +92,7 @@ class WsMatch:
             if not header or (header[1] or "/") != (self.namespace or "/"):
                 return False
             payload = payload[header.end() :]
-        try:
-            obj = _DECODE(payload)
-        except (ValueError, RecursionError):
-            return False
+        obj = network_json(payload)
         if self.event is not None:
             if not isinstance(obj, list) or not obj or obj[0] != self.event:
                 return False

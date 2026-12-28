@@ -351,6 +351,37 @@ created_id = sent.response.json_body()["id"]     # needs capture_policy.network_
 состояние заново. Для метода, origin, correlation id или операции GraphQL передайте
 `RequestExpectation`. `sent.response.mocked` истинно для ответа от `ex.route`.
 
+Если несколько операций используют один адрес, укажите точное поле
+запроса и строковый идентификатор из подготовки теста. Для синтетического
+стенда с [захватом тел запросов](configuration.md#политика-сбора-evidence)
+имя операции и идентификатор должны совпасть в одном запросе.
+
+```python
+from testence.oracle import RequestExpectation
+
+save = RequestExpectation(
+    "/graphql", "POST", origin=settings.base_url,
+    graphql_operation="SaveWidget",
+    correlation_id=widget.run_marker,
+    correlation_path="variables.input.runMarker",
+)
+with ex.expect_request(save) as sent:
+    ex.click(SAVE_BUTTON)
+```
+
+Для `correlation_path` подходит и запись `/variables/input/runMarker`.
+Совпадение в соседнем поле, ответе или параметре URL не заменяет нужное
+поле. Без пути Testence ищет строку в JSON запроса, параметре URL с
+единственным значением или JSON ответа. Числа, логические значения и
+`null` больше не приводятся к строке. Задайте путь, если метка может
+встретиться в других полях.
+
+Повтор ключа, бесконечность, NaN или синтаксическая ошибка в JSON
+исключают получение идентификатора из этого тела. Для таких данных
+`Response.json` и `NetRecord.json_body()` возвращают `None`. При превышении
+лимита тело пропускается целиком. В сценарии сохраните проверку результата
+на экране и независимое чтение состояния.
+
 Передайте непустую часть URL и положительный целый таймаут в миллисекундах.
 HTTP-метод вместо адреса, пробелы по краям или противоречивые методы
 вызовут ошибку до действия. Метка движка должна быть целым числом от нуля
