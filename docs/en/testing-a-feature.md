@@ -123,6 +123,15 @@ that save's response. A read of an id the test chose before the click can only f
 a row that already existed, and is `verified` even when Save never reached the server;
 `ex.verify_state` proves a state, not which action caused it.
 
+With `x-testence-persistence`, the reviewed click binds a single original
+browser request at its position in the capture log. The Playwright response
+wait includes page preparation, delivery and filtering. A late status or a
+value-equal copy cannot confirm the write. A timeout or abort produces a
+single failed wait with its elapsed time. Inspect the persistence error on
+the assertion even when a separate `ex.verify_state` read passed. With
+`save_and_verify_state` an unconfirmed response stops the helper before
+it can choose an entity to read.
+
 Avoid arbitrary sleeps. Wait for the state that matters: a request, response,
 visible value, row count or application-specific readiness signal.
 
