@@ -28,6 +28,12 @@ before observing state. A pending response may finish within a separate
 budget bounded by the configured observation deadline. The save helper
 already waits for completion and receives no second wait.
 
+The recorded click must be a single strict action. Check the opening
+and closing flags, the integer child count and the actual sequence of
+step boundaries. A matching fresh response cannot compensate for a
+weakened or composite action. Keep the visible observation and report
+the broken link as unverified persistence.
+
 During each poll, require the original response returned by the fresh
 client read. Compare it with the in-memory snapshot before evaluation.
 Retain first and last polls, event references, and a digest over selected

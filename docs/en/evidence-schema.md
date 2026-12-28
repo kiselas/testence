@@ -196,6 +196,14 @@ is `not_called`, `raised` or `returned`. The start records a request with
 or method-lookup failure stays `not_called`; an invoked method that throws is `raised`.
 Fast operations keep their existing `weakenings`. Fill values/arguments are not copied.
 
+For a reviewed gesture the opening `weakenings` must be an empty array.
+The closing step may omit this field or repeat the empty array. A gesture
+must end with integer `children: 0` and contain no other step boundary.
+Notes and network events may occur inside the gesture. These rules also
+apply to the click that links a browser write to a fresh read. If that
+click is incomplete, the visible result remains in the ledger and the
+persistence claim is unverified even when the GET returns the expected value.
+
 Only `upload` requires the boolean `has_paths` on both edges. It is true
 for a nonempty list of nonempty paths. The operation omits paths and file
 contents. Testence suppresses the fingerprint text and reports the exception
