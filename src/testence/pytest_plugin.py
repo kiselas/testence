@@ -53,14 +53,6 @@ from testence.schedule import (
     xdist_group_key,
     xdist_groups,
 )
-from testence.testplan import (
-    ALLURE_TESTPLAN_ENV,
-    UNRESOLVED_POLICIES,
-    SelectionCandidate,
-    TestPlanError,
-    load_testplan,
-    resolve,
-)
 from testence.tracebacks import FULL_TRACE_ENV, FULL_TRACE_HINT, shorten
 from testence.triage import assemble_pack
 from testence.triage.heal import propose
@@ -216,7 +208,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
     group.addoption(
         "--testence-testplan-unresolved",
-        choices=UNRESOLVED_POLICIES,
+        choices=allure_compat.UNRESOLVED_POLICIES,
         default=os.environ.get("TESTENCE_TESTPLAN_UNRESOLVED", "warn"),
         help=(
             "Allure test plan entries that match no collected test: warn and run the "
@@ -653,12 +645,14 @@ def _resolve_contract(
     )
 
 
-def _fail_worker_collection(item: pytest.Item, items: list[pytest.Item], message: str) -> None:
+def _fail_worker_collection(
+    config: pytest.Config, nodeid: str, items: list[pytest.Item], message: str
+) -> None:
     # UsageError still sends xdist a nonempty collection from pytest's finally
     # block. Report the failure before the scheduler receives any runnable IDs.
-    item.config.hook.pytest_collectreport(
+    config.hook.pytest_collectreport(
         report=pytest.CollectReport(
-            nodeid=item.nodeid,
+            nodeid=nodeid,
             outcome="failed",
             longrepr=f"{message} Aborted collection of {len(items)} items.",
             result=[],
@@ -687,7 +681,8 @@ class _LongestFirst:
                 if not xdist_groups(item):
                     continue
                 _fail_worker_collection(
-                    item,
+                    item.config,
+                    item.nodeid,
                     items,
                     "--testence-schedule balanced requires --dist loadgroup for xdist_group tests.",
                 )
@@ -732,11 +727,16 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         except ContractError as exc:
             message = f"{_test_id(item)}: invalid Testence contract: {exc}"
             if _xdist_worker(config):
-                _fail_worker_collection(item, items, message)
+                _fail_worker_collection(config, item.nodeid, items, message)
                 return
             raise pytest.UsageError(message) from exc
     _warn_about_allure_identity(config, items)
-    _apply_testplan(config, items)
+    try:
+        _apply_testplan(config, items)
+    except pytest.UsageError as exc:
+        if not _xdist_worker(config):
+            raise
+        _fail_worker_collection(config, allure_compat.ALLURE_TESTPLAN_ENV, items, str(exc))
 
 
 def _warn_about_allure_identity(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -796,11 +796,13 @@ def _warn_about_allure_identity(config: pytest.Config, items: list[pytest.Item])
 
 
 def _apply_testplan(config: pytest.Config, items: list[pytest.Item]) -> None:
-    raw_path = os.environ.get(ALLURE_TESTPLAN_ENV)
+    raw_path = os.environ.get(allure_compat.ALLURE_TESTPLAN_ENV)
     if raw_path is None:
         return
     if not raw_path.strip():
-        raise pytest.UsageError(f"{ALLURE_TESTPLAN_ENV} must not be empty")
+        raise pytest.UsageError(f"{allure_compat.ALLURE_TESTPLAN_ENV} must not be empty")
+    from testence.testplan import SelectionCandidate, TestPlanError, load_testplan, resolve
+
     try:
         plan = load_testplan(raw_path)
         if not plan.tests:
@@ -815,20 +817,22 @@ def _apply_testplan(config: pytest.Config, items: list[pytest.Item]) -> None:
             if deselected:
                 config.hook.pytest_deselected(items=deselected)
             return
+        needs_names = any(entry.selector is not None for entry in plan.tests)
         candidates: list[SelectionCandidate] = []
         for item in items:
+            nodeid = _test_id(item)
             identity = item.stash[_IDENTITY_KEY]
             metadata = item.stash.get(_METADATA_KEY, None)
             candidates.append(
                 SelectionCandidate(
-                    nodeid=_test_id(item),
+                    nodeid=nodeid,
                     project_id=str(identity["project_id"]),
                     case_id=str(identity["case_id"]),
                     variant_id=str(identity["variant_id"]),
                     allure_id=metadata.allure_id if metadata is not None else None,
-                    full_name=allure_compat.full_name(
-                        _test_id(item), getattr(item, "originalname", None)
-                    ),
+                    full_name=allure_compat.full_name(nodeid, getattr(item, "originalname", None))
+                    if needs_names
+                    else None,
                 )
             )
         selection = resolve(

@@ -21,9 +21,12 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-ALLURE_TESTPLAN_ENV = "ALLURE_TESTPLAN_PATH"
+from .allure_compat import ALLURE_TESTPLAN_ENV as ALLURE_TESTPLAN_ENV
+from .allure_compat import UNRESOLVED_POLICIES as UNRESOLVED_POLICIES
+from .contracts.document import DocumentError
+from .contracts.document import _object as _unique_keys
+
 TESTPLAN_VERSION = "1.0"
-UNRESOLVED_POLICIES = ("warn", "fail")
 
 
 class TestPlanError(ValueError):
@@ -80,8 +83,8 @@ def load_testplan(path: Path | str) -> TestPlan:
     if len(raw) > 1_048_576:
         raise TestPlanError("Allure test plan exceeds 1 MiB")
     try:
-        value = json.loads(raw)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        value = json.loads(raw, object_pairs_hook=_unique_keys)
+    except (UnicodeDecodeError, json.JSONDecodeError, DocumentError) as exc:
         raise TestPlanError(f"invalid Allure test plan JSON: {exc}") from exc
     if not isinstance(value, dict):
         raise TestPlanError("Allure test plan must be an object")
@@ -127,34 +130,38 @@ def load_testplan(path: Path | str) -> TestPlan:
     return TestPlan(TESTPLAN_VERSION, tuple(entries), tuple(warnings))
 
 
-def _matches(entry: TestPlanEntry, candidate: SelectionCandidate) -> bool:
-    if entry.id is not None and candidate.allure_id == entry.id:
-        return True
-    if entry.selector is None:
-        return False
-    return entry.selector in {
-        candidate.nodeid.replace("\\", "/"),
-        candidate.namespaced_selector,
-        *((candidate.full_name,) if candidate.full_name else ()),
-    }
-
-
 def resolve(
     plan: TestPlan, candidates: list[SelectionCandidate], *, unresolved: str = "warn"
 ) -> Selection:
     """Indices of the candidates a plan selects, and the entries that matched none."""
     if unresolved not in UNRESOLVED_POLICIES:
         raise TestPlanError(f"unresolved policy must be one of {', '.join(UNRESOLVED_POLICIES)}")
+    # Only index requested keys. Keep IDs and selectors separate even when
+    # their spelling coincides. A match can satisfy several different entries.
+    ids = {e.id: False for e in plan.tests if e.id is not None}
+    selectors = {e.selector: False for e in plan.tests if e.selector is not None}
+    namespaced = any(key.startswith("testence://") for key in selectors)
     selected: set[int] = set()
-    missing: list[TestPlanEntry] = []
-    for entry in plan.tests:
-        matches = [
-            index for index, candidate in enumerate(candidates) if _matches(entry, candidate)
-        ]
-        if matches:
-            selected.update(matches)
-        else:
-            missing.append(entry)
+    for index, candidate in enumerate(candidates):
+        if candidate.allure_id is not None and candidate.allure_id in ids:
+            ids[candidate.allure_id] = True
+            selected.add(index)
+        if selectors:
+            for alias in (
+                candidate.nodeid.replace("\\", "/"),
+                candidate.namespaced_selector if namespaced else None,
+                candidate.full_name or None,
+            ):
+                if alias is not None and alias in selectors:
+                    selectors[alias] = True
+                    selected.add(index)
+    missing = [
+        e
+        for e in plan.tests
+        if not (
+            (e.id is not None and ids[e.id]) or (e.selector is not None and selectors[e.selector])
+        )
+    ]
     if missing and unresolved == "fail":
         first = missing[0]
         raise TestPlanError(
