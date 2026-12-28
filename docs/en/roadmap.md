@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-489 · Operation and outcome totals
+
+[Summary construction](../audits/2026-12-23/playwright-diagnostics/wait-sums.md) took 18.18% less time for 1,992 complete
+samples, about 4.4 ms per thousand samples. Operation and outcome rows
+remain independent. All 144 NextDish dashboard waits matched the host
+clocks. Next cross-check their individual probe records before comparing
+Playwright schedules.
+
 ## S8-488 · Individual engine calls
 
 [85 saved ledgers](../audits/2026-12-23/playwright-diagnostics/slowest-waits.md) support a bounded ranking in `timing` and

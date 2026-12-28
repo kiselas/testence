@@ -71,9 +71,16 @@ def summarize_operations(ledger: list[dict[str, Any]]) -> dict[str, dict[str, An
             bucket = group.setdefault("conditions", {}).setdefault(condition, {"n": 0, "ms": 0.0})
             bucket["ms"] = round(bucket["ms"] + entry["ms"], 1)
             bucket["n"] += 1
-        for row in (group, part):
-            row["ms"] = round(row["ms"] + entry["ms"], 1)
-            row["n"] += 1
+        # Until the first different outcome both sums have the same history.
+        # Keep distinct rows so a later failure can diverge without a rescan.
+        group["ms"] = round(group["ms"] + entry["ms"], 1)
+        group["n"] += 1
+        if len(parts) == 1:
+            part["ms"] = group["ms"]
+            part["n"] = group["n"]
+        else:
+            part["ms"] = round(part["ms"] + entry["ms"], 1)
+            part["n"] += 1
     return by_op
 
 
