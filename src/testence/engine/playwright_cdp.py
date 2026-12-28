@@ -1326,6 +1326,7 @@ class PlaywrightCdpEngine(Engine):
             if not record["ok"]:
                 record.pop("confirmation", None)
                 record.pop("visibility_probes", None)
+                record.pop("hidden_probes", None)
                 record.pop("text_probes", None)
                 record.pop("state_probes", None)
                 record.pop("field_probes", None)
@@ -2071,7 +2072,7 @@ class PlaywrightCdpEngine(Engine):
                 remaining = math.ceil((deadline - last_timeout) * 1000)
                 if remaining <= 0:
                     raise
-                if plain:
+                if plain or state == "hidden":
                     # Reuse the deadline clock. A match returns immediately so
                     # no metric calculation precedes the final deadline check.
                     probes = (
@@ -2350,7 +2351,7 @@ class PlaywrightCdpEngine(Engine):
         op: str,
         detail: str,
         timeout_ms: int,
-        check: Callable[[float], _StateProbes | None],
+        check: Callable[[float], _StateProbes | tuple[int, int, int] | None],
         *,
         visible_field: bool = False,
     ) -> None:
@@ -2369,17 +2370,19 @@ class PlaywrightCdpEngine(Engine):
                 record, timeout_ms, deadline, time.monotonic()
             ):
                 raise AssertionError(f"{op} {detail}: no confirmation within {timeout_ms} ms")
-            if probes is not None:
+            if op == "expect_hidden" and probes is not None:
+                record["hidden_probes"] = probes
+            elif probes is not None:
                 record["field_probes" if visible_field else "state_probes"] = probes
 
     def expect_hidden(self, target: Target, timeout_ms: int | None = None) -> None:
         timeout = timeout_ms or self.timeout_ms
 
-        def check(deadline: float) -> None:
+        def check(deadline: float) -> tuple[int, int, int]:
             try:
                 locator = self._locate(target)
                 remaining = self._remaining_read_budget(deadline, timeout, "hidden")
-                self._wait_for_visibility(locator, remaining, "hidden")
+                return self._wait_for_visibility(locator, remaining, "hidden")
             except PlaywrightTimeoutError as exc:
                 raise AssertionError(f"target did not become hidden within {timeout} ms") from exc
             except PlaywrightError as exc:

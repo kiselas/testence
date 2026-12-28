@@ -34,10 +34,9 @@ def summary(entry: dict[str, Any]) -> dict[str, Any]:
         row["router_probe"] = entry["router_probe"]
     if "confirmation" in entry and (sample := confirmation(entry)):
         row["confirmation"] = sample
-    if "visibility_probes" in entry and (probes := timing_visibility.sample(entry)):
-        row["visibility_probes"] = probes
-    if "text_probes" in entry and (probes := timing_visibility.sample(entry, text=True)):
-        row["text_probes"] = probes
+    if (key := timing_visibility.OP_PROBES.get(op)) and key in entry:
+        if probes := timing_visibility.sample(entry, key=key):
+            row[key] = probes
     if ("state_probes" in entry or "field_probes" in entry) and (
         state := timing_state.sample(entry)
     ):

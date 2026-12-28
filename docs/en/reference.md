@@ -471,6 +471,19 @@ Use `measured` and `unmeasured` to check coverage before comparing runs.
 The difference between elapsed and requested time cannot establish
 how much earlier the element was visible.
 
+`wait_outcomes.hidden_probes` uses these fields for successful Playwright
+`expect_hidden` calls, including secondary browsers. It counts calls across
+the Python driver boundary. Playwright may poll several times inside a
+single call. Tracing and short waits use one native expectation. Intermediate
+timeouts stay inside the original budget. A failed check contributes no
+successful sample. An invalid hidden breakdown leaves other metrics intact.
+
+`ex.expect_hidden` now records the DSL operation on both step boundaries,
+also for a legacy adapter using `wait_while_visible`. The latter supplies
+no Playwright probe counts. A comparison against an older untyped step can
+withhold the wall percentage. For save flows, keep the visible result and
+any required independent read. A closed dialog alone cannot prove a save.
+
 `wait_outcomes.text_probes` uses the same fields for successful
 `expect_text` checks, including `unique=True`. A single selector can
 evaluate the address, text and layout together. On this path, three

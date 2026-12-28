@@ -6,6 +6,12 @@ from itertools import accumulate
 from typing import Any
 
 _FIELDS = ("measured", "repeated", "timeouts", "requested_ms", "elapsed_us")
+PROBE_OPS = {
+    "visibility_probes": "expect_visible",
+    "hidden_probes": "expect_hidden",
+    "text_probes": "expect_text",
+}
+OP_PROBES = {op: key for key, op in PROBE_OPS.items()}
 
 # Accept only prefixes of the split or paced schedule on the two drivers.
 # Keep the offline reader independent of the installed browser package.
@@ -45,7 +51,7 @@ def _valid(
     requested_ms: int,
     elapsed_us: int,
     *,
-    text: bool = False,
+    key: str,
 ) -> bool:
     if not (
         0 < measured < 10**15
@@ -54,7 +60,17 @@ def _valid(
         and bool(repeated) == bool(elapsed_us)
     ):
         return False
-    if text:
+    if key == "hidden_probes":
+        # A hidden wait can exhaust three 100 ms windows then six 250 ms
+        # windows. Only checks with all three short windows can reach long ones.
+        long, remainder = divmod(requested_ms - 100 * timeouts, 150)
+        short = timeouts - long
+        return (
+            remainder == 0
+            and repeated <= short <= 3 * repeated
+            and 0 <= long <= 6 * ((short - repeated) // 2)
+        )
+    if key == "text_probes":
         return _text_budget(repeated, timeouts, requested_ms)
     return (
         repeated <= timeouts <= repeated * 30
@@ -63,23 +79,22 @@ def _valid(
     )
 
 
-def sample(entry: dict[str, Any], *, text: bool = False) -> tuple[int, int, int] | None:
-    raw = entry.get("text_probes" if text else "visibility_probes")
+def sample(entry: dict[str, Any], *, key: str = "visibility_probes") -> tuple[int, int, int] | None:
+    raw = entry.get(key)
     if (
         entry.get("ok") is True
-        and entry.get("op") == ("expect_text" if text else "expect_visible")
+        and entry.get("op") == PROBE_OPS[key]
         and isinstance(raw, tuple)
         and len(raw) == 3
         and all(type(v) is int for v in raw)
-        and _valid(1, int(raw[0] > 0), *raw, text=text)
+        and _valid(1, int(raw[0] > 0), *raw, key=key)
     ):
         return raw[0], raw[1], raw[2]
     return None
 
 
-def add(group: dict[str, Any], value: tuple[int, int, int], *, text: bool = False) -> None:
+def add(group: dict[str, Any], value: tuple[int, int, int], *, key: str) -> None:
     timeouts, budget, elapsed = value
-    key = "text_probes" if text else "visibility_probes"
     row = group.get(key)
     if row is None:
         row = group[key] = dict.fromkeys(_FIELDS, 0)
@@ -91,14 +106,14 @@ def add(group: dict[str, Any], value: tuple[int, int, int], *, text: bool = Fals
         row["elapsed_us"] += elapsed
 
 
-def read(op: str, raw: Any, ok: tuple[int, int] | None, *, text: bool = False) -> bool:
+def read(op: str, raw: Any, ok: tuple[int, int] | None, *, key: str) -> bool:
     if (
-        op != ("expect_text" if text else "expect_visible")
+        op != PROBE_OPS[key]
         or not ok
         or not isinstance(raw, dict)
         or raw.keys() != set(_FIELDS)
         or not all(type(v) is int for v in raw.values())
-        or not _valid(**raw, text=text)
+        or not _valid(**raw, key=key)
     ):
         return False
     count, tenths = ok

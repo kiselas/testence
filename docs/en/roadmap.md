@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-522 · Measure dialog closure
+
+[264 NextDish saves](../audits/2026-12-23/playwright-diagnostics/hidden-probes.md) reached a visible result in 161 ms at p95.
+Record the DSL operation and separate hidden probe counts. Processing
+2,000 saved wait events took 9.2–12.9% less time. Verify 60 new controls
+and measure the gap from disappearance to driver confirmation before
+changing the polling schedule.
+
 ## S8-521 · Compare browser reuse within each attempt
 
 [21 of 181 saved runs](../audits/2026-12-23/playwright-diagnostics/timing-contexts.md) recorded browser contexts. A change of context

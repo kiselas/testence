@@ -50,10 +50,9 @@ def summarize_operations(ledger: list[dict[str, Any]]) -> dict[str, dict[str, An
         part = parts.get(outcome)
         if part is None:
             part = parts[outcome] = {"n": 0, "ms": 0.0}
-        if "visibility_probes" in entry and (probes := timing_visibility.sample(entry)):
-            timing_visibility.add(group, probes)
-        if "text_probes" in entry and (probes := timing_visibility.sample(entry, text=True)):
-            timing_visibility.add(group, probes, text=True)
+        if (key := timing_visibility.OP_PROBES.get(op)) and key in entry:
+            if probes := timing_visibility.sample(entry, key=key):
+                timing_visibility.add(group, probes, key=key)
         if ("state_probes" in entry or "field_probes" in entry) and (
             state := timing_state.sample(entry)
         ):
@@ -105,12 +104,21 @@ class WaitOutcomes:
         self.conditions: Counter[str] = Counter()
         self.condition_tenths: Counter[str] = Counter()
         self.deadlines: dict[str, timing_deadlines.Summary] | None = {}
-        self.visibility: Counter[str] | None = Counter()
-        self.text: Counter[str] | None = Counter()
+        self.probes: dict[str, Counter[str] | None] = {}
         self.states: dict[str, Counter[str]] | None = {}
         self.rows: Counter[str] | None = Counter()
         self.row_cost: Counter[str] | None = Counter()
         self.invalid = False
+
+    def _merge_probes(self, key: str, values: dict[str, int] | None) -> None:
+        # Allocate only for observed metrics. Damage to one family is sticky
+        # across workers and never discards another family's measurements.
+        if values is None:
+            self.probes[key] = None
+        elif key not in self.probes:
+            self.probes[key] = Counter(values)
+        elif (totals := self.probes[key]) is not None:
+            totals.update(values)
 
     def _read_conditions(self, group: dict[str, Any], ok: Any) -> bool:
         # A failed read has no trustworthy observation. Only partition the
@@ -165,24 +173,32 @@ class WaitOutcomes:
                 duration += elapsed
                 self.counts[name, key] += count
                 self.tenths[name, key] += elapsed
-            if _sample(group) != (n, duration):
+            # One outcome usually repeats the exact validated count and time.
+            # Reject bool/float aliases for counts and bool aliases for times.
+            # Mixed outcomes still reconcile in integer tenths.
+            same = len(parts) == 1 and (
+                group is part
+                or (
+                    type(group.get("n")) is int
+                    and group["n"] == n
+                    and type(group.get("ms")) in (float, int)
+                    and group["ms"] == part["ms"]
+                )
+            )
+            if not same and _sample(group) != (n, duration):
                 self.invalid = True
                 return
             if "deadlines" in group and self.deadlines is not None:
                 if not timing_deadlines.read(self.deadlines, op, group["deadlines"], successful):
                     self.deadlines = None
-            if "visibility_probes" in group and self.visibility is not None:
-                probes = group["visibility_probes"]
-                if timing_visibility.read(op, probes, successful):
-                    self.visibility.update(probes)
-                else:
-                    self.visibility = None
-            if "text_probes" in group and self.text is not None:
-                probes = group["text_probes"]
-                if timing_visibility.read(op, probes, successful, text=True):
-                    self.text.update(probes)
-                else:
-                    self.text = None
+            if "visibility_probes" in group or "hidden_probes" in group or "text_probes" in group:
+                # Check even misplaced keys. Otherwise a damaged aggregate
+                # could leave partial totals for a different operation.
+                for key in timing_visibility.PROBE_OPS:
+                    if key in group:
+                        probes = group[key]
+                        valid = timing_visibility.read(op, probes, successful, key=key)
+                        self._merge_probes(key, probes if valid else None)
             if self.states is not None and ("state_probes" in group or "field_probes" in group):
                 if not timing_state.read(self.states, op, group, successful):
                     self.states = None
@@ -224,14 +240,8 @@ def wait_row(samples: Iterable[WaitOutcomes], *, complete: bool) -> dict[str, An
         if sample.conditions:
             merged.conditions.update(sample.conditions)
             merged.condition_tenths.update(sample.condition_tenths)
-        if sample.visibility is None:
-            merged.visibility = None
-        elif merged.visibility is not None and sample.visibility:
-            merged.visibility.update(sample.visibility)
-        if sample.text is None:
-            merged.text = None
-        elif merged.text is not None and sample.text:
-            merged.text.update(sample.text)
+        for key, probes in sample.probes.items():
+            merged._merge_probes(key, probes)
         if sample.states is None:
             merged.states = None
         elif merged.states is not None and sample.states:
@@ -259,7 +269,7 @@ def _report(sample: WaitOutcomes) -> dict[str, Any] | None:
     """Project fresh output without updating any input counters."""
     counts, tenths = sample.counts, sample.tenths
     conditions, condition_tenths = sample.conditions, sample.condition_tenths
-    visibility, text, states = sample.visibility, sample.text, sample.states
+    states = sample.states
     rows, row_cost, deadlines = sample.rows, sample.row_cost, sample.deadlines
     if not counts:
         return None
@@ -276,12 +286,10 @@ def _report(sample: WaitOutcomes) -> dict[str, Any] | None:
         for key in _OUTCOMES
     }
     result: dict[str, Any] = {**totals, "by_op": by_op}
-    if visibility:
-        result["visibility_probes"] = timing_visibility.report(
-            visibility, counts["expect_visible", "ok"]
-        )
-    if text:
-        result["text_probes"] = timing_visibility.report(text, counts["expect_text", "ok"])
+    if sample.probes:
+        for metric, operation in timing_visibility.PROBE_OPS.items():
+            if totals_probes := sample.probes.get(metric):
+                result[metric] = timing_visibility.report(totals_probes, counts[operation, "ok"])
     if states:
         result["state_probes"] = {
             op: timing_state.report(state, counts[op, "ok"]) for op, state in sorted(states.items())
@@ -325,10 +333,7 @@ def render_waits(row: dict[str, Any] | None, *, label: str = "engine operations"
                 f"{key} {bucket['ms']:.1f} ms x{bucket['n']} (largest: {largest} {cost:.1f} ms)"
             )
     lines = [f"  {label}: " + ", ".join(parts)]
-    for metric, operation in (
-        ("visibility_probes", "expect_visible"),
-        ("text_probes", "expect_text"),
-    ):
+    for metric, operation in timing_visibility.PROBE_OPS.items():
         v = row.get(metric)
         if not v or not v["repeated"]:
             continue

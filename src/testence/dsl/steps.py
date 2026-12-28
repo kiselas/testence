@@ -1088,15 +1088,19 @@ class Actions:
         )
 
     def expect_hidden(self, target: Target, intent: str | None = None) -> None:
+        """Check disappearance. The operation describes the DSL call, without binding a claim."""
+        operation = self._operation("expect_hidden")
         with self.step(
-            intent or f"expect {target.describe()} gone", target, check=True, _absence=True
+            intent or f"expect {target.describe()} gone",
+            target,
+            check=True,
+            _absence=True,
+            _operation=operation,
         ):
             require_capabilities(self.engine, "expect_hidden", Capability.DOM)
             method = getattr(self.engine, "expect_hidden", None)
-            if callable(method):
-                method(target)
-            else:  # engines written before expect_hidden: a wait, reported as before
-                self.engine.wait_while_visible(target)
+            # Keep the wait and its exception semantics on pre-expect_hidden engines.
+            operation.invoke(method if callable(method) else self.engine.wait_while_visible, target)
 
     def reset_storage(
         self, keys: list[str] | tuple[str, ...], intent: str | None = None, *, session: bool = False
