@@ -169,6 +169,48 @@ def post_wait(events, fingerprints):
     return tails
 
 
+def heading_entry(group, native_ns):
+    """Find the exact s6 call or account for a faster call outside the five."""
+    from testence.timing_polling import measured_ms
+
+    top = group["top"]
+    assert type(group["ops"]) is int and group["ops"] > 0
+    assert type(top) is list and len(top) == min(5, group["ops"])
+    assert type(native_ns) is int and native_ns > 0
+    previous = 10**15
+    match = None
+    for entry in top:
+        assert isinstance(entry, dict) and not entry.get("nested_in")
+        ms = measured_ms(entry["ms"])
+        assert ms is not None and ms == round(ms, 1) and ms <= previous
+        previous = ms
+        if entry["op"] != "expect_visible" or entry.get("detail") != LABELS[1]:
+            continue
+        assert match is None and entry["ok"] is True
+        assert type(entry["confirmation"]) is list and len(entry["confirmation"]) == 2
+        timeout, left = entry["confirmation"]
+        assert type(timeout) is type(left) is int and 0 < timeout < 10**12
+        assert 0 <= left <= timeout * 1000
+        # Confirmation encloses every native wait. The ledger surrounds it,
+        # rounded to 0.1 ms, while the remaining budget is rounded to 1 us.
+        elapsed_us = timeout * 1000 - left
+        assert native_ns <= elapsed_us * 1000 + 500
+        assert elapsed_us <= round(ms * 10) * 100 + 51
+        match = entry
+    if match is None:
+        assert group["ops"] > 5 and native_ns <= round(previous * 10) * 100_000 + 50_000
+    return match
+
+
+def match_probes(entry, n, requested, elapsed):
+    """The aggregate may include other waits. Match the heading itself when saved."""
+    raw = entry["visibility_probes"]
+    assert type(raw) is list and all(type(v) is int for v in raw)
+    assert raw == [n, requested, elapsed]
+    timeout, left = entry["confirmation"]
+    assert elapsed <= timeout * 1000 - left + 1
+
+
 def visibility(data, run, mode, expected, clocks, events, tails):
     from testence.timing_waits import WaitOutcomes, wait_row
 
@@ -184,6 +226,10 @@ def visibility(data, run, mode, expected, clocks, events, tails):
         e["case_id"]: e["seq"] for e in events if e["kind"] == "step.start" and e["step"] == "s6"
     }
     assert len(starts) == 24
+    addressed = [
+        e["seq"] for e in events if e["kind"] == "step.start" and e.get("target") == LABELS[1]
+    ]
+    assert addressed == list(starts.values())
     requests = expired = spent = 0
     for key, row in zip(headings, data["rows"], strict=True):
         seq, n, requested, elapsed, begin, windows, tail = row
@@ -215,6 +261,7 @@ def visibility(data, run, mode, expected, clocks, events, tails):
     )
     owners = {e["seq"]: e for e in events if e["kind"] == "step.end"}
     groups = {e["proof_id"]: e for e in readings}
+    matched = 0
     for seq, n, requested, elapsed, *_ in data["rows"]:
         owner = owners[seq]
         group = groups[owner["proof_id"]]
@@ -230,8 +277,19 @@ def visibility(data, run, mode, expected, clocks, events, tails):
         assert summary["unmeasured"] == 0
         assert summary["timeouts"] >= n and summary["requested_ms"] >= requested
         assert summary["elapsed_ms"] >= elapsed / 1000
+        entry = heading_entry(group, clocks[seq]["wait_for"][1])
+        if entry is None:
+            assert elapsed <= round(group["top"][-1]["ms"] * 10) * 100 + 51
+        else:
+            match_probes(entry, n, requested, elapsed)
+            matched += 1
     return dict(
-        calls=expired + 24, timeouts=expired, requested_ms=requests, elapsed_ms=spent / 1000
+        calls=expired + 24,
+        timeouts=expired,
+        requested_ms=requests,
+        elapsed_ms=spent / 1000,
+        heading_samples=matched,
+        outside_top_five=len(headings) - matched,
     )
 
 

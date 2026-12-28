@@ -1,5 +1,13 @@
 # Roadmap
 
+## S8-490 · Dashboard timing integrity
+
+[Individual heading samples](../audits/2026-12-23/playwright-diagnostics/dashboard-samples.md) matched 144 historical login
+timers. New captures must reconcile probe counters with the recorded
+heading when available. Run the pending browser comparison across both
+schedules and the control, preserving all outcomes and reporting p95,
+call counts and whole-module time.
+
 ## S8-489 · Operation and outcome totals
 
 [Summary construction](../audits/2026-12-23/playwright-diagnostics/wait-sums.md) took 18.18% less time for 1,992 complete

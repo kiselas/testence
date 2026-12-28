@@ -141,7 +141,9 @@ git diff --check
 ## Ближайшая проверка
 
 Обновление [S8-402](dashboard-return.md) ограничивает расписание
-только заголовком. Использовать текущую команду ниже с новыми проверками.
+только заголовком. [S8-490](dashboard-samples.md) проверяет совпадение
+часов с записью именно этого заголовка. В каждом измеряемом режиме
+сумма `heading_samples` и `outside_top_five` должна быть равна 24.
 
 Запускать последовательно на разрешённой машине в новом PowerShell
 после задания переменных выше. Последний архив `s8295-chad-pairedcss`.
@@ -159,7 +161,7 @@ $lab="$z/visibility386-$([guid]::NewGuid().ToString('N'))"
 if($env:S8371_DASHBOARD -or $env:S8375_POLL -or $env:S8386_VISIBILITY){throw 'use a fresh shell'}
 $lock=[IO.File]::Open("$z/serial-lab.lock","OpenOrCreate","ReadWrite","None")
 try {
-    & $tv -B -m pytest -q "$p/test_dashboard_windows.py" --basetemp="$lab-windows" --tb=short *> "$lab-windows.log"
+    & $tv -B -m pytest -q "$p/test_dashboard_windows.py" "$p/test_dashboard_samples.py" --basetemp="$lab-windows" --tb=short *> "$lab-windows.log"
     if($LASTEXITCODE){throw 'dashboard windows'}
     & $tv -B -m pytest -q tests/test_visibility_probes.py tests/test_release_corpus.py tests/test_wait_deadlines.py tests/test_expect_text.py tests/test_playwright_wait.py tests/test_text_wait_budget.py tests/test_ui_headings.py --basetemp="$lab-pytest" --tb=short *> "$lab-pytest.log"
     if($LASTEXITCODE){throw 'visibility regression'}
