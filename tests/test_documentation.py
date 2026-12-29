@@ -85,6 +85,9 @@ def test_support_manifest_matches_package_and_ci_contract() -> None:
     workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
     assert support["schema"] == "testence/support/1"
+    floor = support["dependency_floors"]["playwright"]
+    assert f'"playwright>={floor},<2"' in pyproject
+    assert f'"playwright=={floor}.0"' in workflow
     assert f'requires-python = "{support["python"]["requires"]}"' in pyproject
     assert 'python: ["3.10", "3.12"]' in workflow
     # Every OS matrix in CI (tests, visual clients) is the declared platform set, so

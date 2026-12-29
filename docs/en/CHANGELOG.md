@@ -5,6 +5,10 @@ See [PyPI](https://pypi.org/project/testence/) for published versions and
 
 ## 0.2.0 — 2026-12-29
 
+- Testence now requires Playwright 1.62 or later. Playwright 1.49.0 could
+  exhaust the driver heap on grouped checks and dispatch a change for a
+  disabled option. Refresh the bundled Chromium after upgrading.
+
 - UI evidence now requires explicit actionability flags and a zero child
   count. Missing checks, mismatched attempts and test-client writes inside
   protected UI actions or result checks can leave a passing test unverified.
@@ -34,8 +38,7 @@ See [PyPI](https://pypi.org/project/testence/) for published versions and
 
 - Ordinary `expect_text` can confirm rendered text in one Playwright
   query. Duplicate matches retain native diagnostics, including hidden
-  copies. On Playwright 1.49.0 shorter polling windows reduce missed
-  late notifications at the cost of more calls on long waits.
+  copies.
 
 - [`ex.expect_text(..., unique=True)`](ui-quality.md) checks the rendered
   result and uniqueness of the target and its `within` scopes together.

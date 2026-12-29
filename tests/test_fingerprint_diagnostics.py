@@ -169,6 +169,7 @@ def test_live_click_removal_and_failed_read_do_not_retry(tmp_path, monkeypatch):
             with monkeypatch.context() as patch:
                 read = Mock(side_effect=RuntimeError(PRIVATE))
                 patch.setattr(page, "evaluate", read)
+                patch.setattr(playwright_cdp.Locator, "evaluate_all", read)
                 actions.click(SAVE)
                 read.assert_called_once()
             assert page.evaluate("window.calls") == 1

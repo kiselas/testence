@@ -15,7 +15,7 @@
   },
   "dependency_floors": {
     "jsonschema": "4.23",
-    "playwright": "1.49",
+    "playwright": "1.62",
     "pytest": "8.0",
     "pytest-xdist": "3.6"
   },

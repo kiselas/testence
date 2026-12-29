@@ -7,7 +7,9 @@ old behaviour where that is possible. The full list is in the [changelog](CHANGE
 
 1. Keep the 0.1.0 lock, plans, review settings and evidence together.
    For a candidate use the built wheel. After publication pin `testence==0.2.0`.
-   Run `python -m playwright install chromium` and refresh the
+   Update older Playwright pins to `playwright==1.62.0` and regenerate
+   your lock file. Version 1.62 is the new minimum. Run
+   `python -m playwright install chromium` and refresh the
    [0.2.0 skill pack](agent-skills.md) if installed.
 2. Keep every required claim and assertion ID. Separate ordered gestures
    from the visible check and from the independent fresh read. Move setup
