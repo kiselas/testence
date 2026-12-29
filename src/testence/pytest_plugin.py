@@ -11,9 +11,10 @@ import hashlib
 import os
 import platform
 import re
+import sys
 import time
 import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,19 +23,24 @@ from urllib.parse import urlsplit
 
 import pytest
 
+if sys.version_info < (3, 11):
+    from exceptiongroup import BaseExceptionGroup
+
 from testence import __version__, allure_compat, host, kernels
 from testence.actors import ActorError, Actors
 from testence.assurance import POLICY_DIGEST
 from testence.auth import AuthContext, from_settings
 from testence.auth.base import session_secrets
 from testence.auth.strategies import api_headers_from_storage, is_custom_scheme
-from testence.config import Settings
+from testence.config import Settings, SettingsError
 from testence.contracts import PlanSpec, load_plan
 from testence.contracts._validation import ContractError
+from testence.contracts.plan import collection_plan_loader
 from testence.controls import Control, ControlError, resolve_control
 from testence.dsl import Actions
 from testence.engine import Engine, create_engine, engine_capabilities
 from testence.engine.browserless import HTTP_SCHEMES, BrowserlessSession
+from testence.engine.protocol import network_incomplete
 from testence.evidence import RUN_ID_ENV, EvidenceWriter, new_run_id
 from testence.fingerprints import DEFAULT_STORE, FingerprintStore
 from testence.identity import TestIdentity, proof_id, source_case_id, variant_id
@@ -49,14 +55,6 @@ from testence.schedule import (
     xdist_group_key,
     xdist_groups,
 )
-from testence.testplan import (
-    ALLURE_TESTPLAN_ENV,
-    UNRESOLVED_POLICIES,
-    SelectionCandidate,
-    TestPlanError,
-    load_testplan,
-    resolve,
-)
 from testence.tracebacks import FULL_TRACE_ENV, FULL_TRACE_HINT, shorten
 from testence.triage import assemble_pack
 from testence.triage.heal import propose
@@ -64,7 +62,9 @@ from testence.triage.heal import propose
 if TYPE_CHECKING:
     # urllib.request and http.client cost start-up that a run without the API
     # fixture never uses; the fixture imports the client when it is requested.
+    from testence._xdist_handoff import ParkedQueue
     from testence.api import ApiClient, Recorder
+    from testence.fixture_profile import FixtureTimings
     from testence.profiling import Profiler
 
 _WARM_ENGINE: Engine | None = None
@@ -114,6 +114,16 @@ def close_warm_engine() -> None:
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("testence")
+    group.addoption(
+        "--testence-variant-inventory",
+        metavar="FILE",
+        help="check the selected required PlanSpec bindings against a reviewed inventory before setup",
+    )
+    group.addoption(
+        "--testence-fixture-timing",
+        action="store_true",
+        help="measure fixture setup and request finalizers by scope and name",
+    )
     group.addoption(
         "--testence-base-url", default=None, help="target server; overrides settings/env"
     )
@@ -206,7 +216,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
     group.addoption(
         "--testence-testplan-unresolved",
-        choices=UNRESOLVED_POLICIES,
+        choices=allure_compat.UNRESOLVED_POLICIES,
         default=os.environ.get("TESTENCE_TESTPLAN_UNRESOLVED", "warn"),
         help=(
             "Allure test plan entries that match no collected test: warn and run the "
@@ -240,6 +250,11 @@ def pytest_configure(config: pytest.Config) -> None:
         raise pytest.UsageError("--testence-control cannot be combined with --testence-reruns")
     if reruns and not config.pluginmanager.has_plugin("testence-reruns"):
         config.pluginmanager.register(Reruns(reruns), "testence-reruns")
+    inventory = config.getoption("--testence-variant-inventory", default=None)
+    if inventory is not None:
+        from .variant_collection import VariantCollection
+
+        config.pluginmanager.register(VariantCollection(inventory), "testence-variant-inventory")
     config.stash[_RECORD_KEY] = _asked_to_record(config)
     try:
         from testence import allure_hooks
@@ -285,7 +300,7 @@ def _plan_schedule(config: pytest.Config) -> None:
         return  # a serial run has no workers to balance
     try:
         runs_root = _settings_from_config(config).runs_root
-    except (OSError, ValueError):
+    except (OSError, ValueError, SettingsError):
         return  # the session reports invalid settings itself
     durations = durations_from_history(runs_root, exclude_run=os.environ.get(RUN_ID_ENV, ""))
     if not durations:
@@ -336,6 +351,8 @@ def _asked_to_record(config: pytest.Config) -> bool:
 #: Options that configure a Testence session. The two Allure test plan policies are
 #: not among them: they only matter to a session that is already recording.
 _RECORDING_OPTIONS = (
+    "--testence-variant-inventory",
+    "--testence-fixture-timing",
     "--testence-base-url",
     "--testence-profile",
     "--testence-auth",
@@ -354,6 +371,11 @@ def pytest_configure_node(node: Any) -> None:
     node.workerinput["testence_record"] = node.config.stash.get(_RECORD_KEY, False)
     # xdist resets the worker's own dist option to "no".
     node.workerinput["testence_dist"] = node.config.option.dist
+    state = _ACTIVE_STATE
+    if node.config.option.dist == "each" and state is not None and state.parked_queues:
+        # A clone can collect everything but receive only the parked suffix.
+        # This marker alone never transfers an obligation.
+        node.workerinput["testence_each_replacement"] = True
     durations = node.config.stash.get(_DURATIONS_KEY, None)
     if durations:
         node.workerinput["testence_durations"] = durations
@@ -376,12 +398,19 @@ class _TestContract:
     persistence: dict[str, Rule]
 
     def ledger_context(self) -> dict[str, Any]:
+        from testence.table import declarations as table_declarations
+        from testence.together import declarations
+
+        grouped = declarations(self.plan)
+        tables = table_declarations(self.plan)
         assertions = [
             {
                 "id": assertion.id,
                 "claim_id": assertion.claim_id,
                 "oracle": assertion.oracle,
                 "required": assertion.required,
+                **({"simultaneous": grouped[assertion.id]} if assertion.id in grouped else {}),
+                **({"table": tables[assertion.id]} if assertion.id in tables else {}),
                 **(
                     {"persistence": self.persistence[assertion.id].declaration()}
                     if assertion.id in self.persistence
@@ -585,9 +614,12 @@ _TESTPLAN_NOOP_KEY = pytest.StashKey[bool]()
 
 def _resolve_contract(
     item: pytest.Item,
-    rootpath: Path,
+    root: Path,
     available_capabilities: frozenset[str] | None = None,
+    *,
+    plan_loader: Callable[[Path], PlanSpec] = load_plan,
 ) -> _TestContract | None:
+    """Resolve each plan anew inside the canonical root of this collection."""
     marker = item.get_closest_marker("testence")
     if marker is None:
         return None
@@ -612,11 +644,10 @@ def _resolve_contract(
     else:
         raise ContractError("@pytest.mark.testence requires claims=['claim.id', ...]")
 
-    root = rootpath.resolve()
     candidate = (root / plan_value).resolve()
     if candidate != root and root not in candidate.parents:
         raise ContractError("testence plan path must stay inside the repository")
-    plan = load_plan(candidate)
+    plan = plan_loader(candidate)
     plan.require_claims(claims)
     case_value = marker.kwargs.get("case_id")
     if case_value is not None and not isinstance(case_value, str):
@@ -638,6 +669,22 @@ def _resolve_contract(
     )
 
 
+def _fail_worker_collection(
+    config: pytest.Config, nodeid: str, items: list[pytest.Item], message: str
+) -> None:
+    # UsageError still sends xdist a nonempty collection from pytest's finally
+    # block. Report the failure before the scheduler receives any runnable IDs.
+    config.hook.pytest_collectreport(
+        report=pytest.CollectReport(
+            nodeid=nodeid,
+            outcome="failed",
+            longrepr=f"{message} Aborted collection of {len(items)} items.",
+            result=[],
+        )
+    )
+    items.clear()
+
+
 class _LongestFirst:
     """Orders a worker's collection by the controller's durations, after every other
     plugin has filtered it. Every worker gets the same durations and sorts stably, so
@@ -657,19 +704,12 @@ class _LongestFirst:
             for item in items:
                 if not xdist_groups(item):
                     continue
-                # Raising UsageError here still sends xdist a nonempty collection
-                # in pytest's finally block. Report a failed collection instead
-                # and give the controller no runnable items on any worker.
-                item.config.hook.pytest_collectreport(
-                    report=pytest.CollectReport(
-                        nodeid=item.nodeid,
-                        outcome="failed",
-                        longrepr="--testence-schedule balanced requires --dist loadgroup "
-                        f"for xdist_group tests. Aborted collection of {len(items)} items.",
-                        result=[],
-                    )
+                _fail_worker_collection(
+                    item.config,
+                    item.nodeid,
+                    items,
+                    "--testence-schedule balanced requires --dist loadgroup for xdist_group tests.",
                 )
-                items.clear()
                 return
         items[:] = longest_first(
             items,
@@ -683,13 +723,18 @@ class _LongestFirst:
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     state = config.stash.get(_LIFECYCLE_KEY, None)
+    plan_loader = collection_plan_loader()
+    root = config.rootpath.resolve()
     available_capabilities = (
         engine_capabilities(create_engine(state.settings)) if state is not None else None
     )
     for item in items:
         try:
             contract = _resolve_contract(
-                item, Path(config.rootpath), available_capabilities=available_capabilities
+                item,
+                root,
+                available_capabilities=available_capabilities,
+                plan_loader=plan_loader,
             )
             item.stash[_CONTRACT_KEY] = contract
             item.stash[_METADATA_KEY] = _resolve_metadata(item)
@@ -699,19 +744,27 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
                 else (state.settings.project_id if state is not None else "unconfigured")
             )
             raw_parameters = dict(getattr(getattr(item, "callspec", None), "params", {}) or {})
-            item_variant_id, parameters = variant_id(raw_parameters, nodeid=_test_id(item))
+            nodeid = _test_id(item)
+            item_variant_id, parameters = variant_id(raw_parameters, nodeid=nodeid)
             item.stash[_IDENTITY_KEY] = {
                 "project_id": project_id,
-                "case_id": contract.case_id
-                if contract is not None
-                else source_case_id(_test_id(item)),
+                "case_id": contract.case_id if contract is not None else source_case_id(nodeid),
                 "variant_id": item_variant_id,
                 "parameters": parameters,
             }
         except ContractError as exc:
-            raise pytest.UsageError(f"{_test_id(item)}: invalid Testence contract: {exc}") from exc
+            message = f"{_test_id(item)}: invalid Testence contract: {exc}"
+            if _xdist_worker(config):
+                _fail_worker_collection(config, item.nodeid, items, message)
+                return
+            raise pytest.UsageError(message) from exc
     _warn_about_allure_identity(config, items)
-    _apply_testplan(config, items)
+    try:
+        _apply_testplan(config, items)
+    except pytest.UsageError as exc:
+        if not _xdist_worker(config):
+            raise
+        _fail_worker_collection(config, allure_compat.ALLURE_TESTPLAN_ENV, items, str(exc))
 
 
 def _warn_about_allure_identity(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -771,11 +824,13 @@ def _warn_about_allure_identity(config: pytest.Config, items: list[pytest.Item])
 
 
 def _apply_testplan(config: pytest.Config, items: list[pytest.Item]) -> None:
-    raw_path = os.environ.get(ALLURE_TESTPLAN_ENV)
+    raw_path = os.environ.get(allure_compat.ALLURE_TESTPLAN_ENV)
     if raw_path is None:
         return
     if not raw_path.strip():
-        raise pytest.UsageError(f"{ALLURE_TESTPLAN_ENV} must not be empty")
+        raise pytest.UsageError(f"{allure_compat.ALLURE_TESTPLAN_ENV} must not be empty")
+    from testence.testplan import SelectionCandidate, TestPlanError, load_testplan, resolve
+
     try:
         plan = load_testplan(raw_path)
         if not plan.tests:
@@ -790,20 +845,22 @@ def _apply_testplan(config: pytest.Config, items: list[pytest.Item]) -> None:
             if deselected:
                 config.hook.pytest_deselected(items=deselected)
             return
+        needs_names = any(entry.selector is not None for entry in plan.tests)
         candidates: list[SelectionCandidate] = []
         for item in items:
+            nodeid = _test_id(item)
             identity = item.stash[_IDENTITY_KEY]
             metadata = item.stash.get(_METADATA_KEY, None)
             candidates.append(
                 SelectionCandidate(
-                    nodeid=_test_id(item),
+                    nodeid=nodeid,
                     project_id=str(identity["project_id"]),
                     case_id=str(identity["case_id"]),
                     variant_id=str(identity["variant_id"]),
                     allure_id=metadata.allure_id if metadata is not None else None,
-                    full_name=allure_compat.full_name(
-                        _test_id(item), getattr(item, "originalname", None)
-                    ),
+                    full_name=allure_compat.full_name(nodeid, getattr(item, "originalname", None))
+                    if needs_names
+                    else None,
                 )
             )
         selection = resolve(
@@ -877,7 +934,15 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]):
     report = outcome.get_result()
     _apply_expiry(item, report, call)
     if hidden and report.failed and hasattr(report.longrepr, "addsection"):
-        report.longrepr.addsection("testence", f"{hidden} {FULL_TRACE_HINT}")
+        from testence.dsl.steps import StepFailed
+
+        message = f"{hidden} {FULL_TRACE_HINT}"
+        exc = call.excinfo.value if call.excinfo is not None else None
+        if isinstance(exc, StepFailed) and type(exc.earlier_step) is int:
+            message = (
+                f"Earlier failed step: s{exc.earlier_step} (see step.end in run.jsonl)\n" + message
+            )
+        report.longrepr.addsection("testence", message)
     item.stash.setdefault(_REPORTS_KEY, {})[report.when] = report  # type: ignore[misc]
     state = item.config.stash.get(_LIFECYCLE_KEY, None)
     if state is None or state.closed:
@@ -929,9 +994,12 @@ def _record_net(item: pytest.Item, state: _LifecycleState) -> None:
     if engine is None:
         return
     try:
-        digest = net_digest(
-            engine.network_log(), bodies=bool(getattr(engine, "capture_network_bodies", False))
-        )
+        bodies = bool(getattr(engine, "capture_network_bodies", False))
+        digest = net_digest(engine.network_log(), bodies=bodies)
+        if network_incomplete(engine, 0):
+            if digest is None:
+                digest = {"reads": [], "mutations": [], "bodies": bodies}
+            digest["capture_incomplete"] = True
         if digest is not None:
             state.writer.emit("net", test=_test_id(item), **digest)
     except Exception:  # noqa: BLE001 - see above
@@ -966,6 +1034,8 @@ class _LifecycleState:
     target_spec: Any = None
     target_start: dict[str, Any] | None = None
     profiler: Profiler | None = None
+    fixture_timings: FixtureTimings | None = None
+    parked_queues: list[ParkedQueue] | None = None
 
 
 _LIFECYCLE_KEY = pytest.StashKey[_LifecycleState]()
@@ -982,6 +1052,7 @@ _KEPT_PAGE_KEY = pytest.StashKey[dict[str, Any]]()
 _FINGERPRINTS_KEY = pytest.StashKey[FingerprintStore]()
 _PACK_KEY = pytest.StashKey[str]()
 _PACK_ATTEMPTED_KEY = pytest.StashKey[bool]()
+_CAPTURE_KEY = pytest.StashKey[dict[str, Any]]()
 #: Earlier attempts of this test that were repeated (``--testence-reruns``).
 _RETRIES_KEY = pytest.StashKey[int]()
 #: Listens to ``allure.dynamic.*`` when the ``allure`` package is installed.
@@ -1050,7 +1121,7 @@ def _xdist_worker(config: pytest.Config) -> str:
 def _new_lifecycle(config: pytest.Config) -> _LifecycleState:
     try:
         settings = _settings_from_config(config)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, SettingsError) as exc:
         # A usage error is one line naming the setting; an exception escaping a
         # session hook is an INTERNALERROR traceback that reads like a crash.
         raise pytest.UsageError(f"invalid Testence settings: {exc}") from exc
@@ -1086,9 +1157,15 @@ def _new_lifecycle(config: pytest.Config) -> _LifecycleState:
     if stream_dir:
         from testence.export.stream import AllureStream
 
-        writer.add_listener(AllureStream(Path(stream_dir), writer.run_dir))
-    # Only a run with a control carries the field; an ordinary ledger is unchanged.
-    control_field: dict[str, Any] = {"control": control.to_json()} if control else {}
+        writer.add_listener(AllureStream(Path(stream_dir), writer.run_dir).consume)
+    run_fields: dict[str, Any] = {"control": control.to_json()} if control else {}
+    # xdist resets the local option on workers. Keep the controller's choice
+    # independently of the worker inventories, including on an empty shard.
+    dist = (getattr(config, "workerinput", None) or {}).get("testence_dist") or getattr(
+        config.option, "dist", "no"
+    )
+    if dist and dist != "no" and not config.option.collectonly:
+        run_fields["xdist_dist"] = dist
     writer.emit(
         "run.start",
         testence=__version__,
@@ -1097,7 +1174,7 @@ def _new_lifecycle(config: pytest.Config) -> _LifecycleState:
         redaction=redaction_policy.to_json(),
         allure_naming=_allure_naming(settings),
         allure_parameters=_allure_parameters(settings),
-        **control_field,
+        **run_fields,
         fingerprint={
             "os": host.os_name(),
             "python": platform.python_version(),
@@ -1148,6 +1225,11 @@ def pytest_sessionstart(session: pytest.Session | None) -> None:
         session.config.stash[_SETTINGS_ERROR_KEY] = str(exc)
         return
     session.config.stash[_LIFECYCLE_KEY] = state
+    if session.config.getoption("--testence-fixture-timing", default=False):
+        from .fixture_profile import FixtureTimings
+
+        state.fixture_timings = FixtureTimings()
+        session.config.pluginmanager.register(state.fixture_timings, "testence-fixture-timing")
     _ACTIVE_STATE = state
 
 
@@ -1191,6 +1273,18 @@ def pytest_debug_worker_collection_finish(session: pytest.Session) -> None:
         record_worker_selection(session, path)
 
 
+def _static_identity(item: pytest.Item, project_id: str, nodeid: str) -> dict[str, Any]:
+    identity = item.stash.get(_IDENTITY_KEY, None)
+    if identity is not None:
+        return identity
+    return {
+        "project_id": project_id,
+        "case_id": source_case_id(nodeid),
+        "variant_id": variant_id({}, nodeid=nodeid)[0],
+        "parameters": {},
+    }
+
+
 def pytest_collection_finish(session: pytest.Session) -> None:
     global _ACTIVE_STATE
     uses_testence = any(_uses_testence(item) for item in session.items)
@@ -1230,18 +1324,9 @@ def pytest_collection_finish(session: pytest.Session) -> None:
         state.writer.observe_timings(state.profiler.feed)
     cases: list[dict[str, Any]] = []
     for item in session.items:
-        identity = dict(
-            item.stash.get(
-                _IDENTITY_KEY,
-                {
-                    "project_id": state.settings.project_id,
-                    "case_id": source_case_id(_test_id(item)),
-                    "variant_id": variant_id({}, nodeid=_test_id(item))[0],
-                    "parameters": {},
-                },
-            )
-        )
-        identity.update(nodeid=_test_id(item), display_name=item.name)
+        nodeid = _test_id(item)
+        identity = dict(_static_identity(item, state.settings.project_id, nodeid))
+        identity.update(nodeid=nodeid, display_name=item.name)
         contract = item.stash.get(_CONTRACT_KEY, None)
         if contract is not None:
             identity.update(contract.ledger_context())
@@ -1249,12 +1334,21 @@ def pytest_collection_finish(session: pytest.Session) -> None:
         if metadata is not None and metadata.allure_id:
             identity["allure_id"] = metadata.allure_id
         cases.append(identity)
+    distribution: dict[str, Any] = {}
+    if worker.get("testence_dist"):
+        distribution = {
+            "xdist_dist": worker["testence_dist"],
+            "xdist_workers": worker.get("workercount"),
+        }
+        if worker.get("testence_each_replacement"):
+            distribution["each_replacement"] = True
     state.writer.emit(
         "collection.end",
+        **distribution,
         selected=len(session.items),
         deselected=state.deselected,
         errors=state.collection_errors,
-        nodeids=[_test_id(item) for item in session.items],
+        nodeids=[case["nodeid"] for case in cases],
         cases=cases,
     )
     if not state.writer.worker:
@@ -1312,6 +1406,9 @@ def _tail(text: str, size: int, writer: EvidenceWriter | None) -> str:
     return (writer.mask_text(text) if writer is not None else text)[-size:]
 
 
+_FAILURE_PRIORITY = {"oracle": 0, "assertion": 1, "infrastructure": 2, "test_code": 3}
+
+
 def _error_kind(exc: BaseException | None) -> str:
     """Why a phase failed, as Allure separates ``failed`` from ``broken``.
 
@@ -1320,11 +1417,50 @@ def _error_kind(exc: BaseException | None) -> str:
     failure is classified by what it wraps.
     """
     from testence.dsl.steps import StepFailed
+
+    # Keep a flat exception or a simple step on the common path.
+    if isinstance(exc, StepFailed) and not isinstance(exc.cause, (StepFailed, BaseExceptionGroup)):
+        exc = exc.cause
+    if not isinstance(exc, (StepFailed, BaseExceptionGroup)):
+        return _leaf_error_kind(exc)
+
+    # A broken read or test bug must remain visible even if other checks
+    # proved a mismatch. A group can be shared by multiple branches. Only
+    # a reference to an active ancestor is a cycle in a mutable step cause.
+    pending: list[tuple[BaseException, bool]] = [(exc, False)]
+    active: set[int] = set()
+    done: set[int] = set()
+    result = "oracle"
+    while pending:
+        error, closing = pending.pop()
+        key = id(error)
+        if closing:
+            active.remove(key)
+            done.add(key)
+            continue
+        if key in done:
+            continue
+        if key in active:
+            return "test_code"
+        if isinstance(error, (StepFailed, BaseExceptionGroup)):
+            active.add(key)
+            pending.append((error, True))
+            if isinstance(error, StepFailed):
+                pending.append((error.cause, False))
+            else:
+                pending.extend((child, False) for child in error.exceptions)
+        else:
+            kind = _leaf_error_kind(error)
+            if kind == "test_code":
+                return kind
+            if _FAILURE_PRIORITY[kind] > _FAILURE_PRIORITY[result]:
+                result = kind
+    return result
+
+
+def _leaf_error_kind(exc: BaseException | None) -> str:
     from testence.oracle import OracleFailed, OracleInconclusive
 
-    seen = 0
-    while isinstance(exc, StepFailed) and seen < 32:
-        exc, seen = exc.cause, seen + 1
     if exc is None:
         return "test_code"
     if isinstance(exc, OracleFailed):
@@ -1399,6 +1535,7 @@ def _start_test(item: pytest.Item, state: _LifecycleState) -> None:
     item.stash[_REPORTS_KEY] = {}
     item.stash[_PACK_ATTEMPTED_KEY] = False
     item.stash[_PACK_KEY] = ""
+    item.stash[_CAPTURE_KEY] = {"status": "not_requested"}
     item.stash[_ERROR_KEY] = {}
     item.stash[_FINAL_SCREENSHOT_KEY] = ""
     dynamic = _allure_dynamic(item)
@@ -1406,15 +1543,7 @@ def _start_test(item: pytest.Item, state: _LifecycleState) -> None:
         dynamic.begin()
     test_id = _test_id(item)
     contract = item.stash.get(_CONTRACT_KEY, None)
-    static_identity = item.stash.get(
-        _IDENTITY_KEY,
-        {
-            "project_id": state.settings.project_id,
-            "case_id": source_case_id(_test_id(item)),
-            "variant_id": variant_id({}, nodeid=_test_id(item))[0],
-            "parameters": {},
-        },
-    )
+    static_identity = _static_identity(item, state.settings.project_id, test_id)
     attempt_key = (
         str(static_identity["project_id"]),
         str(static_identity["case_id"]),
@@ -1544,14 +1673,18 @@ def _failure_pack(
     # A test that only used ``testence_api`` has a browser (its login) but no ``ex``:
     # it still gets a pack, whose history holds the calls it made. Healing needs ``ex``.
     if engine is None:
+        item.stash[_CAPTURE_KEY] = {"status": "no_engine"}
         return None
     engine._testence_state["any_failed"] = True  # type: ignore[attr-defined]
+    started = time.perf_counter()
+    status = "failed"
+    diagnostics: dict[str, Any] = {}
     try:
         heal = None
         failure = actions.last_failure if actions is not None else None
         if failure is not None and failure.target is not None and fingerprints is not None:
             known = fingerprints.get(test_id, failure.intent)
-            heal = propose(engine, failure.intent, failure.target, known)
+            heal = propose(engine, failure.intent, failure.target, known, diagnostics=diagnostics)
         pack_dir = assemble_pack(
             engine,
             state.writer,
@@ -1559,8 +1692,11 @@ def _failure_pack(
             error=error,
             oracle_diff=state.writer.last_oracle_diff(test_id),
             heal=heal,
+            diagnostics=diagnostics,
         )
-        return str(pack_dir.relative_to(state.writer.run_dir))
+        path = str(pack_dir.relative_to(state.writer.run_dir))
+        status = "saved"
+        return path
     except Exception as exc:  # Evidence collection must never replace the pytest result.
         state.writer.emit(
             "note",
@@ -1569,6 +1705,12 @@ def _failure_pack(
             error=f"{type(exc).__name__}: {exc}",
         )
         return None
+    finally:
+        item.stash[_CAPTURE_KEY] = {
+            "status": status,
+            "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+            **diagnostics,
+        }
 
 
 def _finalize_test(item: pytest.Item, state: _LifecycleState) -> None:
@@ -1607,6 +1749,7 @@ def _finalize_test(item: pytest.Item, state: _LifecycleState) -> None:
         "status": status,
         "phase": phase,
         "duration_ms": duration_ms,
+        "failure_capture": item.stash[_CAPTURE_KEY],
     }
     if error:
         payload["error"] = error
@@ -1699,10 +1842,41 @@ def pytest_runtest_logstart(nodeid: str, location: tuple[str, int | None, str]) 
     _start_test(item, state)
 
 
+@pytest.hookimpl(optionalhook=True, trylast=True)
+def pytest_handlecrashitem(crashitem: str, report: pytest.TestReport, sched: Any) -> None:
+    """Observe the scheduler after removal. Never reschedule a test or edit its report."""
+    state = _ACTIVE_STATE
+    if state is None or state.closed or state.writer.worker:
+        return
+    from testence._xdist_handoff import ParkedQueue
+
+    queue = ParkedQueue.capture(sched, getattr(report, "node", None), crashitem)
+    if queue is not None:
+        if state.parked_queues is None:
+            state.parked_queues = []
+        state.parked_queues.append(queue)
+
+
 @pytest.hookimpl(optionalhook=True)
 def pytest_testnodedown(node: Any, error: object | None) -> None:
     state = _ACTIVE_STATE
-    if state is None or state.closed or error is None:
+    if state is None or state.closed:
+        return
+    if state.parked_queues:
+        replacement = getattr(getattr(node, "gateway", None), "id", None)
+        for index, queue in enumerate(state.parked_queues):
+            if queue.transferred_to(node):
+                state.parked_queues.pop(index)
+                if isinstance(replacement, str) and replacement and replacement != queue.source:
+                    state.writer.emit(
+                        "worker.handoff",
+                        crashed_worker=queue.source,
+                        replacement_worker=replacement,
+                        first_index=queue.first,
+                        selected=queue.selected,
+                    )
+                break
+    if error is None:
         return
     # A recording session's controller ledger is already on disk and keeps the
     # crash. Otherwise the run is recorded at close only if a worker wrote a shard:
@@ -1746,8 +1920,12 @@ def _close_lifecycle(state: _LifecycleState, exitstatus: int | pytest.ExitCode) 
         end = target_info.read(state.target_spec, state.settings)
         moved = target_info.changed(state.target_start, end)
         state.writer.emit("target.info", phase="end", changed=moved, **end)
+    extra: dict[str, Any] = {}
+    if state.fixture_timings is not None:
+        extra["fixture_timing"] = state.fixture_timings.snapshot()
     state.writer.emit(
         "run.end",
+        **extra,
         duration_ms=round((time.perf_counter() - state.started_at) * 1000, 1),
         exit_code=int(exitstatus),
         run_status=_run_status(exitstatus),
@@ -1787,19 +1965,27 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int | pytest.ExitC
 
 def pytest_terminal_summary(terminalreporter: Any) -> None:
     """One table answering "where did the time go" — the wait ledger, aggregated."""
+    from testence.timing_waits import WaitOutcomes, render_waits, wait_row
+
+    waits = WaitOutcomes()
     config = getattr(terminalreporter, "config", None)
     state = config.stash.get(_LIFECYCLE_KEY, None) if config is not None else None
     if state is not None and state.writer.active and not state.writer.worker:
         try:
-            from testence.profiling import render, summarize
+            from testence.profiling import render
 
             if state.profiler is not None and state.profiler.ended:
                 profile = state.profiler.result()
             else:
                 # xdist controller reads all worker shards after completion.
-                from testence.metrics import load_run
+                from testence._terminal_profile import terminal_profile
+                from testence.metrics import read_raw_run
 
-                profile = summarize(load_run(state.writer.run_dir), limit=3)
+                profile, lines = terminal_profile(
+                    read_raw_run(state.writer.run_dir), include_waits=not _RUN_WAITS
+                )
+                for line in lines:
+                    terminalreporter.write_line(line)
             for line in render(profile):
                 terminalreporter.write_line(line)
         except Exception:
@@ -1819,10 +2005,13 @@ def pytest_terminal_summary(terminalreporter: Any) -> None:
     # rows say which case is slow; this says why, across the whole suite.
     rollup: dict[str, dict[str, float]] = {}
     for row in _RUN_WAITS:
+        waits.observe(row)
         for op, stats in (row.get("by_op") or {}).items():
             acc = rollup.setdefault(op, {"ms": 0.0, "n": 0})
             acc["ms"] += stats["ms"]
             acc["n"] += stats["n"]
+    for line in render_waits(wait_row([waits], complete=True)):
+        write(line)
     for op, stats in sorted(rollup.items(), key=lambda kv: -kv[1]["ms"])[:8]:
         share = (stats["ms"] / total_wait * 100) if total_wait else 0
         write(
@@ -1832,10 +2021,11 @@ def pytest_terminal_summary(terminalreporter: Any) -> None:
 
     for row in sorted(_RUN_WAITS, key=lambda r: -r["waited_ms"])[:10]:
         worst: dict[str, Any] = row["top"][0] if row["top"] else {"op": "-", "detail": "", "ms": 0}
+        detail = str(worst.get("detail") or "")[:60]
         write(
             f"  {row['test']}: waited {row['waited_ms'] / 1000:.1f}s "
             f"of {row['wall_ms'] / 1000:.1f}s "
-            f"(worst: {worst['op']} {worst['detail'][:60]} {worst['ms']:.0f}ms)"
+            f"(worst: {worst['op']} {detail} {worst['ms']:.0f}ms)"
         )
 
 
@@ -1961,6 +2151,16 @@ def _first_navigation(
             break
 
 
+def _start_browser_owner(owner: Engine) -> None:
+    from testence.engine.playwright_cdp import PlaywrightCdpEngine
+
+    # Subclasses and third-party wrappers may rely on their own start contract.
+    if type(owner) is PlaywrightCdpEngine:
+        owner.start_worker_browser()
+    else:
+        owner.start()
+
+
 @pytest.fixture(scope="session")
 def _testence_browser_owner(
     testence_settings: Settings,
@@ -1970,7 +2170,7 @@ def _testence_browser_owner(
     try:
         try:
             with _lifecycle_phase(testence_writer, "", "browser.worker_start"):
-                owner.start()
+                _start_browser_owner(owner)
         finally:
             _engine_phase_notes(testence_writer, "", owner, "browser.worker_start")
         yield owner
@@ -1979,6 +2179,17 @@ def _testence_browser_owner(
         with _lifecycle_phase(testence_writer, "", "browser.worker_close"):
             owner.stop()
         _engine_phase_notes(testence_writer, "", owner, "browser.worker_close", start=mark)
+
+
+def _recording_destination(
+    engine: Engine, writer: EvidenceWriter, test_id: str
+) -> Path | Callable[[], Path]:
+    from testence.engine.playwright_cdp import PlaywrightCdpEngine
+
+    # Custom engines and subclasses still receive an existing Path.
+    if type(engine) is PlaywrightCdpEngine:
+        return lambda: writer.test_dir(test_id)
+    return writer.test_dir(test_id)
 
 
 @pytest.fixture
@@ -2022,7 +2233,7 @@ def testence_engine(
             try:
                 with _lifecycle_phase(testence_writer, test_id, "browser.worker_restart"):
                     owner.stop()
-                    owner.start()
+                    _start_browser_owner(owner)
             finally:
                 _engine_phase_notes(
                     testence_writer, "", owner, "browser.worker_restart", start=mark
@@ -2086,7 +2297,7 @@ def testence_engine(
                         }
                         for entry in finish(
                             failed=bool(state["any_failed"]),
-                            directory=testence_writer.test_dir(_test_id(request.node)),
+                            directory=_recording_destination(engine, testence_writer, test_id),
                         )
                     ]
             except Exception as exc:  # noqa: BLE001 - a recording never changes the result
@@ -2642,6 +2853,7 @@ def ex(
         testence_engine,
         testence_writer,
         test_id,
+        plan=contract.plan if contract else None,
         store=testence_fingerprints,
         persistence=PersistenceTracker(contract.persistence, testence_settings.base_url)
         if contract and contract.persistence
@@ -2650,6 +2862,8 @@ def ex(
     )
     request.node.stash[_ENGINE_KEY] = testence_engine
     request.node.stash[_FINGERPRINTS_KEY] = testence_fingerprints
+    secondary: list[dict[str, Any]] = []
+    actions._secondary_waits = (testence_engine, secondary)
     _first_navigation(testence_writer, test_id, testence_engine)
     testence_engine.reset_taps()
     started = time.perf_counter()
@@ -2660,6 +2874,7 @@ def ex(
         # Wait budget remains evidence supplied by the browser fixture; the terminal
         # execution outcome is owned by pytest_runtest_protocol.
         ledger = _ledger(testence_engine)
+        ledger.extend(secondary)
         session = request.node.stash.get(_BROWSERLESS_KEY, None)
         if session is not None:
             # A browser asked for after a browserless login: the API calls made before
@@ -2683,11 +2898,9 @@ def _emit_waits(
     duration_ms = round((time.perf_counter() - started) * 1000, 1)
     waited_ms = round(sum(entry["ms"] for entry in ledger), 1)
     top = sorted(ledger, key=lambda entry: -entry["ms"])[:5]
-    by_op: dict[str, dict[str, float]] = {}
-    for entry in ledger:
-        row = by_op.setdefault(entry["op"], {"ms": 0.0, "n": 0})
-        row["ms"] = round(row["ms"] + entry["ms"], 1)
-        row["n"] += 1
+    from testence.timing_waits import summarize_operations
+
+    by_op = summarize_operations(ledger)
     extra = {}
     if "open(navigate)" in by_op:
         from .timing_navigation import summarize_probes
@@ -2707,6 +2920,7 @@ def _emit_waits(
             "test": test_id,
             "wall_ms": duration_ms,
             "waited_ms": waited_ms,
+            "ops": len(ledger),
             "top": top,
             "by_op": by_op,
         }

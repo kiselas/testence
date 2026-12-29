@@ -63,6 +63,7 @@ def test_one_exact_filter_and_one_observation(monkeypatch, ready):
     assert p.filters[0].fullmatch("  4 ") and not p.filters[0].fullmatch("48")
     assert len(p.engine._waits) == 1
     assert p.engine._waits[0]["ok"] and p.engine._waits[0]["ms"] == ready
+    assert p.engine._waits[0]["confirmation"] == (1000, (1000 - ready) * 1000)
 
 
 @pytest.mark.parametrize("kind", ["text", "visible"])
@@ -142,6 +143,56 @@ def test_render_confirmation_rejects_late_or_ambiguous_result(monkeypatch, resul
     assert not p.engine._waits[0]["ok"]
 
 
+@pytest.mark.parametrize("trace", [True, False])
+@pytest.mark.parametrize("spent", [125, 250, 251])
+def test_text_filter_time_counts_against_the_deadline(monkeypatch, trace, spent):
+    p = Probe(monkeypatch, ready=spent)
+    original = p.filter
+
+    def build(*, has_text):
+        p.now = spent
+        return original(has_text=has_text)
+
+    monkeypatch.setattr(p, "filter", build)
+    p.engine._tracing = trace
+    if spent >= 250:
+        with pytest.raises(AssertionError, match="expected text") as exc:
+            p.check(250)
+        assert isinstance(exc.value.__cause__, PlaywrightTimeout)
+        assert not p.budgets and not p.confirmations
+    else:
+        p.check(250)
+        assert p.budgets == [125] and p.confirmations == [125]
+    assert len(p.engine._waits) == 1 and p.engine._waits[0]["ok"] is (spent < 250)
+
+
+@pytest.mark.parametrize("trace", [True, False])
+@pytest.mark.parametrize("delay", [0, 1])
+def test_text_confirmation_counts_slow_lookup_and_delivery(monkeypatch, trace, delay):
+    p = Probe(monkeypatch, ready=800)
+    p.engine._tracing = trace
+
+    def locate(target):
+        p.now = 200
+        return p
+
+    def confirm(name, *, timeout):
+        p.confirmations.append(timeout)
+        p.now = 1000 + delay
+
+    monkeypatch.setattr(p.engine, "_locate", locate)
+    monkeypatch.setattr(p, "get_attribute", confirm)
+    if delay:
+        with pytest.raises(AssertionError, match="expected text") as exc:
+            p.check()
+        assert isinstance(exc.value.__cause__, PlaywrightTimeout)
+    else:
+        p.check()
+    assert p.budgets == ([800] if trace else [15, 85, 100, 100, 250, 250])
+    assert p.confirmations == [200]
+    assert len(p.engine._waits) == 1 and p.engine._waits[0]["ok"] is (not delay)
+
+
 def test_overrun_never_disables_timeout(monkeypatch):
     p = Probe(monkeypatch, overhead=950)
     with pytest.raises(AssertionError, match="expected text"):
@@ -182,8 +233,88 @@ def test_dispatch_errors_are_terminal(monkeypatch, message, kind):
 def test_visible_keeps_a_single_observation_for_a_late_result(monkeypatch):
     p = Probe(monkeypatch, ready=1975)
     p.engine.expect_visible(p.target, timeout_ms=2000)
-    assert p.now == 1975 and len(p.budgets) == 10 and not p.filters
+    assert p.now == 1975 and not p.filters
+    assert p.budgets[:-1] == [100, 100, 100, 250, 250, 250, 250, 250, 250]
+    assert p.budgets[-1] in (200, 201)
     assert len(p.engine._waits) == 1 and p.engine._waits[0]["ok"]
+
+
+@pytest.mark.parametrize("kind", ["text", "visible"])
+@pytest.mark.parametrize(
+    "ready,tail", [(3100, [2450]), (8100, [2450] * 3), (9999, [2450] * 3 + [850])]
+)
+def test_long_match_keeps_a_single_deadline_and_observation(monkeypatch, kind, ready, tail):
+    p = Probe(monkeypatch, ready=ready)
+    if kind == "text":
+        p.check(10000)
+        assert len(p.filters) == len(p.confirmations) == 1
+        assert 0 < p.confirmations[0] <= 10001 - ready
+    else:
+        p.engine.expect_visible(p.target, timeout_ms=10000)
+        assert not p.filters and not p.confirmations
+    early = [15, 85] if kind == "text" else [100]
+    prefix = early + [100, 100] + [250] * 6
+    assert p.budgets[: len(prefix)] == prefix
+    actual = p.budgets[len(prefix) :]
+    if ready == 9999:
+        assert actual[:-1] == tail[:-1] and actual[-1] in (850, 851)
+    else:
+        assert actual == tail
+    assert p.now == ready
+    assert len(p.engine._waits) == 1 and p.engine._waits[0]["ok"]
+
+
+@pytest.mark.parametrize("budget", [4299, 5000, 10000, 30000])
+def test_long_probe_overhead_and_missing_result(monkeypatch, budget):
+    p = Probe(monkeypatch, overhead=18, ready=budget + 2)
+    with pytest.raises(AssertionError, match="target did not become visible") as exc:
+        p.engine.expect_visible(p.target, timeout_ms=budget)
+    assert isinstance(exc.value.__cause__, PlaywrightTimeout)
+    assert p.budgets[:9] == [100] * 3 + [250] * 6
+    splits = {4299: 0, 5000: 1, 10000: 3, 30000: 3}[budget]
+    assert p.budgets[9:-1] == [2450] * splits
+    remaining = budget - 1800 - 2450 * splits - 18 * (9 + splits)
+    assert p.budgets[-1] in (remaining, remaining + 1)
+    assert min(p.budgets) > 0 and budget + 18 <= p.now <= budget + 19
+    assert len(p.engine._waits) == 1 and not p.engine._waits[0]["ok"]
+
+
+def test_long_strict_error_stops_before_another_probe(monkeypatch):
+    p = Probe(monkeypatch)
+    original = p.wait_for
+
+    def reply(*, state, timeout):
+        if p.now >= 1800:
+            p.budgets.append(timeout)
+            raise Error("strict mode violation")
+        original(state=state, timeout=timeout)
+
+    monkeypatch.setattr(p, "wait_for", reply)
+    with pytest.raises(Error, match="strict mode violation"):
+        p.engine.expect_visible(p.target, timeout_ms=10000)
+    assert p.budgets == [100] * 3 + [250] * 6 + [2450]
+    assert len(p.engine._waits) == 1 and not p.engine._waits[0]["ok"]
+
+
+@pytest.mark.parametrize(
+    "state,outcome",
+    [("visible", True), ("hidden", False), ("attached", False), ("detached", False)],
+)
+def test_long_schedule_excludes_other_reads(monkeypatch, state, outcome):
+    p = Probe(monkeypatch)
+
+    def pending(locator, kind, timeout_ms, *, text):
+        assert kind == state and not text
+        p.budgets.append(timeout_ms)
+        p.now += timeout_ms
+        raise PlaywrightTimeout("pending")
+
+    monkeypatch.setattr(p.engine, "_wait_for_node", pending)
+    with pytest.raises(PlaywrightTimeout):
+        p.engine._wait_for_visibility(p, 10000, state, outcome=outcome)
+    prefix = [100] * 3 + [245 if outcome else 250] + [250] * 5
+    assert p.budgets[:-1] == prefix
+    assert 10000 <= p.now <= 10001
 
 
 def test_live_visibility_wait_stays_inside_frame_and_reports_ambiguity():
@@ -377,3 +508,233 @@ def test_substring_checks_rendered_fragments_and_keeps_contextual_case():
             engine.expect_text(target, "ος", exact=False, timeout_ms=300)
     finally:
         engine.stop()
+
+
+ROW = Target("css", 'li:has(strong:text-is("Wanted")) .status')
+
+
+@pytest.mark.parametrize(
+    "target,native,frame,first",
+    [
+        (ROW, True, False, 99),
+        (ROW, False, False, 15),
+        (ROW, True, True, 15),
+        (Target("css", ROW.value, nth=0), True, False, 15),
+        (Target("css", ROW.value, within=Target("testid", "list")), True, False, 15),
+        (Target("css", 'li:has(strong:text("Wanted")) .status'), True, False, 15),
+        (Target("css", "li .status"), True, False, 15),
+        (Target("text", ROW.value), True, False, 15),
+    ],
+)
+def test_only_measured_row_uses_one_initial_window(monkeypatch, target, native, frame, first):
+    p = Probe(monkeypatch, ready=60)
+    p.target = target
+    p.engine._page = object()
+    p.engine._scope = object() if frame else p.engine._page
+    monkeypatch.setattr(playwright_cdp, "is_scan_css", lambda *_: native)
+    monkeypatch.setattr(playwright_cdp, "text_collection", lambda *args: p)
+    p.check()
+    assert p.budgets == ([99] if first == 99 else [15, 85])
+    assert len(p.filters) == len(p.engine._waits) == 1
+    assert p.now == 60
+
+
+@pytest.mark.parametrize(
+    "ready,windows",
+    [
+        (150, [99, 240]),
+        (350, [99, 240, 245]),
+        (570, [99, 240, 245]),
+        (600, [99, 240, 245, 250]),
+    ],
+)
+def test_row_update_keeps_fast_polls_then_returns_to_normal(monkeypatch, ready, windows):
+    p = Probe(monkeypatch, ready=ready)
+    p.target = ROW
+    monkeypatch.setattr(playwright_cdp, "is_scan_css", lambda *_: True)
+    monkeypatch.setattr(playwright_cdp, "text_collection", lambda *args: p)
+    p.check()
+    assert p.budgets == windows
+    assert len(p.filters) == len(p.engine._waits) == 1
+    assert p.now == ready
+
+
+def test_row_window_keeps_original_deadline_and_strict_errors(monkeypatch):
+    p = Probe(monkeypatch, overhead=10)
+    p.target = ROW
+    monkeypatch.setattr(playwright_cdp, "is_scan_css", lambda *_: True)
+    monkeypatch.setattr(playwright_cdp, "text_collection", lambda *args: p)
+    with pytest.raises(AssertionError, match="expected text"):
+        p.check(600)
+    assert p.budgets[:-1] == [99, 240]
+    assert p.budgets[-1] in (241, 242)
+    assert 600 <= p.now <= 611
+    p.budgets.clear()
+    p.failure = Error("strict mode violation")
+    with pytest.raises(Error, match="strict mode violation"):
+        p.check()
+    assert p.budgets == [99]
+
+
+@pytest.mark.parametrize("trace,budget", [(True, 1200), (False, 499), (False, 1200)])
+def test_row_wait_rejects_late_native_success(monkeypatch, trace, budget):
+    p = Probe(monkeypatch)
+    p.target = ROW
+    p.engine._tracing = trace
+    monkeypatch.setattr(playwright_cdp, "is_scan_css", lambda *_: True)
+    monkeypatch.setattr(playwright_cdp, "text_collection", lambda *args: p)
+
+    def complete_late(*, state, timeout):
+        p.budgets.append(timeout)
+        p.now = budget + 1
+
+    monkeypatch.setattr(p, "wait_for", complete_late)
+    with pytest.raises(AssertionError, match="expected text") as exc:
+        p.check(budget)
+    assert isinstance(exc.value.__cause__, PlaywrightTimeout)
+    assert p.budgets == ([budget] if trace or budget < 500 else [99])
+    assert len(p.engine._waits) == 1 and not p.engine._waits[0]["ok"]
+
+
+def test_live_row_wait_rejects_neighbor_hidden_text_and_ambiguity(monkeypatch):
+    from testence.engine import playwright_wait
+
+    monkeypatch.setattr(playwright_wait, "_driver_version", "1.62.0")
+    engine = PlaywrightCdpEngine(headed=False, debug_port=0)
+    try:
+        engine.start()
+        page = engine.native_page()
+        page.set_content("""<!doctype html><ul>
+            <li><strong>Other</strong><span class=status>Ready</span></li>
+            <li><strong>Wanted</strong><span class=status id=state><span hidden>Ready</span></span></li>
+            </ul>""")
+        probes = []
+        original = engine._wait_for_node
+
+        def observe(locator, state, timeout_ms, *, text):
+            probes.append((timeout_ms, text))
+            return original(locator, state, timeout_ms, text=text)
+
+        monkeypatch.setattr(engine, "_wait_for_node", observe)
+        with pytest.raises(AssertionError, match="expected text"):
+            engine.expect_text(ROW, "Ready", timeout_ms=650)
+        assert probes[0] == (99, True)
+        page.evaluate("""() => {
+            const state = document.querySelector('#state')
+            state.textContent = 'Ready'
+            state.after(state.cloneNode(true))
+        }""")
+        probes.clear()
+        with pytest.raises(Error, match="strict mode violation"):
+            engine.expect_text(ROW, "Ready", timeout_ms=1500)
+        assert probes == [(99, True)]
+        page.evaluate("""() => {
+            const state = document.querySelector('#state')
+            state.nextElementSibling.remove()
+            state.textContent = 'Pending'
+            setTimeout(() => { state.textContent = 'Ready' }, 160)
+        }""")
+        engine.expect_text(ROW, "Ready", timeout_ms=1500)
+        assert page.locator("#state").inner_text() == "Ready"
+    finally:
+        engine.stop()
+
+
+def _after_navigation(p, monkeypatch, *, native=True):
+    page = SimpleNamespace(goto=lambda url, *, wait_until: None)
+    p.engine._page = p.engine._scope = page
+    p.engine.defer_render_probe = True
+    p.engine.goto("http://127.0.0.1/form")
+    p.engine.skip_render_probe()
+    monkeypatch.setattr(playwright_cdp, "is_default_test_id", lambda *_: native)
+    monkeypatch.setattr(playwright_cdp, "text_collection", lambda *args: p)
+
+
+@pytest.mark.parametrize(
+    "case,first",
+    [
+        ("direct", 99),
+        ("custom", 15),
+        ("frame", 15),
+        ("nth", 15),
+        ("within", 15),
+        ("intervening", 15),
+        ("reset", 15),
+        ("failed", 15),
+        ("css", 15),
+    ],
+)
+def test_first_native_testid_text_after_goto_has_one_initial_window(monkeypatch, case, first):
+    p = Probe(monkeypatch, ready=60)
+    _after_navigation(p, monkeypatch, native=case != "custom")
+    if case == "frame":
+        p.engine._scope = object()
+    if case == "nth":
+        p.target = Target("testid", "state", nth=0)
+    if case == "within":
+        p.target = Target("testid", "state", within=Target("css", "section"))
+    if case == "css":
+        p.target = Target("css", "section")
+    if case == "intervening":
+        with p.engine._timed("click"):
+            pass
+    if case == "reset":
+        p.engine.reset_taps()
+    if case == "failed":
+        p.engine._waits[-2]["ok"] = False
+    p.check()
+    assert p.budgets == ([99] if first == 99 else [15, 85])
+    assert p.now == 60 and len(p.filters) == 1
+    p.budgets.clear()
+    p.ready = 120
+    p.check()
+    assert p.budgets == [15, 85] and p.now == 120 and len(p.filters) == 2
+
+
+def test_first_text_window_keeps_deadline_and_strict_errors(monkeypatch):
+    p = Probe(monkeypatch, overhead=10)
+    _after_navigation(p, monkeypatch)
+    with pytest.raises(AssertionError, match="expected text"):
+        p.check(600)
+    assert p.budgets[:-1] == [99, 99, 102, 250] and p.budgets[-1] in (10, 11)
+    assert 600 <= p.now <= 611
+    _after_navigation(p, monkeypatch)
+    p.budgets.clear()
+    p.failure = Error("strict mode violation")
+    with pytest.raises(Error, match="strict mode violation"):
+        p.check()
+    assert p.budgets == [99]
+
+
+@pytest.mark.parametrize("trace,budget", [(True, 1200), (False, 499), (False, 1200)])
+def test_first_text_window_rejects_late_native_success(monkeypatch, trace, budget):
+    p = Probe(monkeypatch)
+    _after_navigation(p, monkeypatch)
+    p.engine._tracing = trace
+
+    def late(*, state, timeout):
+        p.budgets.append(timeout)
+        p.now = budget + 1
+
+    monkeypatch.setattr(p, "wait_for", late)
+    with pytest.raises(AssertionError, match="expected text") as exc:
+        p.check(budget)
+    assert isinstance(exc.value.__cause__, PlaywrightTimeout)
+    assert p.budgets == ([budget] if trace or budget < 500 else [99])
+    assert not p.engine._waits[-1]["ok"]
+
+
+def test_first_text_polls_without_native_backoff_through_the_second_window(monkeypatch):
+    p = Probe(monkeypatch, ready=145)
+    _after_navigation(p, monkeypatch)
+    p.check()
+    # Playwright 1.62 starts inserting 20 ms pauses at 100 ms. A brief
+    # state inside this window can otherwise pass between native probes.
+    assert p.budgets == [99, 99]
+    assert p.now == 145
+    assert len(p.filters) == 1
+    assert [row["op"] for row in p.engine.wait_ledger()] == [
+        "goto",
+        "wait_until_rendered(skipped)",
+        "expect_text",
+    ]

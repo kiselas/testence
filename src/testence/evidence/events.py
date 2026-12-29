@@ -18,7 +18,11 @@ from typing import Any
 
 from testence import SCHEMA_VERSION
 from testence.assurance import assertion_errors
-from testence.identity import adapt_event
+from testence.identity import _adapt_parsed_event
+
+# Reuse only the compact wire format. Each encode call has its own output
+# and circular-reference tracking, even for concurrent or nested writes.
+_encode_event = json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode
 
 # Per-section token budgets for a single evidence pack (normative; the pack
 # assembler enforces them by truncating with a ref to the full file).
@@ -48,6 +52,7 @@ KINDS = frozenset(
         "api.request",
         "persistence.write",
         "worker.crash",
+        "worker.handoff",
         "test.start",
         "test.phase",
         "test.end",
@@ -66,6 +71,11 @@ KINDS = frozenset(
         "ledger.damage",
     }
 )
+
+
+def is_count(value: object, expected: int | None = None) -> bool:
+    """A JSON count is a nonnegative integer, even when comparing against zero or one."""
+    return type(value) is int and value >= 0 and (expected is None or value == expected)
 
 
 def estimate_tokens(text: str) -> int:
@@ -112,6 +122,8 @@ class Event:
             self.ts = _utc_now_iso()
 
     def to_json(self) -> str:
+        if "source_schema" in self.payload:
+            raise ValueError("source_schema is reserved for normalized legacy events")
         doc: dict[str, Any] = dict(self.payload)
         doc.update(
             {
@@ -128,11 +140,8 @@ class Event:
         )
         if self.test is not None:
             doc["test"] = self.test
-        return json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
+        return _encode_event(doc)
 
     @staticmethod
     def parse(line: str) -> dict[str, Any]:
-        doc = json.loads(line)
-        if not isinstance(doc, dict):
-            raise ValueError("ledger event must be a JSON object")
-        return adapt_event(doc)
+        return _adapt_parsed_event(json.loads(line))

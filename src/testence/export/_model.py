@@ -18,8 +18,9 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from testence.allure_compat import ALLURE_ID_LABELS, with_dynamic
-from testence.evidence.reconcile import reconcile_events
+from testence.evidence.reconcile import RequestOwners, reconcile_events
 from testence.evidence.sanitize import DEFAULT_POLICY, RedactionPolicy, redact_document_text
+from testence.identity import AttemptKey, attempt_coordinates
 from testence.status import execution_failed, normalize_execution_status
 
 # Files an evidence pack may contain, in the order a reader should meet them:
@@ -176,6 +177,15 @@ class Test:
     @property
     def failed(self) -> bool:
         return execution_failed(self.status)
+
+
+@dataclass(slots=True)
+class _Attempt:
+    """Keep interleaved step stacks and the latest parameter snapshot per attempt."""
+
+    test: Test
+    stack: list[Step] = field(default_factory=list)
+    parameters: dict[Any, Any] | None = None
 
 
 @dataclass
@@ -339,20 +349,31 @@ class LoadedRun:
     @classmethod
     def from_directory(cls, run_dir: Path | str) -> LoadedRun:
         """Validate all shards, then reconcile attempts and assurance exactly once."""
-        from testence.metrics import read_raw_run
+        from testence.metrics import load_run, read_raw_run
 
         root = Path(run_dir)
-        return cls.from_events(read_raw_run(root), root)
+        if cls is not LoadedRun:
+            # Subclasses may override from_events to process the raw rows.
+            return cls.from_events(read_raw_run(root), root)
+        return cls._from_reconciled(load_run(root), root)
 
     @classmethod
     def from_events(cls, events: list[dict[str, Any]], run_dir: Path | str = "") -> LoadedRun:
-        events = reconcile_events(events)
+        return cls._from_reconciled(reconcile_events(events), run_dir)
+
+    @classmethod
+    def _from_reconciled(
+        cls, events: list[dict[str, Any]], run_dir: Path | str, *, for_inspection: bool = False
+    ) -> LoadedRun:
+        """Project one reconciled ledger. Only inspect may omit export details.
+
+        Keep the complete events and attempt accounting for assurance, profiling
+        and negative proof. Never pass the inspection projection to an exporter.
+        """
         run = cls(events=events, run_dir=Path(run_dir))
-        tests: dict[str, Test] = {}
-        # One open-step stack per test: under -n the ledgers of several workers are
-        # merged by timestamp, so events of different tests legitimately interleave.
-        stacks: dict[str, list[Step]] = {}
-        aliases: dict[str, str] = {}
+        projections: dict[AttemptKey, _Attempt] = {}
+        recent: dict[str, _Attempt] = {}
+        owner = RequestOwners().owner
 
         for doc in events:
             kind = doc.get("kind")
@@ -398,42 +419,55 @@ class LoadedRun:
                 )
                 continue
 
-            raw_test_id = doc.get("test")
+            binding = owner(doc)
+            raw_test_id = binding.get("test")
             if not raw_test_id:
                 continue
-            identity_parts = (
-                doc.get("project_id"),
-                doc.get("case_id"),
-                doc.get("variant_id"),
-                doc.get("attempt_id"),
-            )
-            identity_key = (
-                "|".join(str(part) for part in identity_parts) if all(identity_parts) else ""
-            )
-            if kind == "test.start":
-                test_id = identity_key or str(doc.get("nodeid") or raw_test_id)
-                aliases[str(raw_test_id)] = test_id
-            else:
-                test_id = identity_key or str(
-                    doc.get("nodeid") or aliases.get(str(raw_test_id)) or raw_test_id
-                )
-            if test_id not in tests:
-                tests[test_id] = Test(name=str(doc.get("display_name") or raw_test_id))
-                stacks[test_id] = []
-            test = tests[test_id]
-            stack = stacks[test_id]
-            test.project_id = str(doc.get("project_id") or test.project_id)
-            test.case_id = str(doc.get("case_id") or test.case_id)
-            test.variant_id = str(doc.get("variant_id") or test.variant_id)
-            test.attempt_id = str(doc.get("attempt_id") or test.attempt_id)
-            test.proof_id = str(doc.get("proof_id") or test.proof_id)
-            if isinstance(doc.get("parameters"), dict):
-                test.parameters = {str(key): str(value) for key, value in doc["parameters"].items()}
+            # Interleaved shards often reuse all four immutable strings from
+            # test.start. The worker only suggests a candidate. Equal but
+            # separately decoded strings still take the normal lookup.
+            worker = binding.get("worker")
+            current = recent.get(worker) if type(worker) is str else None
+            if not (
+                current is not None
+                and binding.get("attempt_id") is current.test.attempt_id
+                and binding.get("case_id") is current.test.case_id
+                and binding.get("variant_id") is current.test.variant_id
+                and binding.get("project_id") is current.test.project_id
+            ):
+                identity_key = attempt_coordinates(binding)
+                # Only reconciliation may resolve aliases between workers.
+                test_id: AttemptKey = identity_key or str(binding.get("nodeid") or raw_test_id)
+                current = projections.get(test_id)
+                if current is None:
+                    test = Test(name=str(binding.get("display_name") or raw_test_id))
+                    current = projections[test_id] = _Attempt(test)
+                    if identity_key is not None:
+                        test.project_id, test.case_id, test.variant_id, test.attempt_id = (
+                            identity_key
+                        )
+                if identity_key is None:
+                    # Legacy name-based projections can accumulate partial metadata.
+                    test = current.test
+                    test.project_id = str(binding.get("project_id") or test.project_id)
+                    test.case_id = str(binding.get("case_id") or test.case_id)
+                    test.variant_id = str(binding.get("variant_id") or test.variant_id)
+                    test.attempt_id = str(binding.get("attempt_id") or test.attempt_id)
+                elif type(worker) is str and all(identity_key):
+                    if len(recent) >= 64:
+                        recent.clear()
+                    recent[worker] = current
+            test = current.test
+            stack = current.stack
+            if proof := binding.get("proof_id"):
+                test.proof_id = str(proof)
+            if isinstance(parameters := binding.get("parameters"), dict):
+                current.parameters = parameters
 
             if kind == "test.start":
                 test.name = str(doc.get("display_name") or test.name)
                 test.file = doc.get("file") or ""
-                test.nodeid = doc.get("nodeid") or test_id
+                test.nodeid = str(doc.get("nodeid") or raw_test_id)
                 test.markers = tuple(doc.get("markers") or ())
                 test.allure_id = str(doc.get("allure_id") or "")
                 if isinstance(doc.get("allure"), dict):
@@ -459,6 +493,8 @@ class LoadedRun:
                     stop = parse_ts(doc.get("ts"))
                     duration_ms = float(doc.get("duration_ms") or 0.0)
                     start = stop - timedelta(milliseconds=duration_ms) if stop else None
+                    if for_inspection:
+                        continue
                     test.fixtures.append(
                         FixturePhase(
                             name=f"pytest {phase}",
@@ -471,7 +507,7 @@ class LoadedRun:
                     )
             elif kind == "test.end":
                 test.name = str(doc.get("display_name") or test.name)
-                test.nodeid = str(doc.get("nodeid") or test.nodeid or test_id)
+                test.nodeid = str(doc.get("nodeid") or test.nodeid or raw_test_id)
                 test.status = normalize_execution_status(doc.get("status"))
                 test.assurance = str(doc.get("assurance") or "unverified")
                 test.assurance_reasons = tuple(
@@ -504,6 +540,14 @@ class LoadedRun:
                     )
                 test.rerun = doc.get("rerun") is True
                 test.flaky = doc.get("flaky") is True
+            elif for_inspection and kind in ("step.start", "step.end"):
+                # The profiler consumes the original events. Preserve the
+                # exporter's conversion errors without building a second tree.
+                # parse_ts accepts all strings, mapping invalid ones to None.
+                if kind == "step.end":
+                    float(doc.get("duration_ms") or 0.0)
+                if type(doc.get("ts")) is not str:
+                    parse_ts(doc.get("ts"))
             elif kind == "step.start":
                 stack.append(
                     Step(
@@ -523,8 +567,10 @@ class LoadedRun:
             elif kind == "api.request":
                 # A call is a finished step at the point it happened, inside whatever
                 # step was open: a seed in a composite action sits under that action.
-                (stack[-1].substeps if stack else test.steps).append(_http_step(doc))
-            elif kind == "attachment":
+                http = _http_step(doc, for_inspection=for_inspection)
+                if http is not None:
+                    (stack[-1].substeps if stack else test.steps).append(http)
+            elif kind == "attachment" and not for_inspection:
                 test.attachments.append(
                     {
                         key: doc[key]
@@ -532,7 +578,7 @@ class LoadedRun:
                         if key in doc
                     }
                 )
-            elif kind == "oracle":
+            elif kind == "oracle" and not for_inspection:
                 run_oracle = {k: v for k, v in doc.items() if k not in ("v", "run", "seq", "kind")}
                 test.oracles.append(run_oracle)
             elif kind == "pack":
@@ -546,24 +592,31 @@ class LoadedRun:
         # Keyed by the worker as well (it prefixes the attempt id): under
         # ``--dist each`` every worker runs the test, and a worker's repeats belong to
         # that worker's final attempt.
-        def lineage(test: Test) -> tuple[str, str, str, str]:
-            worker = test.attempt_id.rsplit("-", 1)[0]
-            return (test.project_id, test.case_id, test.variant_id, worker)
+        def selection(test: Test) -> tuple[str, str, str, str]:
+            return (test.project_id, test.case_id, test.variant_id, test.nodeid)
 
-        finals: dict[tuple[str, str, str, str], Test] = {}
-        pending: list[Test] = []
-        for test in tests.values():
-            if test.rerun:
-                pending.append(test)
-            else:
-                finals[lineage(test)] = test
-        run.tests = [test for test in tests.values() if not test.rerun]
-        for attempt in pending:
-            final = finals.get(lineage(attempt))
-            if final is None:  # the run ended during a repeat: keep what was recorded
-                run.tests.append(attempt)
-            else:
-                final.reruns.append(attempt)
+        # A worker can only have one chain in progress. A switch ends it,
+        # even if a later selection has the same sanitized name and variant.
+        pending: dict[str, list[Test]] = {}
+        for current in projections.values():
+            test = current.test
+            # Every event can carry this mapping. Materialize it once, including
+            # for failed retries and interrupted attempts. An empty dict clears it.
+            if current.parameters:
+                test.parameters = {str(k): str(v) for k, v in current.parameters.items()}
+            if pending or test.rerun:
+                worker = test.attempt_id.rsplit("-", 1)[0]
+                chain = pending.get(worker)
+                if chain and selection(chain[-1]) != selection(test):
+                    run.tests.extend(pending.pop(worker))
+                if test.rerun:
+                    pending.setdefault(worker, []).append(test)
+                    continue
+                test.reruns.extend(pending.pop(worker, ()))
+            run.tests.append(test)
+        # A run can end during a repeat. Keep every unfinished attempt.
+        for attempts in pending.values():
+            run.tests.extend(attempts)
         return run
 
 
@@ -636,19 +689,24 @@ def _links(value: Any) -> tuple[dict[str, str], ...]:
     )
 
 
-def _http_step(doc: dict[str, Any]) -> Step:
+def _http_step(doc: dict[str, Any], *, for_inspection: bool = False) -> Step | None:
     """An ``api.request`` event as a step: ``GET /api/items/42 → 200``.
 
     An HTTP error status is an answer, not a failed step — a test may expect a 404 —
     so only a call that got no answer at all (refused, timed out) is a failed step.
     """
-    method = str(doc.get("method") or "HTTP")
     parts = urlsplit(str(doc.get("url") or ""))
+    duration_ms = float(doc.get("duration_ms") or 0.0)
+    stop = parse_ts(doc.get("ts"))
+    start = stop - timedelta(milliseconds=duration_ms) if stop else None
+    if for_inspection:
+        # URL and time conversions can reject damaged rows even when no
+        # exporter needs a rendered HTTP call.
+        return None
+    method = str(doc.get("method") or "HTTP")
     where = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     error = str(doc["error"]) if doc.get("error") else None
     outcome = error.split(":", 1)[0] if error else str(doc.get("status"))
-    duration_ms = float(doc.get("duration_ms") or 0.0)
-    stop = parse_ts(doc.get("ts"))
     return Step(
         step="api.request",
         intent=f"{method} {where} → {outcome}"
@@ -656,7 +714,7 @@ def _http_step(doc: dict[str, Any]) -> Step:
         status="failed" if error else "ok",
         duration_ms=duration_ms,
         error=error,
-        start=stop - timedelta(milliseconds=duration_ms) if stop else None,
+        start=start,
         stop=stop,
         http={
             key: doc[key]

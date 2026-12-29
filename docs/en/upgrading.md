@@ -3,6 +3,26 @@
 What changes for a suite written against the published `0.1.0a1`, and how to keep the
 old behaviour where that is possible. The full list is in the [changelog](CHANGELOG.md).
 
+## From 0.1.0 to 0.2.0
+
+1. Keep the 0.1.0 lock, plans, review settings and evidence together.
+   For a candidate use the built wheel. After publication pin `testence==0.2.0`.
+   Update older Playwright pins to `playwright==1.62.0` and regenerate
+   your lock file. Version 1.62 is the new minimum. Run
+   `python -m playwright install chromium` and refresh the
+   [0.2.0 skill pack](agent-skills.md) if installed.
+2. Keep every required claim and assertion ID. Separate ordered gestures
+   from the visible check and from the independent fresh read. Move setup
+   writes before the reviewed window. Inspect [UI rules](ui-quality.md)
+   for `select` by label or value, `upload` boundaries and empty role names.
+3. Re-run before evaluating assurance. A legacy writer missing
+   `step.start.weakenings` or `step.end.children` cannot prove a strict
+   leaf check. Preserve all attempt IDs and digests on API events.
+   Never add missing fields to old evidence. Archive every worker ledger.
+4. Review readiness redirects and the content check on the final response.
+   Specify one of `url` and `path`. Refresh definition digests only after
+   review. Check [rollback instructions](../../SUPPORT.md) if needed.
+
 ## From 0.1.0a4 to the stable core
 
 Install `testence==0.1.0`, run `python -m playwright install chromium` and

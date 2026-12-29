@@ -40,7 +40,11 @@ class AllureStream:
         self.out_dir.mkdir(parents=True, exist_ok=True)
 
     def __call__(self, document: dict[str, Any]) -> None:
-        event = adapt_event(json.loads(json.dumps(document)))
+        self.consume(json.loads(json.dumps(document)))
+
+    def consume(self, document: dict[str, Any]) -> None:
+        """Take ownership of an isolated JSON document from EvidenceWriter."""
+        event = adapt_event(document)
         kind = event.get("kind")
         with self._lock:
             if kind == "run.start":

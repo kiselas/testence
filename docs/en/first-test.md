@@ -57,6 +57,13 @@ Playwright's call log in the message. The frames of Testence and Playwright belo
 are hidden and counted; `--testence-full-trace` (or `TESTENCE_FULL_TRACE=1`) shows
 them, which you need only to debug Testence itself.
 
+If cleanup also fails, the short traceback can point to an earlier failed step.
+For example, `Earlier failed step: s3` means you can look up the first hard
+failure in the same attempt. Match `step.end` with `step.start` for `s3` in
+`run.jsonl`. A parent propagating the same error and a check collected by
+`ex.soft` do not count as separate hard failures. The reference gives the
+order of events. It does not establish that one error caused the other.
+
 A passing run says `assurance: 1 unverified`. That is not a warning: the test ran and
 passed, and nothing states which claim it proves. Add one assertion that the API agrees
 with the screen and it becomes `verified`; see the glossary for the four states.
@@ -69,8 +76,9 @@ A UI can say "saved" over a write that never happened. Ask the run what the app 
 testence oracle suggest runs/<run id>
 ```
 
-It lists, for each mutation the test made, the API read that proves it and a
-`save_and_verify_state` call to complete ([testing a feature](testing-a-feature.md)).
+Review the suggested reads for eligible writes and complete the
+`save_and_verify_state` call ([testing a feature](testing-a-feature.md)).
+Keep a separate assertion for the visible result of the same click.
 Ids and field names need `"capture_policy": {"network_bodies": true}` for an app with
 synthetic data.
 

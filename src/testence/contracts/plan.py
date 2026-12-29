@@ -5,7 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from collections.abc import Callable
+from copy import deepcopy
+from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +21,8 @@ from ._validation import (
     string_list,
     text,
 )
+from .document import DocumentError
+from .document import _object as _unique_keys
 
 PLAN_SCHEMA = "testence/planspec/2"
 LEGACY_PLAN_SCHEMA = "testence/planspec/1"
@@ -113,6 +118,39 @@ class PlanSpec:
             )
         return matches[0]
 
+    def readiness_requirements(self) -> dict[str, tuple[str, ...]]:
+        """Return the reviewed minimum set of check IDs for each scenario."""
+        key = "x-testence-readiness"
+        extensions = self.extensions or {}
+        if key not in extensions:
+            return {}
+        raw = mapping(extensions[key], key)
+        if raw.keys() != {s.id for s in self.scenarios}:
+            raise ContractError(f"{key} must cover exactly the scenarios in this plan")
+        result = {}
+        for scenario, values in raw.items():
+            checks = string_list(values, f"{key}.{scenario}", non_empty=True)
+            if list(checks) != values:
+                raise ContractError(f"{key}.{scenario} check IDs must not have outer whitespace")
+            result[scenario] = checks
+        return result
+
+    def readiness_digests(self, requirements: dict[str, tuple[str, ...]]) -> dict[str, str]:
+        """A fingerprint must cover each and only each reviewed check."""
+        key = "x-testence-readiness-digests"
+        extensions = self.extensions or {}
+        if key not in extensions:
+            return {}
+        raw = mapping(extensions[key], key)
+        if not requirements or raw.keys() != {c for group in requirements.values() for c in group}:
+            raise ContractError(f"{key} must cover exactly the checks in x-testence-readiness")
+        if any(
+            not isinstance(d, str) or not re.fullmatch("sha256:[0-9a-f]{64}", d)
+            for d in raw.values()
+        ):
+            raise ContractError(f"{key} must contain SHA-256 digests")
+        return dict(raw)
+
     def summary(self) -> dict[str, Any]:
         return {
             "valid": True,
@@ -162,15 +200,15 @@ class PlanSpec:
         if not isinstance(raw_claims, list) or not raw_claims:
             raise ContractError("planspec.claims must be a non-empty array")
         claims = tuple(_claim(item, index) for index, item in enumerate(raw_claims))
-        claim_ids = [claim.id for claim in claims]
-        if len(set(claim_ids)) != len(claim_ids):
+        claim_ids = frozenset(claim.id for claim in claims)
+        if len(claim_ids) != len(claims):
             raise ContractError("planspec.claims must have unique IDs")
 
         raw_scenarios = doc.get("scenarios")
         if not isinstance(raw_scenarios, list) or not raw_scenarios:
             raise ContractError("planspec.scenarios must be a non-empty array")
         scenarios = tuple(
-            _scenario(item, index, frozenset(claim_ids)) for index, item in enumerate(raw_scenarios)
+            _scenario(item, index, claim_ids) for index, item in enumerate(raw_scenarios)
         )
         scenario_ids = [scenario.id for scenario in scenarios]
         if len(set(scenario_ids)) != len(scenario_ids):
@@ -188,8 +226,7 @@ class PlanSpec:
         if not isinstance(raw_assertions, list):
             raise ContractError("planspec.assertions must be an array")
         assertions = tuple(
-            _assertion(item, index, frozenset(claim_ids))
-            for index, item in enumerate(raw_assertions)
+            _assertion(item, index, claim_ids) for index, item in enumerate(raw_assertions)
         )
         assertion_ids = [assertion.id for assertion in assertions]
         if len(set(assertion_ids)) != len(assertion_ids):
@@ -224,14 +261,42 @@ class PlanSpec:
             requirements=requirements,
             issues=issues,
         )
+        if "x-testence-readiness" in doc or "x-testence-readiness-digests" in doc:
+            plan.readiness_digests(plan.readiness_requirements())
         ui = doc.get("x-testence-ui")
         if isinstance(ui, dict) and any(
-            isinstance(entry, dict) and "transition_from" in entry for entry in ui.values()
+            isinstance(entry, dict)
+            and (
+                "transition_from" in entry
+                or "together" in entry
+                or "unique" in entry
+                or entry.get("check") in ("expect_value", "expect_count", "expect_table")
+                or "rows" in entry
+                or "columns" in entry
+                or "context_from" in entry
+                or (
+                    isinstance(entry.get("actions"), list)
+                    and any(
+                        isinstance(action, dict) and "context_from" in action
+                        for action in entry["actions"]
+                    )
+                )
+            )
+            for entry in ui.values()
         ):
             from testence.ui_policy import ui_rules
 
             try:
-                ui_rules(plan)
+                rules = ui_rules(plan)
+                # The generic text parser trims whitespace. A grouped count
+                # requires a literal, canonical integer in the source plan.
+                if any(rule["check"] == "expect_count" for rule in rules.values()):
+                    for spec, raw in zip(assertions, raw_assertions, strict=True):
+                        if (
+                            rules.get(spec.id, {}).get("check") == "expect_count"
+                            and raw.get("expected") != "1"
+                        ):
+                            raise ValueError(f"{spec.id}: expected literal count '1'")
             except ValueError as exc:
                 raise ContractError(str(exc)) from exc
         if "x-testence-persistence" in doc:
@@ -318,11 +383,29 @@ def _assertion(value: Any, index: int, plan_claims: frozenset[str]) -> Assertion
 
 def load_plan(path: Path | str) -> PlanSpec:
     source = Path(path)
+    return _parse_plan(source, _read_plan(source))
+
+
+def collection_plan_loader() -> Callable[[Path], PlanSpec]:
+    """Reuse only parsing within this collection. Always read and compare the entire source."""
+    parse = lru_cache(maxsize=8)(_parse_plan)
+
+    def load(source: Path) -> PlanSpec:
+        template = parse(source, _read_plan(source))
+        # All other plan fields are frozen records, tuples or immutable values.
+        return replace(template, path=source, extensions=deepcopy(template.extensions))
+
+    return load
+
+
+def _read_plan(source: Path) -> str:
     try:
-        raw = source.read_text(encoding="utf-8")
+        return source.read_text(encoding="utf-8")
     except OSError as exc:
         raise ContractError(f"cannot read PlanSpec {source}: {exc}") from exc
 
+
+def _parse_plan(source: Path, raw: str) -> PlanSpec:
     if source.suffix.lower() == ".json":
         body = raw
     else:
@@ -333,7 +416,11 @@ def load_plan(path: Path | str) -> PlanSpec:
             )
         body = matches[0].group("body")
     try:
-        document = json.loads(body)
+        # A second "actions" or "required" member can silently erase a UI
+        # obligation before either collection or review sees the parsed plan.
+        document = json.loads(body, object_pairs_hook=_unique_keys)
+    except DocumentError as exc:
+        raise ContractError(f"invalid PlanSpec JSON in {source}: {exc}") from exc
     except json.JSONDecodeError as exc:
         raise ContractError(
             f"invalid PlanSpec JSON in {source}: line {exc.lineno}, column {exc.colno}: {exc.msg}"

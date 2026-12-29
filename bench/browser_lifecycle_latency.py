@@ -1,7 +1,7 @@
 """Compare fresh browsers and explicit worker reuse with identical context assertions.
 
 Diagnostic timings are not a host-independent budget. --check verifies execution,
-fresh-context assertions and exact browser launch/close counts in both arms.
+fresh-context assertions, browser launches and closes, and one page per case.
 """
 
 from __future__ import annotations
@@ -83,6 +83,17 @@ def test_clean_context(case,ex,testence_namespace):
                 starts = sum(e.get("lifecycle_phase") == "browser.launch" for e in events)
                 closes = sum(e.get("lifecycle_phase") == "browser.process_close" for e in events)
                 expected = min(workers, cases) if reuse else cases
+                sessions = {
+                    phase: [e for e in events if e.get("lifecycle_phase") == phase]
+                    for phase in ("context.create", "page.create", "context.close")
+                }
+                tests = {e["test"] for e in events if e.get("kind") == "test.start"}
+                isolated = len(tests) == cases and all(
+                    len(entries) == cases
+                    and {e.get("test") for e in entries} == tests
+                    and all(e.get("ok") is True for e in entries)
+                    for entries in sessions.values()
+                )
                 arms[label] = {
                     "run_id": result["run_id"],
                     "elapsed_ms": result["elapsed_ms"],
@@ -92,10 +103,12 @@ def test_clean_context(case,ex,testence_namespace):
                     "browser_launches": starts,
                     "browser_closes": closes,
                     "expected_browsers": expected,
+                    "session_counts": {k: len(v) for k, v in sessions.items()},
                     "phases": result["phases"],
                     "verified": result["exit_code"] == 0
                     and result["summary"]["execution"] == {"passed": cases}
-                    and starts == closes == expected,
+                    and starts == closes == expected
+                    and isolated,
                 }
             return {
                 "scenario": "identical fresh-context UI/storage/namespace checks",

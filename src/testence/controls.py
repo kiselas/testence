@@ -14,13 +14,17 @@ evaluates.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, NamedTuple
 
+from testence.assurance import ASSERTION_ORACLES, ui_steps
 from testence.contracts._validation import IDENTIFIER_RE
+from testence.evidence.sanitize import REDACTED
+from testence.identity import AttemptKey, attempt_coordinates
 from testence.variant_proof import Binding, VariantInventory
 
 if TYPE_CHECKING:
+    from testence.contracts import PlanSpec
     from testence.export._model import LoadedRun, Test
 
 #: Per-claim outcomes, most informative first after ``proven``. ``proven`` wins over every
@@ -131,26 +135,24 @@ class ProofAttempt:
     variant_id: str
     required_ids: dict[str, set[str]]
     failed_ids: dict[str, set[str]]
+    oracles: dict[tuple[str, str], str] = field(default_factory=dict)
+    attempt_id: str = ""
 
     def binding(self, claim: str) -> Binding:
         return Binding(self.project_id, self.plan_id, self.case_id, self.variant_id, claim)
 
 
-_IDENTITY = ("project_id", "case_id", "variant_id", "attempt_id")
-
-
-def _event_key(event: Mapping[str, Any], aliases: dict[str, str]) -> str:
+def _event_key(event: Mapping[str, Any], aliases: dict[str, AttemptKey]) -> AttemptKey:
     """The attempt an event belongs to, keyed the way ``LoadedRun`` keys its tests."""
-    parts = [str(event.get(field) or "") for field in _IDENTITY]
-    if all(parts):
-        return "|".join(parts)
+    if parts := attempt_coordinates(event):
+        return parts
     raw = str(event.get("test") or "")
-    return str(event.get("nodeid") or aliases.get(raw) or raw)
+    return str(event.get("nodeid") or "") or aliases.get(raw, raw)
 
 
-def _test_key(test: Test) -> str:
-    parts = [test.project_id, test.case_id, test.variant_id, test.attempt_id]
-    return "|".join(parts) if all(parts) else test.nodeid
+def _test_key(test: Test | ProofAttempt) -> AttemptKey:
+    parts = test.project_id, test.case_id, test.variant_id, test.attempt_id
+    return parts if all(parts) else test.nodeid
 
 
 def proof_attempts(run: LoadedRun) -> dict[str, ProofAttempt]:
@@ -159,31 +161,48 @@ def proof_attempts(run: LoadedRun) -> dict[str, ProofAttempt]:
 
 
 def iter_proof_attempts(run: LoadedRun) -> Iterable[ProofAttempt]:
-    starts: dict[str, dict[str, Any]] = {}
-    failed: dict[str, dict[str, set[str]]] = {}
-    aliases: dict[str, str] = {}
+    starts: dict[AttemptKey, dict[str, Any]] = {}
+    failed: dict[AttemptKey, dict[str, set[str]]] = {}
+    aliases: dict[str, AttemptKey] = {}
     for event in run.events:
-        if not event.get("test"):
+        kind = event.get("kind")
+        if kind not in ("test.start", "assertion") or not event.get("test"):
             continue
-        if event.get("kind") == "test.start":
+        if kind == "test.start":
             key = _event_key(event, aliases)
             aliases[str(event["test"])] = key
             starts[key] = event
-        elif event.get("kind") == "assertion" and event.get("outcome") == "failed":
+        elif event.get("outcome") == "failed":
             key = _event_key(event, aliases)
             if claim := event.get("claim_id"):
                 ids = failed.setdefault(key, {}).setdefault(str(claim), set())
                 if assertion_id := event.get("assertion_id"):
                     ids.add(str(assertion_id))
+    # Aliases have served their purpose. Do not retain them while the
+    # consumer builds its attempt index and compares UI observations.
+    del aliases
     for test in run.tests:
         key = _test_key(test)
         start = starts.get(key, {})
         required: dict[str, set[str]] = {}
+        oracles: dict[tuple[str, str], str] = {}
         for item in start.get("assertions") or ():
-            if isinstance(item, Mapping) and item.get("required", True) and item.get("claim_id"):
-                ids = required.setdefault(str(item["claim_id"]), set())
-                if item.get("id"):
-                    ids.add(str(item["id"]))
+            if not isinstance(item, Mapping) or not item.get("claim_id"):
+                continue
+            claim = str(item["claim_id"])
+            aid = item.get("id")
+            oracle = item.get("oracle")
+            if (
+                isinstance(aid, str)
+                and aid
+                and isinstance(oracle, str)
+                and oracle in ASSERTION_ORACLES
+            ):
+                oracles[claim, aid] = oracle
+            if item.get("required", True):
+                ids = required.setdefault(claim, set())
+                if aid:
+                    ids.add(str(aid))
         yield ProofAttempt(
             nodeid=test.nodeid,
             assurance=test.assurance,
@@ -198,6 +217,8 @@ def iter_proof_attempts(run: LoadedRun) -> Iterable[ProofAttempt]:
             variant_id=test.variant_id,
             required_ids=required,
             failed_ids=failed.get(key, {}),
+            oracles=oracles,
+            attempt_id=test.attempt_id,
         )
 
 
@@ -205,24 +226,215 @@ def _repeated(test: Test) -> bool:
     return bool(test.reruns or test.flaky or test.rerun)
 
 
+def _obscured(value: Any) -> bool:
+    return isinstance(value, str) and (REDACTED in value or "<truncated:" in value)
+
+
+class _UIIndex:
+    """Build only for a failed UI pair. Keep targets private to this comparison."""
+
+    def __init__(
+        self, run: LoadedRun, plan: PlanSpec | None = None, *, nodes: set[str] | None = None
+    ) -> None:
+        self.run = run
+        self.plan = plan
+        self._nodes = nodes
+        self._eligible: set[tuple[AttemptKey, str]] | None = None
+        self._groups: dict[AttemptKey, list[dict[str, Any]]] | None = None
+        self._checks: dict[AttemptKey, dict[str, tuple[Any, ...]]] = {}
+
+    def _group(self) -> dict[AttemptKey, list[dict[str, Any]]]:
+        # Node IDs only narrow the search. Keep all collisions and resolve
+        # exact attempt coordinates independently on each side of the pair.
+        grouped: dict[AttemptKey, list[dict[str, Any]]] = {
+            _test_key(test): []
+            for test in self.run.tests
+            if self._nodes is None or test.nodeid in self._nodes
+        }
+        aliases: dict[str, AttemptKey] = {}
+        for event in self.run.events:
+            kind = event.get("kind")
+            if kind not in (
+                "test.start",
+                "step.start",
+                "assertion",
+                "api.request",
+                "step.end",
+                "test.end",
+            ):
+                continue
+            key = _event_key(event, aliases)
+            bucket = grouped.get(key)
+            if kind == "test.start" and event.get("test"):
+                # An unrelated start can rebind a selected alias or mask a
+                # literal legacy node. Other names cannot reach these buckets.
+                name = str(event["test"])
+                if bucket is not None or name in grouped:
+                    aliases[name] = key
+                else:
+                    aliases.pop(name, None)
+            if bucket is not None:
+                bucket.append(event)
+        return grouped
+
+    def checks(self, attempt: ProofAttempt) -> dict[str, tuple[Any, ...]]:
+        key = _test_key(attempt)
+        if key in self._checks:
+            return self._checks[key]
+        if self._groups is None:
+            self._groups = self._group()
+        events = self._groups.pop(key, [])
+        # Use the same dispatch, scope, nesting and API-interruption rules as
+        # assurance, including simultaneous fields sharing a single step.
+        steps = ui_steps(events)
+        checks: dict[str, tuple[Any, ...]] = {}
+        groups: dict[int, list[tuple[str, dict[str, Any]]]] = {}
+        unusable: set[int] = set()
+        for event in events:
+            if event.get("kind") == "test.end":
+                break
+            if event.get("kind") != "assertion":
+                continue
+            aid = event.get("assertion_id")
+            if not isinstance(aid, str) or aid not in steps:
+                continue
+            step = steps[aid]
+            op = step["operation"]
+            method = op["method"]
+            expected: Any = event.get("expected")
+            if (
+                aid in checks
+                or event.get("step") != step["step"]
+                or not isinstance(expected, dict)
+                or any(
+                    _obscured(value)
+                    for value in (
+                        step.get("target"),
+                        expected.get("target"),
+                        op["engine_type"],
+                        op.get("together"),
+                    )
+                )
+            ):
+                unusable.add(id(step))
+                continue
+            # Standalone text can come from the current seed. Tables, visual
+            # baselines and simultaneous declarations pin their full contract.
+            if method == "expect_text":
+                expected = (expected.get("exact"), expected.get("unique"))
+            elif method == "expect_value":
+                expected = expected.get("value_from_plan")
+            elif method in ("expect_visible", "expect_enabled", "expect_disabled"):
+                expected = None
+            elif method == "expect_together":
+                # All siblings refer to one validated start. Retain the complete
+                # ordered group even if only one field failed in the control.
+                fields = groups.setdefault(id(step), [])
+                fields.append((aid, expected))
+                expected = fields
+            elif method == "expect_screenshot":
+                actual = event.get("actual")
+                if (
+                    event.get("outcome") == "inconclusive"
+                    or not isinstance(actual, dict)
+                    or not isinstance(actual.get("profile"), dict)
+                ):
+                    unusable.add(id(step))
+                    continue
+                profile = actual["profile"]
+                expected = (
+                    expected.get("baseline_digest"),
+                    profile.get("width"),
+                    profile.get("height"),
+                    actual.get("channel_tolerance"),
+                    actual.get("max_changed_pixels"),
+                )
+            checks[aid] = (method, op["engine_type"], step.get("target"), expected)
+        if unusable:
+            checks = {aid: item for aid, item in checks.items() if id(steps[aid]) not in unusable}
+        self._checks[key] = checks
+        return checks
+
+    def approved(self, attempt: ProofAttempt, aid: str) -> bool:
+        if self.plan is None or attempt.plan_id != self.plan.id:
+            return True
+        if self._eligible is None:
+            from testence.ui_policy import reviewed_ui_failures
+
+            self._eligible = reviewed_ui_failures(self.run, self.plan)
+        return (_test_key(attempt), aid) in self._eligible
+
+    def matches(
+        self, green: ProofAttempt, other: _UIIndex, negative: ProofAttempt, aid: str
+    ) -> bool:
+        check = self.checks(green).get(aid)
+        return check is not None and check == other.checks(negative).get(aid)
+
+
+class _Pair(NamedTuple):
+    outcome: str
+    reason: str
+    required_failures: frozenset[str] = frozenset()
+
+
 def _pair_outcome(
-    claim: str, green: ProofAttempt, negative: ProofAttempt | None
-) -> tuple[str, str]:
+    claim: str,
+    green: ProofAttempt,
+    negative: ProofAttempt | None,
+    green_ui: _UIIndex,
+    negative_ui: _UIIndex,
+) -> _Pair:
     """Outcome and a one-line reason for one test of ``G`` against one negative run."""
     if negative is None:
-        return "inconclusive", "the test did not run with the control"
+        return _Pair("inconclusive", "the test did not run with the control")
     if (negative.test_digest, negative.plan_digest) != (green.test_digest, green.plan_digest):
-        return "stale", "the test or its plan changed between the green and the negative run"
+        return _Pair("stale", "the test or its plan changed between the green and the negative run")
+    if negative.binding(claim) != green.binding(claim):
+        return _Pair("stale", "the project, plan, case or variant changed for this test")
     if negative.repeated:
-        return "inconclusive", "the test was repeated in the negative run"
+        return _Pair("inconclusive", "the test was repeated in the negative run")
     if negative.assurance == "violated":
         if claim in negative.failed_claims:
-            return "proven", "an assertion bound to the claim failed with the control active"
+            # Assurance checks the observed oracle against its own run's declaration.
+            # Equal digests cannot repair a disagreement between the two inventories.
+            matching = frozenset(
+                aid
+                for aid in negative.failed_ids[claim]
+                if (oracle := green.oracles.get((claim, aid))) is not None
+                and oracle == negative.oracles.get((claim, aid))
+            )
+            if not matching:
+                return _Pair("stale", "no failed assertion retained its claim, ID and oracle kind")
+            matching = frozenset(
+                aid
+                for aid in matching
+                if green.oracles[claim, aid] != "ui"
+                or green_ui.matches(green, negative_ui, negative, aid)
+            )
+            if not matching:
+                return _Pair(
+                    "stale", "no failed UI assertion retained the same bound check and target"
+                )
+            if negative_ui.plan is not None:
+                matching = frozenset(
+                    aid
+                    for aid in matching
+                    if green.oracles[claim, aid] != "ui" or negative_ui.approved(negative, aid)
+                )
+                if not matching:
+                    return _Pair(
+                        "stale", "no failed UI assertion followed the approved plan and actions"
+                    )
+            return _Pair(
+                "proven",
+                "an assertion bound to the claim failed with the control active",
+                matching & green.required_ids[claim] & negative.required_ids.get(claim, set()),
+            )
         failed = ", ".join(sorted(negative.failed_claims)) or "none"
-        return "wrong_reason", f"the test failed on other claims: {failed}"
+        return _Pair("wrong_reason", f"the test failed on other claims: {failed}")
     if negative.assurance == "verified":
-        return "stayed_green", "every assertion passed with the control active"
-    return "inconclusive", f"assurance in the negative run was {negative.assurance}"
+        return _Pair("stayed_green", "every assertion passed with the control active")
+    return _Pair("inconclusive", f"assurance in the negative run was {negative.assurance}")
 
 
 def collateral_report(run: LoadedRun, control: Control) -> dict[str, Any]:
@@ -265,7 +477,7 @@ def _best(observed: set[str]) -> str:
 
 
 def _variant_outcome(
-    claim: str, green: ProofAttempt, negative: ProofAttempt | None, outcome: str
+    claim: str, green: ProofAttempt, negative: ProofAttempt | None, pair: _Pair
 ) -> str:
     if (
         negative is None
@@ -274,23 +486,29 @@ def _variant_outcome(
         or not green.plan_digest
     ):
         return "inconclusive"
-    if negative.binding(claim) != green.binding(claim):
-        return "stale"
-    if outcome == "proven" and not (
-        green.required_ids[claim]
-        & negative.required_ids.get(claim, set())
-        & negative.failed_ids.get(claim, set())
-    ):
+    if pair.outcome == "proven" and not pair.required_failures:
         return "wrong_reason"
-    return outcome
+    return pair.outcome
 
 
 class _AttemptIndex:
-    def __init__(self, run: LoadedRun) -> None:
+    def __init__(self, run: LoadedRun, plan: PlanSpec | None = None) -> None:
         self.rows = list(iter_proof_attempts(run))
+        self.failed_nodes: set[str] = set()
         self.by_node: dict[str, list[ProofAttempt]] = {}
         for row in self.rows:
             self.by_node.setdefault(row.nodeid, []).append(row)
+            if (
+                row.assurance == "violated"
+                and not row.repeated
+                and any(
+                    row.oracles.get((claim, aid)) == "ui"
+                    for claim, ids in row.failed_ids.items()
+                    for aid in ids
+                )
+            ):
+                self.failed_nodes.add(row.nodeid)
+        self.ui = _UIIndex(run, plan, nodes=self.failed_nodes)
 
     def match(self, green: ProofAttempt, claim: str) -> ProofAttempt | None:
         candidates = self.by_node.get(green.nodeid, [])
@@ -303,19 +521,26 @@ class _AttemptIndex:
 
 
 def evaluate_negative_proof(
-    green: LoadedRun, negatives: Iterable[LoadedRun], *, inventory: VariantInventory | None = None
+    green: LoadedRun,
+    negatives: Iterable[LoadedRun],
+    *,
+    inventory: VariantInventory | None = None,
+    ui_plan: PlanSpec | None = None,
 ) -> dict[str, Any]:
     """Per required claim of ``green``: its negative-proof outcome and the evidence."""
-    runs = [(run, run_control(run), _AttemptIndex(run)) for run in negatives]
+    runs = [(run, run_control(run), _AttemptIndex(run, ui_plan)) for run in negatives]
+    failed_nodes: set[str] = set()
     # A single injected defect may target thousands of claims. Index them
     # once, preserving the order of the supplied evidence for each claim.
     by_claim: dict[str, list[tuple[str, Control, _AttemptIndex, set[str]]]] = {}
     for run, control, attempts in runs:
         if control is not None:
+            failed_nodes.update(attempts.failed_nodes)
             target_set = set(control.claims)
             source = (run.run_id, control, attempts, target_set)
             for claim in control.claims:
                 by_claim.setdefault(claim, []).append(source)
+    green_ui = _UIIndex(green, nodes=failed_nodes)
     claims: dict[str, dict[str, Any]] = {}
     expected = inventory.bindings if inventory else {}
     outcomes: dict[Binding, set[str]] = {}
@@ -330,23 +555,19 @@ def evaluate_negative_proof(
             evidence = claims.setdefault(claim, {"evidence": []})["evidence"]
             for run_id, active, attempts, targets in by_claim.get(claim, []):
                 negative = attempts.match(attempt, claim)
-                outcome, reason = _pair_outcome(claim, attempt, negative)
+                pair = _pair_outcome(claim, attempt, negative, green_ui, attempts.ui)
                 if allowed is not None and active.name not in allowed:
                     excluded.setdefault(key, set()).add(active.name)
                 else:
-                    result = _variant_outcome(claim, attempt, negative, outcome)
+                    result = _variant_outcome(claim, attempt, negative, pair)
                     outcomes.setdefault(key, set()).add(result)
-                    if negative and result == "proven":
-                        failed.setdefault(key, set()).update(
-                            negative.failed_ids[claim]
-                            & attempt.required_ids[claim]
-                            & negative.required_ids[claim]
-                        )
+                    if result == "proven":
+                        failed.setdefault(key, set()).update(pair.required_failures)
                 collateral = sorted(negative.failed_claims - targets) if negative else []
                 evidence.append(
                     {
-                        "outcome": outcome,
-                        "reason": reason,
+                        "outcome": pair.outcome,
+                        "reason": pair.reason,
                         "test": attempt.nodeid,
                         "run_id": run_id,
                         "control": active.name,

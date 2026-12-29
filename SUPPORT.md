@@ -1,6 +1,6 @@
 # Support and compatibility
 
-Testence 0.1.0 supports isolated Chromium replay with pytest, local evidence,
+The Testence stable core supports isolated Chromium replay with pytest, local evidence,
 reviewed UI checks and CI assurance. The CI matrix covers Windows, Linux and
 macOS on Apple Silicon, Python 3.10 and 3.12, and the Playwright-bundled Chromium
 browser. `0.1.0a2` is the first release with macOS receipts. Intel macOS,
@@ -26,7 +26,7 @@ Security reports follow [SECURITY.md](SECURITY.md) and must never be posted as p
 issues. Response targets are seven days for acknowledgement and 30 days for a triage
 decision. Best-effort community support has no guaranteed response time.
 
-For rollback to the preceding alpha, pin `testence==0.1.0a4` using the
-[recorded wheel digest](release/manifest-v0.1.0a4.json) and restore the project's
+For rollback from 0.2.0 to 0.1.0, pin `testence==0.1.0` using the
+[recorded wheel digest](release/manifest-v0.1.0.json) and restore the project's
 previous plan, quality configuration and agent locks together. Keep the original
 evidence. Re-run the suite before comparing assurance across versions.

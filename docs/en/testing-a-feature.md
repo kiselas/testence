@@ -55,12 +55,18 @@ Once a first version of the test has run, ask the run what the application sent:
 testence oracle suggest runs/r-local
 ```
 
-For every mutation the run made (`POST`, `PUT`, `PATCH`, `DELETE` answered 2xx) it prints
-the read that would prove it, where that read came from (the app's own traffic or the
-mutation's path), the fields worth comparing, and a `save_and_verify_state(...)` call to
-complete. A delete comes with `ExpectedState.absent(...)`. `--json` prints the same for an
-agent. The suggestion is a starting point: `SAVE_TARGET`, `sent` and `entity_id` are yours
-to bind, and a create whose response has no id is read from the collection.
+For eligible 2xx writes, review the suggested read, fields and draft
+`save_and_verify_state(...)` call. Use `--json` to see the variant and attempt.
+Mocked writes are excluded. In older logs a route event can rule out the entire
+attempt. Confirm any remaining legacy hints on an unmocked run.
+
+`read_source=traffic` requires an unmocked GET with status 200 on the same origin
+and exact path, started after the write started and before the next write.
+Query-dependent routes need manual review. Even a strong match only identifies
+a possible endpoint. Bind the actual control and seeded values, verify the visible
+result of that click and read the authoritative state afresh. For a create without
+an id, match a unique seed in the collection. For a deletion by id, review
+`ExpectedState.absent(...)`.
 
 The run records paths with identifiers templated and the keys of each body, never values.
 Request and response keys need `"capture_policy": {"network_bodies": true}` for an
@@ -123,6 +129,15 @@ that save's response. A read of an id the test chose before the click can only f
 a row that already existed, and is `verified` even when Save never reached the server;
 `ex.verify_state` proves a state, not which action caused it.
 
+With `x-testence-persistence`, the reviewed click binds a single original
+browser request at its position in the capture log. The Playwright response
+wait includes page preparation, delivery and filtering. A late status or a
+value-equal copy cannot confirm the write. A timeout or abort produces a
+single failed wait with its elapsed time. Inspect the persistence error on
+the assertion even when a separate `ex.verify_state` read passed. With
+`save_and_verify_state` an unconfirmed response stops the helper before
+it can choose an entity to read.
+
 Avoid arbitrary sleeps. Wait for the state that matters: a request, response,
 visible value, row count or application-specific readiness signal.
 
@@ -183,11 +198,77 @@ at least one matching read falls between its first and last, so `stability_ms` m
 shorter than `deadline_ms`; a window the deadline cannot hold raises `ValueError`
 before the mutation is sent.
 
+After two matches Testence can shorten the last `poll_ms` pause
+to start a closing read at the end of the window. That read is
+mandatory and must finish within `deadline_ms`. Allow time for the
+response and scheduling delays. For a 180 ms window, a 40 ms poll
+interval and instant responses, reads fall at 0, 40, 80, 120, 160 and
+180 ms.
+
 A deletion is proved with `ExpectedState.absent("the widget is deleted")`: a 404 that
 is not an HTML page and an empty JSON value (`[]`, `{}`, `null`) are then the
 observation, and a record that is still there is a failed assertion. A 401/403, an HTML
 page and a non-JSON body stay `inconclusive`, so "not logged in" never passes for
 "gone".
+
+If the item endpoint returns 204 on DELETE and also supports GET,
+check the transition for a seeded item. Bind the visible assertion to
+the reviewed UI claim when using a plan.
+
+```python
+from testence.oracle import ExpectedState, RequestExpectation, delete_and_verify_absence
+
+path = f"/api/shops/{shop_id}/widgets/{entity_id}"
+delete_and_verify_absence(
+    ex, DELETE_TARGET,
+    name="widget",
+    request=RequestExpectation(path, "DELETE"),
+    api=testence_api,
+    read_path=path,
+    expected=ExpectedState.absent("widget is gone", entity_id=entity_id),
+    assertion_id="a.deleted",
+    claim_id="widget.deleted",
+)
+ex.expect_text(RESULT, "Deleted")
+```
+
+The helper reads the item before the click and checks its id and type.
+If that fails, it reports an inconclusive result without clicking.
+It then requires one matching, unmocked DELETE 204 and checks absence
+via a new GET at the same origin and path. Only reads may repeat.
+An empty 200 response is inconclusive. An explicit JSON `null` counts
+as absence. Use `save_and_verify_state` for saves returning nonempty JSON.
+
+When revocation retains a row, specify both states from the contract.
+This service uses a `revoked` flag and returns a JSON array of records.
+
+```python
+from testence.oracle import ExpectedState, RequestExpectation, delete_and_verify_collection_update
+
+path = f"/api/shops/{shop_id}/passes"
+delete_and_verify_collection_update(
+    ex, confirm_revoke, name="pass",
+    request=RequestExpectation(f"{path}/{pass_id}", "DELETE"),
+    api=testence_api, read_path=path,
+    before=ExpectedState.fields("active", {"revoked": False}, entity_id=pass_id),
+    expected=ExpectedState.fields("revoked", {"revoked": True}, entity_id=pass_id),
+    claim_id="pass.revoke", assertion_id="pass.revoked",
+)
+ex.expect_text(pass_status, "Revoked", claim_id="pass.revoke", assertion_id="pass.status")
+```
+
+The preflight requires exactly one row with the seeded ID and type.
+If the end state already holds, the helper stops before clicking.
+Use pure predicates because both run on the initial row. Only reads
+may repeat after the click. A missing row, duplicate ID or pagination
+envelope cannot prove revocation. Check participant access separately.
+
+In `oracle suggest --json`, review the `template` and `status` fields.
+For `review_collection`, confirm the route and operation manually.
+Even an exact GET match only identifies a potential read path.
+For other 204/205 responses, `manual` leaves the snippet empty.
+Choose an independent state read and check the transition before writing
+the test. Fill `expected_fields` or `expected_item` from the seed or plan.
 
 `ex.fill(...)` keeps Playwright's visibility/editability checks and is the default.
 `ex.fill(..., fast=True)` skips those checks but preserves the normal `input` event; use
@@ -207,7 +288,7 @@ never appears within the timeout raises `AssertionError`, which reports file as
 | Navigate | `goto(url)`, `navigate(url, hard=False)` |
 | Act | `click`, `fill`, `press(key, target=None)`, `check`, `uncheck`, `hover`, `drag(source, destination)`, `select(target, value)` or `select(target, label=...)`, `focus`, `scroll_into_view`, `upload`, `download`, `popup`, `dialog`, `with frame(...)` |
 | Check the page | `expect_text(target, text, exact=True)`, `expect_value`, `expect_count`, `expect_visible`, `expect_hidden`, `expect_enabled`, `expect_disabled`, `expect_checked(checked=True)`, `expect_attribute(target, name, value)`, `expect_url(contains=... \| equals=...)`, `expect_screenshot` |
-| Several checks at once | `with ex.soft("the order summary"):` runs every check inside and fails once at the end, listing each failed one; actions and browser errors still stop the test |
+| Several checks at once | `with ex.soft("the order summary"):` collects assertion failures from check steps and raises them together. Actions and browser errors still stop the test. |
 | Tabs | `switch_page(index)`, `switch_page(url_contains=...)` (waits for a tab the app is opening), `close_page()` |
 | Time | `ex.clock.install(time=None)`, `run_for(ticks)`, `fast_forward(ticks)`, `pause_at(time)`, `resume()`, `set_fixed_time(time)` — instead of sleeping through a timer. `run_for` fires every timer on the way, including ones they schedule (a countdown); `fast_forward` jumps and fires each due timer once |
 | Check the data | `verify`, `verify_state` (section 4 above) |
@@ -216,6 +297,31 @@ never appears within the timeout raises `AssertionError`, which reports file as
 `expect_url(equals="/cart")` resolves a relative URL against `base_url`, as `goto`
 does. `press("Enter", target=SEARCH)` focuses the target first, so the key lands where
 the test says.
+
+For independent measurements use `collect=True` directly inside
+`ex.soft`. Each completed comparison records its oracle and assertion,
+including the source line. Any mismatch fails the group at the end.
+Keep the default for prerequisites. A plain `ex.verify` stops at the
+first mismatch even inside `ex.soft`.
+
+```python
+with ex.soft("Mobile layout"):
+    for key, actual in measurements.items():
+        ex.verify(key, expected[key], actual, oracle_kind="custom",
+                  claim_id=claim, assertion_id=assertions[key], collect=True)
+```
+
+This mode requires both IDs and an `api` or `custom` source matching
+the loaded plan. It creates no wrapper step per measurement. If a
+separate timed step is useful, use `with ex.step(key, check=True):`
+around a plain comparison instead. Keep reads and actions outside
+that check step. A failed action, unavailable source or writer error
+interrupts collection. Never continue a dependent edit if its prerequisite
+failed, and keep visible results and independent reads separately bound.
+
+`expect_visible` alone cannot prove that a notice was within the
+viewport when it appeared. If that distinction matters, measure its
+position before scrolling. Check readability after scrolling separately.
 
 Steps whose shape is not the obvious one:
 
@@ -247,10 +353,77 @@ created_id = sent.response.json_body()["id"]     # needs capture_policy.network_
 ```
 
 The network log is marked before the block, so an earlier list or save cannot satisfy it.
-A request that was never sent fails the block ("the UI accepted the action but nothing
-reached the server"); one cut off before a response says the server may have applied it,
-so ask an oracle. Pass a `RequestExpectation` for a method, origin, correlation id or
-GraphQL operation. `sent.response.mocked` is true for an answer from `ex.route`.
+If no matching request was captured, the block fails. An aborted request
+may already have changed server state. Use an independent fresh read.
+Pass a `RequestExpectation` for a method, origin, correlation id or
+GraphQL operation. `sent.response.mocked` identifies an answer from `ex.route`.
+
+When multiple operations share an endpoint, bind the exact request field
+to a string from the test seed. For a synthetic target with
+[`capture_policy.network_bodies` enabled](configuration.md#evidence-capture-policy),
+the operation name and ID must both match the same captured request.
+
+```python
+from testence.oracle import RequestExpectation
+
+save = RequestExpectation(
+    "/graphql", "POST", origin=settings.base_url,
+    graphql_operation="SaveWidget",
+    correlation_id=widget.run_marker,
+    correlation_path="variables.input.runMarker",
+)
+with ex.expect_request(save) as sent:
+    ex.click(SAVE_BUTTON)
+```
+
+With the Playwright engine, `graphql_operation` and `correlation_path`
+require request JSON. `save_and_verify_state` also needs response JSON,
+even for a fixed expected state. If capture is off, the byte limit is zero
+or the media type list is empty, Testence raises `ValueError` before the
+action and names the blocking `capture_policy` setting. It never turns
+capture on for you. A nonempty policy cannot guarantee a particular body
+will be recorded. A method and path, a query parameter alone or the
+dedicated DELETE 204 checks can still work without bodies.
+
+`correlation_path` also accepts `/variables/input/runMarker`. A missing
+field, a different field, an echoed response value or a URL parameter
+cannot satisfy that path. Without a path, Testence looks for a string in
+the request JSON, a single-valued query key or the response JSON. Numbers,
+booleans and null no longer match their string representations. Do not rely
+on the broader search when a marker can occur elsewhere.
+
+Duplicate JSON keys, non-finite numbers and malformed JSON cannot supply
+an ID. `Response.json` and `NetRecord.json_body()` return `None` for these
+inputs. Bodies larger than the capture limit are omitted in full. Keep
+the visible result and fresh independent read in the scenario.
+
+Use a nonempty URL fragment and a positive integer timeout in milliseconds.
+A bare HTTP verb, surrounding whitespace or conflicting methods fail before
+the action. The engine requires an integer mark from the current log between
+zero and its length. Take a new mark after a reset. Adapters exposing
+`network_log()` must return the actual `NetRecord` from the marked window.
+The block rejects incomplete capture and an unconfirmed structured filter.
+Adapters without a log cannot independently establish record membership.
+
+Playwright counts response capture and predicate work during the wait
+against the same deadline. A late match cannot confirm a write. If a
+reviewed click still has a pending write, the adapter must return the
+original record. Its position, method and endpoint must still match, with
+no second matching write through the final scan. A timeout followed by a
+status update cannot establish persistence.
+
+With a network log, `save_and_verify(expect_request=...)` requires a single
+matching write. Background GET, HEAD, OPTIONS and TRACE requests cannot
+confirm a save. Use `save_and_verify_state` for operations that share a
+route and need a specific identity. Keep both the visible result and the
+fresh read of persisted state.
+
+If Playwright loses a whole request to capture limits, a missing match
+raises `NetworkCaptureError` from `testence.engine` in the engine waits.
+Keep this failure visible. Check the API prefix and the capture counters.
+A lost record prevents proving absence or a unique mutation in that window.
+Dropping only a body still allows counting requests. It can leave the
+response unusable for an oracle that needs JSON.
 
 ### Answering requests from the test
 

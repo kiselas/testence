@@ -28,10 +28,19 @@ before observing state. A pending response may finish within a separate
 budget bounded by the configured observation deadline. The save helper
 already waits for completion and receives no second wait.
 
+The recorded click must be a single strict action. Check the opening
+and closing flags, the integer child count and the actual sequence of
+step boundaries. A matching fresh response cannot compensate for a
+weakened or composite action. Keep the visible observation and report
+the broken link as unverified persistence.
+
 During each poll, require the original response returned by the fresh
 client read. Compare it with the in-memory snapshot before evaluation.
 Retain first and last polls, event references, and a digest over selected
-masked fields. Use proof and event IDs to check order and provenance
+masked fields for each retained read. An initial transport failure or different
+response is compatible with a later successful GET for the same URL. Earlier
+ledgers lack the initial digest and support only structural checks on that
+first poll. Use proof and event IDs to check order and provenance
 again when reading the ledger. CI compares the declared rule with an
 independently reviewed plan. Keep assertion inventories at attempt
 boundaries with identity and actual evidence on each individual event.

@@ -23,8 +23,13 @@ Opt in with --testence-browser-reuse or boolean extra.browser_reuse. This applie
 to isolated mode, rejects attached/persistent/warm configurations and uses the existing
 sibling context path. Each case still authenticates and navigates normally, has its own
 recording and network buffers and closes its context after pass/fail. The session owner
-closes the owned browser/driver once before the run ledger closes. An idle owner context
-is infrastructure, never a product case; its raw recording is discarded at shutdown.
+closes the owned browser/driver once before the run ledger closes.
+
+2026-12-27. The Playwright worker owner now launches only the driver and browser,
+including after a deadline restart. Previously the owner also opened an unused
+context and page, starting their recording when enabled. Each test still creates
+its own context through the sibling path. A backend without browser-only startup
+retains its normal start method.
 CLI debug --reuse-browser and MCP browser_reuse expose the same explicit choice.
 
 ## Consequences and tripwire

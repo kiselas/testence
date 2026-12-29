@@ -167,7 +167,18 @@ with ex.expect_outcome(
     ex.click(IMPORT_BUTTON)
 ```
 
-The declared results must be absent before the action. The action executes once; observation waits until one appears. Conflicting results fail. A deadline means outcome unobserved, not silent rejection. This observation is not backend assurance; retain normal product assertions and server oracles. Choose the timeout from the product contract, not from repeated retries.
+All declared results must be absent before the action. The action executes
+once and observation waits until one appears. Conflicting results fail.
+A deadline means no result was observed in time. Keep the product assertions
+and independent server reads. Choose the timeout from the product contract.
+
+Playwright checks multiple semantic alternatives together, including semantic
+`within` chains. You can mix in simple CSS targets directly in the same page
+or frame, such as `#saved`, `.panel .error` or `[data-state="failed"]`.
+If any alternative uses a position, CSS in a `within` chain, an unquoted
+attribute value, a pseudo-class or an explicit selector engine, the entire
+set uses separate strict reads. A changing screen can then hide a conflict
+between reads. Even one combined query observes only the instant it runs.
 
 Before assuming names are case-insensitive, probe `Twin` and `twin` with the authoritative API and cleanup both. For a 10 MiB boundary, use exact byte sizes (10 * 1024 * 1024), including boundary and boundary + 1, and wait for the declared response/toast.
 
@@ -239,3 +250,43 @@ Measure a synthetic comparison with `python bench/browser_lifecycle_latency.py
 --cases 8 --workers 4 --check` in the framework repository. `--check` verifies identical
 context/namespace assertions and exact launch/close counts; timings are a host-specific
 diagnostic, not an automatic acceptance budget or a private-pilot measurement.
+
+## When each new context repeats a large frontend load
+
+Time the navigation and the first meaningful result **together**. A short
+navigation can still leave hundreds of development modules to load before
+the page is usable. Check script counts and transferred bytes in a local
+trace alongside the time to the expected heading. Keep any host or resource
+names out of shared summaries.
+
+When testing a pinned frontend revision, compare the development server
+with a fresh local build served through the same API proxy. Keep the
+origin, regional settings, backend, worker count, browser contexts,
+authentication and checks fixed. Verify which assets actually loaded.
+Run both orders, separate login gates from pytest time and charge the
+build once per revision. For example, a 6 s build paid for by a 0.4 s
+saving per case breaks even after 15 cases. Rebuild whenever the tested
+code or build settings change. Keep the development server for live edits
+and for cases that exercise its behavior.
+
+Check the same variants, action order, UI bindings, independent reads
+and known failures. Investigate every changed expectation separately.
+A faster run that loses a required check is a coverage gap.
+The [NextDish measurements](../audits/2026-12-21/visibility-window/heading.md)
+show how to distinguish resource loading, layout and role confirmation.
+
+## When the independent read starts a new process
+
+Time the interpreter startup and imports separately from the query.
+If the same test needs several reads, measure a helper dedicated to
+that one fixture. Keep each query independent. Open a new connection
+and transaction, check the owner and entity, read the current value,
+and close the connection before replying. Keep writes and cleanup
+separate. Require a matching request number and operation, fail on
+stale or malformed replies, and stop the process at teardown.
+
+Test freshness by changing the fixture from a second process between
+reads. Expect the new seed and compare with a separate read. Charge
+helper startup and shutdown to the trial. A speedup for six queries
+may be smaller across the [whole cycle](../audits/2026-12-21/visibility-window/cycle.md).
+Keep the UI action, visible outcome and independent read bound as before.

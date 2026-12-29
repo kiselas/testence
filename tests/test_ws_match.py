@@ -39,6 +39,7 @@ def test_bad_filters_fail_closed(kwargs):
         '{"id":"1"}',
         '{"id":1.0}',
         '{"id":0,"id":1}',
+        '{"id":1,"extra":1e999}',
         '{"id":1,"extra":NaN}',
         '{"id":1} trailing',
         '[{"id":1}]',

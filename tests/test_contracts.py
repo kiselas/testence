@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+from contextlib import redirect_stdout
 from importlib.resources import files
 from pathlib import Path
 from types import SimpleNamespace
@@ -473,6 +475,26 @@ def test_test_bug_requires_a_proven_claim():
         Verdict.from_dict(document)
 
 
+@pytest.mark.parametrize(
+    ("encoding", "errors"),
+    [("cp1251", "strict"), ("cp1252", "replace"), ("ascii", "strict"), ("utf-8", "strict")],
+)
+def test_plan_cli_redirected_json_preserves_unicode(tmp_path, encoding, errors):
+    document = _plan_document()
+    document["title"] = 'Меню 390×844 🍽 "стол" \\u0041'
+    path = _write_plan(tmp_path / "specs" / "меню.md", document)
+    expected = load_plan(path).summary()
+    raw = io.BytesIO()
+    with io.TextIOWrapper(raw, encoding=encoding, errors=errors, write_through=True) as output:
+        with redirect_stdout(output):
+            assert main(["plan", "validate", str(path), "--json"]) == 0
+        assert output.encoding == encoding
+        text = raw.getvalue().decode("utf-8")
+    assert len(text.splitlines()) == 1
+    assert json.loads(text) == expected
+    assert ("Меню 390×844 🍽" in text) == (encoding == "utf-8")
+
+
 def test_contract_cli_has_machine_readable_success_and_clean_errors(tmp_path, capsys):
     plan_path = _write_plan(tmp_path / "specs" / "create-blocker.md")
     assert main(["plan", "validate", str(plan_path), "--json"]) == 0
@@ -602,3 +624,102 @@ def test_public_json_schemas_are_packaged_and_versioned():
     )
     assert readiness_schema["properties"]["schema"]["const"] == SCHEMA_INVENTORY["readiness_report"]
     assert "test_bug" in verdict_schema["properties"]["verdict"]["enum"]
+
+
+@pytest.mark.parametrize("suffix", [".json", ".md"])
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        (
+            "assertions",
+            '"assertions":[{"id":"stored","claim_id":"blocker.create.persisted","oracle":"api"}]',
+        ),
+        ("required", '"required":false'),
+        ("oracle", '"oracle":"ui"'),
+        ("expected", r'"expe\u0063ted":"Other"'),
+        ("actions", '"actions":[]'),
+        ("target", '"target":"testid=other"'),
+    ],
+)
+def test_duplicate_plan_members_cannot_rewrite_obligations(tmp_path, suffix, key, value):
+    document = _plan_document()
+    document["claims"][0]["oracles"].append("ui")
+    document["assertions"].append(
+        dict(id="visible", claim_id=document["claims"][0]["id"], oracle="ui", expected="Saved")
+    )
+    document["x-testence-ui"] = {
+        "visible": dict(
+            check="expect_text",
+            target="testid='message'",
+            actions=[dict(method="click", target="testid='save'")],
+        )
+    }
+    path = tmp_path / ("order" + suffix)
+    raw = json.dumps(document, separators=(",", ":"))
+    if suffix == ".md":
+        raw = "# Order\n\n```testence-planspec\n" + raw + "\n```\n"
+    path.write_bytes(raw.encode())
+    clean = load_plan(path)
+    assert clean.digest == "sha256:" + hashlib.sha256(raw.encode()).hexdigest()
+    assert [a.id for a in clean.assertions] == ["assert.blocker.persisted", "visible"]
+    assert clean.assertions[0].required and clean.assertions[0].oracle == "api"
+    assert clean.extensions["x-testence-ui"]["visible"]["actions"][0]["method"] == "click"
+    # Inject after the value to exercise the last-key-wins behaviour of json.loads.
+    start = raw.index(f'"{key}":', raw.index('"assertions":')) + len(key) + 3
+    _, end = json.JSONDecoder().raw_decode(raw, start)
+    path.write_bytes((raw[:end] + "," + value + raw[end:]).encode())
+    with pytest.raises(ContractError, match=f"duplicate JSON object key: '{key}'"):
+        load_plan(path)
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+def test_ambiguous_plan_stops_collection_before_setup(tmp_path, workers):
+    import os
+    import sys
+
+    from tests.owned_pytest import run_pytest
+
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (tmp_path / "testence.json").write_text(
+        '{"project_id":"audit","base_url":"http://127.0.0.1:1"}'
+    )
+    (tmp_path / "plan.json").write_text('{"actions":[{"method":"click"}],"actions":[]}')
+    (tmp_path / "conftest.py").write_text(
+        'from pathlib import Path\ndef pytest_runtest_setup(item):\n    Path("started").touch()\n'
+    )
+    (tmp_path / "test_order.py").write_text("""import pytest
+
+def test_first(): pass
+
+@pytest.mark.testence(plan="plan.json",case_id="save",claims=["result"])
+def test_save(): pass
+
+def test_last(): pass
+""")
+    cmd = [sys.executable, "-m", "pytest", "-q", "-p", "testence.pytest_plugin"]
+    if workers:
+        cmd.extend(["-p", "xdist.plugin", "-n", str(workers)])
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TESTENCE_")}
+    env.update(
+        PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+        PYTEST_ADDOPTS="",
+        PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"),
+        TESTENCE_DEBUG_PORT="0",
+        TESTENCE_RUNS_ROOT=str(tmp_path / "runs"),
+        TESTENCE_RUN_ID="bad-plan",
+    )
+    result = run_pytest(cmd, cwd=tmp_path, env=env, timeout=120)
+    output = result.stdout + result.stderr
+    assert result.returncode == (1 if workers else 4), output
+    assert "test_order.py::test_save" in output and "duplicate JSON object key: 'actions'" in output
+    assert "INTERNALERROR" not in output
+    assert not (tmp_path / "started").exists()
+    for i in range(workers):
+        path = tmp_path / "runs/bad-plan" / f"run-gw{i}.jsonl"
+        events = list(map(json.loads, path.read_bytes().splitlines()))
+        assert not any(e["kind"] == "test.start" for e in events)
+        (error,) = [e for e in events if e["kind"] == "collection.error"]
+        assert error["nodeid"] == "test_order.py::test_save"
+        (end,) = [e for e in events if e["kind"] == "collection.end"]
+        assert end["errors"] == 1 and end["selected"] == end["deselected"] == 0
+        assert events[-1]["run_status"] == "failed"

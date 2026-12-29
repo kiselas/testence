@@ -30,7 +30,8 @@ nothing pays nothing, and deleting one exporter breaks exactly its own goldens.
 from __future__ import annotations
 
 import importlib
-from pathlib import Path
+from collections.abc import Sequence
+from pathlib import Path, PureWindowsPath
 from typing import Any, Protocol
 
 from ._model import ATTACHMENT_POLICIES, LoadedRun, Step, Test
@@ -45,6 +46,7 @@ __all__ = [
     "Step",
     "Test",
     "available",
+    "export_many",
     "export_run",
     "load",
 ]
@@ -150,6 +152,71 @@ def export_run(
     ``attachments`` selects which pack files exporters may ship: ``full``,
     ``minimal`` (no network, ARIA or screenshot) or ``none``.
     """
+    root = Path(run_dir)
+    target = Path(out_dir) if out_dir is not None else default_out_dir(root, name)
+    return _export_targets(root, [(name, target)], attachments, None)
+
+
+def export_many(
+    run_dir: Path | str,
+    names: Sequence[str],
+    out_dir: Path | str | None = None,
+    *,
+    attachments: str = "full",
+    html: bool = False,
+) -> list[Path]:
+    """Read one finished run for several independent exporters.
+
+    The output root contains <name>-results directories and optionally
+    report.html. Resolve every exporter before writing. Files already
+    written remain if a later exporter fails. Attachments are read on demand.
+    """
+    if not isinstance(names, Sequence) or isinstance(names, str) or not names:
+        raise ExporterError("expected a non-empty sequence of exporter names")
+    root = Path(run_dir)
+    base = Path(out_dir) if out_dir is not None else root
+    targets = []
+    seen: set[str] = set()
+    for name in names:
+        if (
+            not isinstance(name, str)
+            or not name
+            or PureWindowsPath(name).name != name
+            or ":" in name
+            or name in (".", "..")
+        ):
+            raise ExporterError(f"invalid exporter name for a batch: {name!r}")
+        if name.casefold() in seen:
+            raise ExporterError(f"duplicate exporter {name!r}")
+        seen.add(name.casefold())
+        targets.append((name, default_out_dir(base, name)))
+    report = base / "report.html" if html else None
+    resolved = base.resolve()
+    for _, path in targets:
+        if path.resolve() != resolved / path.name:
+            raise ExporterError(f"redirected batch output: {path}")
+        if path.exists() and not path.is_dir():
+            raise ExporterError(f"expected a batch directory: {path}")
+    if report is not None and (
+        report.resolve() != resolved / report.name or (report.exists() and not report.is_file())
+    ):
+        raise ExporterError(f"invalid HTML output: {report}")
+    return _export_targets(root, targets, attachments, report)
+
+
+def _copy_json(value: Any) -> Any:
+    """Share only immutable scalars from the reconciled JSON records."""
+    if type(value) is dict:
+        return {key: _copy_json(child) for key, child in value.items()}
+    if type(value) is list:
+        return [_copy_json(child) for child in value]
+    return value
+
+
+def _export_targets(
+    root: Path, targets: list[tuple[str, Path]], attachments: str, report: Path | None
+) -> list[Path]:
+    from testence.evidence.reconcile import _reconcile
     from testence.evidence.sanitize import recorded_policy, redact_events
     from testence.metrics import load_run
 
@@ -157,13 +224,30 @@ def export_run(
         raise ExporterError(
             f"unknown attachment policy {attachments!r}; use {', '.join(ATTACHMENT_POLICIES)}"
         )
-    run_path = Path(run_dir)
-    exporter = load(name)
-    target = Path(out_dir) if out_dir is not None else default_out_dir(run_path, name)
-    events = load_run(run_path)
+    outputs = [(load(name), target) for name, target in targets]
+    events = load_run(root)
     policy = recorded_policy(events)
-    run = LoadedRun.from_events(redact_events(events, policy), run_path)
-    run.redaction_policy = policy
-    run.attachments = attachments
-    target.mkdir(parents=True, exist_ok=True)
-    return exporter.export(run, target)
+    clean = redact_events(events, policy)
+    del events
+    files: list[Path] = []
+    if report is not None:
+        from testence.report.html import _render_redacted
+
+        report.parent.mkdir(parents=True, exist_ok=True)
+        files.append(_render_redacted(clean, root, report))
+    # Apply the same post-redaction reconciliation as LoadedRun.from_events
+    # once. Redaction created fresh rows and HTML has finished reading them.
+    reconciled = _reconcile(clean, copy_events=False)[0]
+    del clean
+    for index, (exporter, target) in enumerate(outputs, 1):
+        # A plugin may retain or mutate even nested fields. Transfer ownership
+        # of the original clean records only to the last (or sole) consumer.
+        run = LoadedRun._from_reconciled(
+            reconciled if index == len(outputs) else _copy_json(reconciled), root
+        )
+        run.redaction_policy = policy
+        run.attachments = attachments
+        target.mkdir(parents=True, exist_ok=True)
+        files.extend(exporter.export(run, target))
+        del run
+    return files

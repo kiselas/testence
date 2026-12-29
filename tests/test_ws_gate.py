@@ -336,6 +336,7 @@ def test_an_offline_tab_misses_events_while_pings_and_its_own_frames_flow(engine
         events = _events(writer)
 
     assert [event["action"] for event in events] == ["installed", "offline", "online", "summary"]
+    assert {e["browser_context"] for e in events} == {gate.browser_context}
     assert events[0]["pattern"] == "**/socket.io/**" and events[0]["protocol"] == "socket.io"
     assert events[2]["dropped"] == 1
     assert {k: events[3][k] for k in ("sockets", "dropped", "delivered", "offline")} == {
@@ -434,4 +435,5 @@ def test_a_hand_written_gate_inside_native_leaves_provenance(engine, app, tmp_pa
         ("routed", "native"),
     ]
     assert events[0]["pattern"] == r"/socket\.io/"
+    assert events[0]["browser_context"] == events[1]["browser_context"]
     assert events[1]["url"].startswith("ws://127.0.0.1:")

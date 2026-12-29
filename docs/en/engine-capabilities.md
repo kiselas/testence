@@ -19,15 +19,31 @@ frames, popups and tabs, upload/download, dialogs, fake timers (`browser.clock`,
 multiple matches fail unless the author deliberately supplies `Target(..., nth=N)`.
 `fast=True` is an explicit actionability weakening. It is recorded on `step.start` and
 changes an otherwise verified attempt to `unverified` for review.
+Both `step.start` and `step.end` must omit `weakenings` or record `[]` for strict
+credit. A weakened UI check loses all observations in that check. A weakened
+click cannot anchor a fresh read, even when the API returns the expected value.
+An independent decisive failure can still establish a violation. Malformed
+flags invalidate proof with `invalid step weakenings`. The pytest status is preserved.
 
 `ex.expect_settled(target, intent=None, *, timeout_ms=None)` (`browser.dom`) waits
 until the target's `getBoundingClientRect` is the same in two consecutive
-`requestAnimationFrame` frames and the box lies wholly inside the viewport. Use it
-before measuring anything that animates in: a drawer is visible from its first frame,
-so its width read after `expect_visible` is a width of the transition. The frames are
-counted in the page in one round trip; the wait is an `expect_settled` entry of the
-wait ledger. An element that never stops, or stays outside the viewport, fails as an
-assertion naming its last box.
+`requestAnimationFrame` frames. The box must be visible and wholly inside the
+viewport in both frames. A gap restarts the pair. As in Playwright, opacity
+alone does not hide a box for this geometry check. With native locators
+on Playwright Python 1.62.0, the measurement command checks that the locator
+still resolves to the same single node as the visibility wait. A replacement,
+removal or duplicate at that point fails the step. Other bindings use a
+separate lookup after visibility. The locator is not queried on every frame.
+
+Use this check before measuring an animated drawer. `expect_visible` can
+return while its width is still changing. The page measures both frames
+in one command. The wait ledger records `expect_settled`.
+An element that never stops, or stays outside the viewport, fails as an
+assertion naming its last box. Lookup, visibility, acquiring the element
+and receiving the frame result share one timeout. A reply received after
+the deadline fails even if the rectangle is stable. A blocked renderer
+can still delay return. Successful observations report the remaining
+time before releasing the element. Cleanup errors still fail the step.
 
 Use `ex.goto(url)` for a known server-rendered destination that needs a fresh
 document. It skips the router probe. Use `ex.open(route, intent=None)`
@@ -41,6 +57,15 @@ mutation within 500 ms can signal `navigate`, which keeps mounted state.
 Otherwise the engine loads the document (`goto`). The first visit, a page
 without rendered content, or a route outside the base goes straight to
 `goto`. The return value also appears in `step.end.navigation`.
+
+For a base such as `https://example.test/app`, both `open("/next")`
+and `navigate("/next")` keep the `/app` prefix. A parent path segment
+under a subdirectory base selects a document load. On eligible pages,
+`open` checks for mounted content and pushes the route in one Playwright
+call. The 500 ms window includes dispatch and ends on the first observed
+mutation or timeout. The `open(navigate)` timer includes the mount check.
+`open(unmounted)` records a check without a push. If the driver loses
+the result, the step fails because the push may already have occurred.
 
 A background clock can change the DOM while the old screen remains visible.
 Always assert a visible value specific to the destination, such as the
@@ -98,6 +123,29 @@ hand to the next test under `page_reuse: module`, which `ex.native` does not.
 product keeps in a global. The function must only read: anything that acts on the page
 belongs in an action or in `ex.native`, because a page changed by a reader would still
 be handed on. Coordinates are CSS pixels of the page viewport, the ones the pointer uses.
+
+For `ex.box`, Testence keeps the visible handle on the native Playwright
+1.62.0 path. After measuring it in page coordinates, Testence checks
+that the same node is still the only match and visible. With `settled=True`
+the node must also retain its settled rectangle in the local viewport.
+The settlement and measurement have separate time limits. Timing reports
+record them as `expect_settled` and `box`. Movement and return between
+samples can escape detection. A frame itself can move while the local
+rectangle stays fixed. Other bindings keep separate lookups.
+
+For `ex.boxes` the minimum counts matched elements. An element without
+a Playwright box counts toward the minimum but has no entry in the result.
+Check the result length separately when the layout requires a specific
+number of boxes. Playwright measures each matched node in page coordinates
+and checks the ordered list again at the end. A changed node or order fails
+the step. The measurements are sequential and can span animation frames.
+
+For `ex.texts` a positive minimum applies to the actual returned list.
+Playwright reads an already populated list in one selector evaluation.
+If it is short, the engine waits for the required row within the remaining
+time and takes a fresh sample. A list that shrinks below the minimum fails
+the step. A zero minimum still performs one immediate read. This counts
+matched elements, including rows with empty text.
 
 ## Actions beyond click and fill
 

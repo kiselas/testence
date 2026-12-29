@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import html
 import json
 import math
 import os
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 from collections import Counter, defaultdict
@@ -37,8 +39,19 @@ def tick():
     return time.monotonic_ns() / 1e6
 
 
+class InvoiceServer(LoopbackHTTPServer):
+    args: argparse.Namespace
+    form: str
+    revisions: Counter[str]
+    controls: bool
+    barrier: threading.Barrier
+    posts: list[dict[str, int | float]]
+
+
 class TimedOrders(Orders):
     """Keep control pauses outside the state lock shared by all requests."""
+
+    server: InvoiceServer
 
     def do_POST(self):
         entered = tick()
@@ -273,7 +286,7 @@ def validate_variant(number, events, args):
             started = None
             click_step = None
             oracle = None
-    expected = []
+    expected: list[str | tuple[str, str, str]] = []
     for i in range(1, last + 1):
         fault = args.mode if i == last else "healthy"
         expected.extend(("fill", "click"))
@@ -317,7 +330,7 @@ def validate(root, run_id, args):
     assert assurance == {status: args.cases}
     numbers = {hashlib.sha256(str(i).encode()).hexdigest(): i for i in range(args.cases)}
     grouped = defaultdict(list)
-    variants = {}
+    variants: dict[int, str] = {}
     for event in run.events:
         if "number" in event.get("parameters", {}):
             n = numbers[event["parameters"]["number"]]
@@ -327,7 +340,7 @@ def validate(root, run_id, args):
     samples = []
     fingerprints = {}
     assertions = {}
-    errors = Counter()
+    errors: Counter[str] = Counter()
     workers = {}
     for n, events in grouped.items():
         if args.timeline:
@@ -442,6 +455,7 @@ def measure(args, url):
     row = dict(
         id=run_id,
         mode=args.mode,
+        scope=args.scope,
         cases=args.cases,
         steps=args.steps,
         at=args.at,
@@ -461,9 +475,55 @@ def measure(args, url):
     )
 
 
+def scope_invoice(form: str, test: str, scope: str) -> tuple[str, str]:
+    """Vary the outcome locators without changing any action or bound assertion."""
+    if scope == "page":
+        return form, test
+    if scope == "css":
+        # Vary only the three alternatives. Keep the saved test ID in the
+        # following exact assertion and its reviewed plan binding.
+        original = 'outcomes={"ok":saved,"invalid":Target("testid","rejected"),"failed":Target("testid","failed")}'
+        if test.count(original) != 1:
+            raise ValueError("the outcome alternatives changed")
+        return form, test.replace(
+            original,
+            """outcomes={"ok":Target("css",f'[data-testid="saved-{i}"]'),"invalid":Target("css",'[data-testid="rejected"]'),"failed":Target("css",'[data-testid="failed"]')}""",
+        )
+    if scope == "mixed":
+        marker = 'data-testid="failed" hidden'
+        locator = 'Target("testid","failed")'
+        if form.count(marker) != 1 or test.count(locator) != 1:
+            raise ValueError("the failure outcome changed")
+        return (
+            form.replace(marker, 'data-testid="failed" role="alert" aria-label="Failed" hidden'),
+            test.replace(locator, 'Target("role","alert",name="Failed")'),
+        )
+    if scope != "frame":
+        raise ValueError(f"unknown outcome scope: {scope}")
+    # Keep navigation and cleanup in the outer document. Include a decoy
+    # outside the frame so accidental top-level reads cannot pass unnoticed.
+    before, start, body = test.partition('        ex.goto(f"/form/{number}")\n')
+    body, end, cleanup = body.partition("    finally:\n")
+    if not start or not end:
+        raise ValueError("the invoice test boundaries changed")
+    # Timeline clocks must come from the document that owns the form.
+    body = body.replace("page=ex.engine._require_page()", "page=ex.engine._require_js_scope()")
+    return (
+        '<!doctype html><iframe width="900" height="500" data-testid="checkout" '
+        f'srcdoc="{html.escape(form, quote=True)}"></iframe><p data-testid="failed">Outside</p>',
+        before
+        + start
+        + '        with ex.engine.frame(Target("testid","checkout")):\n'
+        + textwrap.indent(body, "    ")
+        + end
+        + cleanup,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--steps", type=int, default=20)
+    parser.add_argument("--scope", choices=("page", "mixed", "frame", "css"), default="page")
     parser.add_argument("--cases", type=int, default=12)
     parser.add_argument("--mode", choices=("healthy", "tax", "lost", "conflict"), default="healthy")
     parser.add_argument("--source", type=Path, default=ROOT / "src")
@@ -500,15 +560,15 @@ def main():
     args.save_delays = ()
     args.stale_reads = 0
     args.out.mkdir(parents=True, exist_ok=False)
-    with LoopbackHTTPServer(("127.0.0.1", 0), TimedOrders if args.timeline else Orders) as server:
+    with InvoiceServer(("127.0.0.1", 0), TimedOrders if args.timeline else Orders) as server:
         server.args = args
         if args.timeline:
             server.posts = args.posts
             server.controls = controls
             server.barrier = threading.Barrier(3)
-        server.form = form.replace("FAULT_AT", str(args.at)).replace(
-            "FAULT_MODE", json.dumps(args.mode)
-        )
+        # Substitute the JSON string before escaping the iframe attribute.
+        form = form.replace("FAULT_AT", str(args.at)).replace("FAULT_MODE", json.dumps(args.mode))
+        server.form, args.test = scope_invoice(form, args.test, args.scope)
         server.revisions = Counter()
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

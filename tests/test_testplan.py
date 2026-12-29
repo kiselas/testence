@@ -299,3 +299,70 @@ def test_resolve_reports_unresolved_entries_and_refuses_a_plan_that_selects_noth
         resolve(plan, candidates, unresolved="fail")
     with pytest.raises(PlanError, match="no Allure test plan entry resolved"):
         resolve(Plan("1.0", (PlanEntry(id="7"),)), candidates)
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+@pytest.mark.parametrize(
+    "contents",
+    [
+        '{"version":"1.0","tests":[{"selector":"test_cases.py::test_0"}],"tests":[{"selector":"test_cases.py::test_7"}]}',
+        r'{"version":"1.0","tests":[{"selector":"test_cases.py::test_0","sele\u0063tor":"test_cases.py::test_7"}]}',
+    ],
+)
+def test_overwritten_plan_cannot_silently_run_the_wrong_case(tmp_path, workers, contents):
+    project = _project(tmp_path)
+    plan = project / "testplan.json"
+    plan.write_text(contents, encoding="utf-8")
+    (project / "conftest.py").write_text(
+        'from pathlib import Path\ndef pytest_runtest_setup(item):\n    Path("started").touch()\n'
+    )
+    args = ("-p", "xdist.plugin", "-n", str(workers)) if workers else ()
+    result, events = _run(project, tmp_path / "runs", plan, *args)
+    output = result.stdout + result.stderr
+    assert result.returncode == (1 if workers else 4), output
+    assert "duplicate JSON object key" in output and "INTERNALERROR" not in output
+    assert not (project / "started").exists()
+    assert not any(e["kind"] in {"test.start", "collection.deselected"} for e in events)
+    if workers:
+        assert {e["worker"] for e in events if e["kind"] == "collection.error"} >= {"gw0", "gw1"}
+        assert all(e["run_status"] == "failed" for e in events if e["kind"] == "run.end")
+
+
+def test_all_aliases_resolve_even_when_id_and_selector_choose_different_cases():
+    candidates = [
+        SelectionCandidate(r"dir\shop.py::test_save[1]", "orders", "save", "1", "42", "shop#save"),
+        SelectionCandidate("dir/shop.py::test_save[2]", "orders", "save", "2", None, "shop#save"),
+        SelectionCandidate("dir/shop.py::test_else", "orders", "else", "3", "7", None),
+        SelectionCandidate("42", "orders", "other", "4", "shop#save", None),
+    ]
+    stale = (PlanEntry(id="stale"), PlanEntry(selector="missing"))
+    entries = (
+        PlanEntry("42", "testence://orders/else/3"),
+        stale[0],
+        PlanEntry(selector="shop#save"),
+        PlanEntry(selector="dir/shop.py::test_save[1]"),
+        stale[1],
+    )
+    result = resolve(Plan("1.0", entries), candidates)
+    assert result.selected == {0, 1, 2}
+    assert result.unresolved == stale
+    assert select_candidates(Plan("1.0", (entries[0],)), candidates) == {0, 2}
+    assert select_candidates(Plan("1.0", (PlanEntry(id="42"),)), candidates) == {0}
+    assert select_candidates(Plan("1.0", (PlanEntry(selector="42"),)), candidates) == {3}
+    with pytest.raises(
+        PlanError, match=r"2 Allure test plan entries did not resolve \(first: id='stale'"
+    ):
+        resolve(Plan("1.0", entries), candidates, unresolved="fail")
+
+
+def test_loading_pytest_plugin_without_a_selection_does_not_import_testplan(tmp_path):
+    result = run_pytest(
+        [
+            sys.executable,
+            "-c",
+            "import sys, testence.pytest_plugin; assert 'testence.testplan' not in sys.modules",
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

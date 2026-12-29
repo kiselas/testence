@@ -102,7 +102,20 @@ def outcome(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFac
     extra = ["--testence-browser-reuse"] if request.param == "reuse" else []
     started = time.monotonic()
     result, events = _run(project, *extra)
-    return result, events, time.monotonic() - started
+    if request.param == "reuse":
+        # A killed driver must restart as an owner, without a spare page.
+        launches = [e for e in events if e.get("lifecycle_phase") == "browser.launch"]
+        assert [(e["nested_in"], e["ok"]) for e in launches] == [
+            ("browser.worker_start", True),
+            ("browser.worker_restart", True),
+        ]
+        for phase in ("context.create", "page.create"):
+            assert [
+                (e["test"].rsplit("::", 1)[-1], e["ok"])
+                for e in events
+                if e.get("lifecycle_phase") == phase
+            ] == [("test_c_stuck_in_the_driver", True), ("test_d_a_browser_after_the_kill", True)]
+    return result, events, time.monotonic() - started, request.param
 
 
 def _end(events: list[dict], name: str) -> dict:
@@ -110,7 +123,7 @@ def _end(events: list[dict], name: str) -> dict:
 
 
 def test_a_hang_fails_with_where_it_hung_and_the_worker_goes_on(outcome) -> None:
-    result, events, _ = outcome
+    result, events, _, _ = outcome
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
     assert _end(events, "test_a_python_loop_that_never_ends")["status"] in ("failed", "broken")
@@ -126,7 +139,7 @@ def test_a_hang_fails_with_where_it_hung_and_the_worker_goes_on(outcome) -> None
 
 
 def test_a_call_stuck_in_the_driver_is_ended_by_the_kill(outcome) -> None:
-    result, events, elapsed = outcome
+    result, events, elapsed, mode = outcome
     output = result.stdout + result.stderr
     assert _end(events, "test_c_stuck_in_the_driver")["status"] in ("failed", "broken"), output
     stuck = next(
@@ -137,6 +150,15 @@ def test_a_call_stuck_in_the_driver_is_ended_by_the_kill(outcome) -> None:
     assert (stuck["phase"], stuck["killed"] >= 1) == ("call", True), stuck
     assert any("eval_js" in line for line in stuck["stack"]), stuck
     assert "browser process tree(s) Testence started were killed" in output
+    if mode == "reuse":
+        launches = [e for e in events if e.get("lifecycle_phase") == "browser.launch"]
+        assert [e["nested_in"] for e in launches] == [
+            "browser.worker_start",
+            "browser.worker_restart",
+        ]
+        pages = [e for e in events if e.get("lifecycle_phase") == "page.create"]
+        assert len(pages) == 2
+        assert all(e.get("test") and e["ok"] for e in pages)
     # 1 s + 10 s deadlines and browser starts: far below the 240 s guard.
     assert elapsed < 120
 

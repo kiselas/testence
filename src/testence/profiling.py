@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from bisect import insort_right
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any
+from heapq import nlargest
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from testence._repeated_steps import RepeatedSteps
+    from testence.timing_fingerprints import FingerprintReads
 
 SCHEMA = "testence/profile/1"
 SITE_HINTS = {
@@ -23,6 +28,7 @@ OP_HINTS = {
     "wait_for_response": "Compare server latency and the expected request identity.",
     "wait_until_rendered": "Inspect first render and application bootstrap before reducing the budget.",
     "wait_for_view": "Check the seeded state and whether all view conditions can hold at once.",
+    "wait_for_content": "Check placeholder rows and whether populated rows disappear after loading.",
     "expect_text": "For a multi-part update try ex.wait_for_view and keep the bound assertion.",
     "click": "Check disabled controls and overlays. Keep actionability checks enabled.",
     "fill": "Check hydration and controlled-input readiness. Keep the real input event.",
@@ -30,7 +36,11 @@ OP_HINTS = {
     "open(navigate)": "Check router fallbacks in testence timing. Verify the destination on screen.",
     "expect_visible": "Check the target, active frame and loading state.",
     "expect_settled": "Check layout shifts and transitions before measuring geometry.",
+    "box": "Check visibility, replacement and movement during the native geometry read.",
+    "boxes": "Check list readiness and replacement of matching nodes during geometry reads.",
     "expect_count": "Check placeholders and duplicate elements in the active list.",
+    "observe_together": "Check duplicate rows and whether all fields agree in one sample.",
+    "expect_table": "Check the visible row count, repeated values and selected columns.",
     "expect_enabled": "Check readiness and validation before the action.",
     "expect_disabled": "Check validation and the expected disabled state.",
     "expect_checked": "Check that the intended control accepted the change.",
@@ -86,44 +96,64 @@ def _label(value: Any) -> str:
     return " ".join(str(value or "").split())[:240]
 
 
-@dataclass
+@dataclass(slots=True)
 class _Step:
     step: str
     line: int | None
+    parent: _Step | None
+    depth: int
+    incomplete: bool
+    start: dict[str, Any] | None
     nested_ms: float = 0.0
     children: int = 0
-    incomplete: bool = False
 
 
 class Profiler:
     """Consume sanitized events in order. Retain only the top N steps."""
 
-    def __init__(self, limit: int = 15) -> None:
+    def __init__(
+        self,
+        limit: int = 15,
+        *,
+        repeated: RepeatedSteps | None = None,
+        fingerprints: FingerprintReads | None = None,
+    ) -> None:
         self.limit = max(1, limit)
+        self.repeated = repeated
+        self.fingerprints = fingerprints
         self.step_count = 0
-        self.stacks: dict[tuple[str, str, str], list[_Step]] = defaultdict(list)
+        # One top frame per active attempt. Never retain an empty stack
+        # for an unmatched end, even on a damaged high-cardinality ledger.
+        self._tops: dict[tuple[str, str, str], _Step] = {}
         self.steps: list[dict[str, Any]] = []
         self.sites: dict[tuple[str, int, str], dict[str, Any]] = {}
-        self.operations: dict[tuple[str, str], dict[str, Any]] = {}
+        # Retain exact identities and totals. Build display rows only for
+        # groups that reach the cutoff, after all attempts have contributed.
+        self.operations: dict[tuple[str, str], tuple[float, int]] = {}
         self.preparation: dict[tuple[str, str, str | None], dict[str, Any]] = {}
         self.launches = 0
         self.launch_workers: set[str] = set()
         self.launch_ms = 0.0
         self.incomplete = 0
+        self.id_collisions = 0
         self.ended = False
 
     def feed(self, event: dict[str, Any]) -> None:
         kind = event.get("kind")
         if kind == "run.end":
             self.ended = True
-        elif kind == "note" and event.get("lifecycle_phase") == "browser.launch":
-            duration = _ms(event.get("duration_ms"))
-            if duration is not None:
-                self.launches += 1
-                self.launch_workers.add(str(event.get("worker") or "controller"))
-                self.launch_ms += duration
-        elif kind == "note":
-            self._preparation(event)
+            return
+        if kind == "note":
+            phase = event.get("lifecycle_phase")
+            if phase == "browser.launch":
+                duration = _ms(event.get("duration_ms"))
+                if duration is not None:
+                    self.launches += 1
+                    self.launch_workers.add(str(event.get("worker") or "controller"))
+                    self.launch_ms += duration
+            elif isinstance(phase, str) and phase in PREPARATION:
+                self._preparation(event, phase)
+            return
         if kind not in ("step.start", "step.end", "test.waits", "test.start"):
             return
         test = str(event.get("test") or event.get("nodeid") or "")
@@ -159,94 +189,124 @@ class Profiler:
                     n = values.get("n")
                     if ms is None or type(n) is not int or n < 1:
                         continue
-                    row = self.operations.setdefault(
-                        (test, op),
-                        {"test": _label(test), "op": op, "ms": 0.0, "n": 0, "hint": OP_HINTS[op]},
-                    )
-                    row["ms"] = round(row["ms"] + ms, 1)
-                    row["n"] += n
+                    key = (test, op)
+                    total, count = self.operations.get(key, (0.0, 0))
+                    self.operations[key] = round(total + ms, 1), count + n
             return
         worker = str(event.get("worker") or "controller")
         attempt = str(event.get("attempt_id") or "")
-        stack = self.stacks[worker, test, attempt]
-        step = _label(event.get("step"))
+        owner = worker, test, attempt
+        frame = self._tops.get(owner)
+        step = event.get("step")
         depth = event.get("depth", 0)
+        if not isinstance(step, str) or not step.strip() or type(depth) is not int or depth < 0:
+            self.incomplete += 1
+            if frame is not None:
+                frame.incomplete = True
+            return
         if kind == "step.start":
             line = event.get("source_line")
-            if type(depth) is not int or depth < 0:
-                self.incomplete += 1
-                return
-            if depth < len(stack):
-                self.incomplete += len(stack) - depth
-                del stack[depth:]
-                if stack:
-                    stack[-1].incomplete = True
-            stack.append(
-                _Step(
-                    step,
-                    line if type(line) is int and line > 0 else None,
-                    incomplete=depth != len(stack),
-                )
+            # Use actual nesting for recovery and counts. A missing parent
+            # cannot create phantom levels from the reported depth.
+            if frame is not None and frame.depth >= depth:
+                self.incomplete += frame.depth + 1 - depth
+                while frame is not None and frame.depth >= depth:
+                    frame = frame.parent
+                if frame is not None:
+                    frame.incomplete = True
+            actual = 0 if frame is None else frame.depth + 1
+            self._tops[owner] = _Step(
+                step,
+                line if type(line) is int and line > 0 else None,
+                frame,
+                actual,
+                depth != actual,
+                event if self.repeated is not None or self.fingerprints is not None else None,
             )
             return
-        if not stack or stack[-1].step != step:
+        if frame is None:
             self.incomplete += 1
-            if stack:
-                stack[-1].incomplete = True
             return
-        frame = stack.pop()
-        if not stack:
-            del self.stacks[worker, test, attempt]
+        parent = frame.parent
+        if frame.step != step:
+            # A shortened display label can conceal a corrupt identity.
+            # Preserve the separate omission in the repeat report, but never
+            # rank it, charge a child duration or pass it to other observers.
+            if _label(frame.step) == _label(step):
+                self.id_collisions += 1
+                if parent is not None:
+                    parent.incomplete = True
+                    self._tops[owner] = parent
+                else:
+                    del self._tops[owner]
+                if self.repeated is not None and event.get("status") == "ok":
+                    self.repeated.omitted += 1
+                return
+            self.incomplete += 1
+            frame.incomplete = True
+            return
         elapsed = _ms(event.get("duration_ms"))
-        if stack:
-            stack[-1].children += 1
+        if parent is None:
+            del self._tops[owner]
+        else:
+            self._tops[owner] = parent
+            parent.children += 1
             if elapsed is None:
-                stack[-1].incomplete = True
+                parent.incomplete = True
             else:
-                stack[-1].nested_ms += elapsed
+                parent.nested_ms += elapsed
+        children = event.get("children", frame.children)
         if (
             elapsed is None
-            or not step
             or frame.incomplete
-            or len(stack) != depth
-            or event.get("children", frame.children) != frame.children
+            or frame.depth != depth
+            or type(children) is not int
+            or children != frame.children
             or frame.nested_ms > elapsed + 0.1
         ):
             self.incomplete += 1
             return
         self.step_count += 1
         self_ms = max(0.0, round(elapsed - frame.nested_ms, 1))
+        # A frequent short step can miss every individual top-N slot.
+        if self.repeated is not None and frame.start is not None:
+            self.repeated.add(frame.start, event, self_ms)
+        if self.fingerprints is not None and frame.start is not None:
+            self.fingerprints.add(frame.start, event, self_ms, frame.children)
         if len(self.steps) == self.limit and self.steps[-1]["self_ms"] >= self_ms:
             return
-        self.steps.append(
+        # Insert after ties to preserve the first observed examples. Avoid
+        # sorting all previously retained steps when one enters the top N.
+        insort_right(
+            self.steps,
             {
                 "test": _label(test),
                 "worker": _label(worker),
                 "attempt": _label(attempt),
-                "step": step,
+                "step": _label(step),
                 "line": frame.line,
                 "status": _label(event.get("status")),
                 "total_ms": elapsed,
                 "self_ms": self_ms,
-            }
+            },
+            key=lambda row: -row["self_ms"],
         )
+        if len(self.steps) > self.limit:
+            self.steps.pop()
 
-        self.steps.sort(key=lambda s: -s["self_ms"])
-        del self.steps[self.limit :]
-
-    def _preparation(self, event: dict[str, Any]) -> None:
+    def _preparation(self, event: dict[str, Any], phase: str) -> None:
         # Only known labels, never a URL, step detail or arbitrary payload.
-        phase = event.get("lifecycle_phase")
         ms = _ms(event.get("duration_ms"))
-        if not isinstance(phase, str) or phase not in PREPARATION or ms is None:
+        if ms is None:
             return
         parent = event.get("nested_in")
         if not isinstance(parent, str) or parent not in PARENTS:
             parent = None
         scope = "test" if event.get("test") else "worker"
-        row = self.preparation.setdefault(
-            (scope, phase, parent),
-            {
+        key = scope, phase, parent
+        row = self.preparation.get(key)
+        if row is None:
+            row = self.preparation[key] = {
                 "scope": scope,
                 "phase": phase,
                 "nested_in": parent,
@@ -255,19 +315,25 @@ class Profiler:
                 "failed": 0,
                 "skipped": 0,
                 "reused": 0,
-            },
-        )
+            }
         if event.get("skipped") is True:
             row["skipped"] += 1
         elif event.get("reused") is True:
             row["reused"] += 1
         else:
             row["n"] += 1
-            row["failed"] += int(event.get("ok") is False)
+            if event.get("ok") is False:
+                row["failed"] += 1
             row["ms"] = round(row["ms"] + ms, 1)
 
     def result(self) -> dict[str, Any]:
-        ops = sorted(self.operations.values(), key=lambda op: -op["ms"])
+        # nlargest keeps insertion order for equal durations. Counts must
+        # never break a tie or displace the first observed operation.
+        ranked = nlargest(self.limit, self.operations, key=lambda key: self.operations[key][0])
+        ops = []
+        for test, op in ranked:
+            ms, n = self.operations[test, op]
+            ops.append({"test": _label(test), "op": op, "ms": ms, "n": n, "hint": OP_HINTS[op]})
         candidates_sorted = sorted(
             self.sites.values(),
             key=lambda site: (site["duration"] != "fixed", -(site["literal_ms"] or 0)),
@@ -276,13 +342,16 @@ class Profiler:
             "schema": SCHEMA,
             "run_end_seen": self.ended,
             "steps": self.step_count,
-            "unpaired_or_invalid": self.incomplete + sum(map(len, self.stacks.values())),
-            "slow_steps": list(self.steps),
-            "preparation": sorted(self.preparation.values(), key=lambda row: -row["ms"]),
-            "operation_groups": len(ops),
-            "operations": ops[: self.limit],
+            "unpaired_or_invalid": self.incomplete + sum(f.depth + 1 for f in self._tops.values()),
+            **({"id_collisions": self.id_collisions} if self.id_collisions else {}),
+            "slow_steps": [row.copy() for row in self.steps],
+            "preparation": [
+                row.copy() for row in sorted(self.preparation.values(), key=lambda row: -row["ms"])
+            ],
+            "operation_groups": len(self.operations),
+            "operations": ops,
             "source_candidates": len(self.sites),
-            "wait_sites": candidates_sorted[: self.limit],
+            "wait_sites": [row.copy() for row in candidates_sorted[: self.limit]],
             "browser_launches": {
                 "n": self.launches,
                 "ms": round(self.launch_ms, 1),
@@ -292,9 +361,15 @@ class Profiler:
         }
 
 
-def summarize(events: Iterable[dict[str, Any]], *, limit: int = 15) -> dict[str, Any]:
+def summarize(
+    events: Iterable[dict[str, Any]],
+    *,
+    limit: int = 15,
+    repeated: RepeatedSteps | None = None,
+    fingerprints: FingerprintReads | None = None,
+) -> dict[str, Any]:
     """Rank exclusive step costs separately from engine operations and source candidates."""
-    profile = Profiler(limit)
+    profile = Profiler(limit, repeated=repeated, fingerprints=fingerprints)
     for event in events:
         profile.feed(event)
     return profile.result()
@@ -329,6 +404,10 @@ def render(profile: dict[str, Any], *, top: int = 3) -> list[str]:
         lines.append(
             f"  possible {site['kind']} ({site['duration']} {value}, unmeasured)  "
             f"{site['file']}:{site['line']}  {site['hint']}"
+        )
+    if collisions := profile.get("id_collisions"):
+        lines.append(
+            f"  Partial timing data. Conflicting step IDs with the same label: {collisions}"
         )
     if profile["unpaired_or_invalid"] or not profile["run_end_seen"]:
         lines.append(

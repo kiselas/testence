@@ -6,7 +6,6 @@ the password went with every request the page made: to a CDN, analytics, a font 
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler
 from typing import Any
@@ -34,28 +33,18 @@ class _Recorder(BaseHTTPRequestHandler):
         pass
 
 
-def _serve(handler: type[_Recorder]) -> tuple[LoopbackHTTPServer, str]:
-    server = LoopbackHTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server, f"http://127.0.0.1:{server.server_port}"
-
-
 @pytest.fixture
 def origins() -> Iterator[tuple[type[_Recorder], str, type[_Recorder], str]]:
     target = type("Target", (_Recorder,), {"seen": []})
     third = type("Third", (_Recorder,), {"seen": []})
-    third_server, third_url = _serve(third)
-    target.page = (
-        f"<img src='{third_url}/auth-scope-probe.png'>"
-        "<script>fetch('/api/me').then(() => document.title = 'loaded')</script>"
-    ).encode()
-    target_server, target_url = _serve(target)
-    try:
-        yield target, target_url, third, third_url
-    finally:
-        for server in (target_server, third_server):
-            server.shutdown()
-            server.server_close()
+    with LoopbackHTTPServer(("127.0.0.1", 0), third).serving_fixture() as third_server:
+        third_url = f"http://127.0.0.1:{third_server.server_port}"
+        target.page = (
+            f"<img src='{third_url}/auth-scope-probe.png'>"
+            "<script>fetch('/api/me').then(() => document.title = 'loaded')</script>"
+        ).encode()
+        with LoopbackHTTPServer(("127.0.0.1", 0), target).serving_fixture() as target_server:
+            yield target, f"http://127.0.0.1:{target_server.server_port}", third, third_url
 
 
 def _open(engine: PlaywrightCdpEngine, url: str) -> None:

@@ -27,12 +27,16 @@ import hashlib
 import json
 import mimetypes
 import os
+import re
 import secrets
+import tempfile
 import threading
 from collections.abc import Mapping
+from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, TextIO
+from typing import Any, BinaryIO, Callable
 
 from testence.contracts.versions import RUN_MANIFEST_SCHEMA
 from testence.identity import UNKNOWN_PROJECT_ID, proof_id, source_case_id
@@ -41,8 +45,13 @@ from .events import Event
 from .sanitize import (
     DEFAULT_POLICY,
     FULL_SECTION_CHAR_LIMIT,
+    LEDGER_STRING_LIMIT,
     RedactionPolicy,
+    _fixed_policy,
+    _LedgerMemo,
     _PreparedSecrets,
+    _sanitize,
+    _SecretHistory,
     redact_document_text,
     sanitize,
     sanitize_text,
@@ -58,10 +67,54 @@ _MANIFEST_CHECKPOINTS = frozenset({"run.start", "collection.end", "run.end"})
 #: When the ledger is synced to disk; see the module docstring.
 DURABILITY_MODES = ("test", "step")
 _FAILED_STATUSES = frozenset({"fail", "failed", "broken", "error"})
+_DEVICE_NAME = re.compile(r"(?i)(?:con|prn|aux|nul|(?:com|lpt)[0-9¹²³])(?:\.|$)")
 # Only independent fields, never a name/value pair or mutable user parameters.
 _BOUND_STRINGS = frozenset(
     "project_id case_id variant_id attempt_id proof_id run_id plan_digest test_digest policy_digest".split()
 )
+
+
+class _HistoryMemo:
+    """Local to one projection. A newly registered secret invalidates every decision."""
+
+    def __init__(self) -> None:
+        self._scope: tuple[_PreparedSecrets, RedactionPolicy, int] | None = None
+        self._memo = _LedgerMemo()
+
+    def for_scope(
+        self, secrets: _PreparedSecrets, policy: RedactionPolicy, limit: int
+    ) -> _LedgerMemo:
+        current = self._scope
+        if current is None:
+            self._scope = (secrets, policy, limit)
+        elif current[0] is not secrets or current[1] is not policy or current[2] != limit:
+            self._scope = (secrets, policy, limit)
+            self._memo = _LedgerMemo()
+        return self._memo
+
+
+class _BoundPlan(dict[str, Any]):
+    """A writer-owned copy, unlike a live mapping supplied inside identity."""
+
+
+@dataclass
+class _Artifacts:
+    label: str
+    directory: Path
+    next_attachment: int = 1
+
+
+def _claim_directory(root: Path, label: str) -> Path:
+    """Keep the familiar first name, never share a folder across writers or attempts."""
+    directory = root / label
+    try:
+        directory.mkdir()
+    except FileExistsError:
+        # Atomic creation also covers other workers racing for the same visible name.
+        # Preserve relative roots on Python versions where mkdtemp returns an absolute path.
+        claimed = tempfile.mkdtemp(prefix=label[:70] + "-", dir=root)
+        directory = root / Path(claimed).name
+    return directory
 
 
 def _records_failure(kind: str, payload: Mapping[str, Any]) -> bool:
@@ -109,6 +162,19 @@ def ledger_paths(run_dir: Path | str) -> list[Path]:
     return ([main] if main is not None else []) + workers
 
 
+def _worker_digest(path: Path) -> tuple[int, str]:
+    """Count and hash the same bytes, even if a worker is still appending."""
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as stream:
+        buffer = bytearray(256 * 1024)
+        view = memoryview(buffer)
+        while count := stream.readinto(buffer):
+            digest.update(view[:count])
+            size += count
+    return size, digest.hexdigest()
+
+
 #: One attachment's size ceiling: a run keeps what a report should carry, not a recording.
 MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
 _TEXT_TYPES = ("application/json", "application/xml", "application/yaml", "application/x-ndjson")
@@ -151,17 +217,22 @@ class EvidenceWriter:
         self.path = self.run_dir / name
         self._ledger_sha = hashlib.sha256()
         self._ledger_bytes = 0
-        self._fh: TextIO | None = None
+        self._fh: BinaryIO | None = None
         self._closed = False
-        self._pending: list[tuple[str, str, Event, dict[str, Any]]] = []
+        self._pending: list[tuple[str, bytes]] = []
+        self._write_failed = False
         self._lock = threading.Lock()
         self._seq = 0
-        self._redact_values = _PreparedSecrets(value for value in redact_values if value)
+        self._secret_history = _SecretHistory()
+        self._redact_values = self._secret_history.extend(value for value in redact_values if value)
         self._policy = redaction_policy
+        self._fixed_policy = _fixed_policy(redaction_policy)
+        self._event_memo: tuple[str, _LedgerMemo] | None = None
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
         self._timing_sink: Callable[[dict[str, Any]], None] | None = None
         self._test_context: dict[str, dict[str, Any]] = {}
-        self._masked_bindings: dict[str, dict[str, Any]] = {}
+        self._artifacts: dict[str, _Artifacts] = {}
+        self._masked_bindings: dict[str, tuple[str, dict[str, Any]]] = {}
         self._recorded_inventory: set[str] = set()
         self._pytest_nodeids: dict[str, str] = {}
         self._failed_oracle_diffs: dict[str, list[dict[str, Any]]] = {}
@@ -172,11 +243,16 @@ class EvidenceWriter:
     @property
     def active(self) -> bool:
         """The ledger is on disk and every further event is written through."""
-        return self._fh is not None
+        return self._fh is not None and not self._write_failed
+
+    def _require_intact_ledger(self) -> None:
+        if self._write_failed:
+            raise OSError("cannot continue after an evidence ledger write failure")
 
     def activate(self) -> None:
         """Create the ledger and write every event held so far, in order."""
         with self._lock:
+            self._require_intact_ledger()
             if self._fh is not None or self._closed:
                 return
             self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -186,26 +262,45 @@ class EvidenceWriter:
             # scanner opens it first. A run id reused by a later session in this
             # process appends, so the hash starts from whatever the file holds.
             existing = self.path.read_bytes() if self.path.is_file() else b""
+            if existing and not existing.endswith(b"\n"):
+                self._write_failed = True
+                raise OSError("cannot append to an unterminated evidence ledger")
             self._ledger_sha = hashlib.sha256(existing)
             self._ledger_bytes = len(existing)
-            self._fh = open(self.path, "a", encoding="utf-8", newline="\n")
+            self._fh = open(self.path, "ab")
             pending, self._pending = self._pending, []
-            for _kind, line, _event, _merged in pending:
+            for _kind, line in pending:
                 self._append(line, sync=False)
-            self._fh.flush()
-            os.fsync(self._fh.fileno())
+            self._flush_ledger(sync=True)
             if not self.worker:
-                for kind, _line, event, merged in pending:
+                # The caller can change the returned Event after emit. Build
+                # deferred checkpoints from the exact records we flushed.
+                for kind, line in pending:
                     if kind in _MANIFEST_CHECKPOINTS:
-                        self._write_run_manifest(kind, event, merged)
+                        record = json.loads(line)
+                        self._write_run_manifest(kind, record["ts"], record)
 
-    def _append(self, line: str, *, sync: bool = True) -> None:
+    def _flush_ledger(self, *, sync: bool) -> None:
         assert self._fh is not None
-        self._fh.write(line)
-        self._fh.flush()
-        if sync:
-            os.fsync(self._fh.fileno())
-        encoded = line.encode("utf-8")
+        try:
+            self._fh.flush()
+            if sync:
+                os.fsync(self._fh.fileno())
+        except OSError:
+            self._write_failed = True
+            raise
+
+    def _append(self, encoded: bytes, *, sync: bool = True) -> None:
+        assert self._fh is not None
+        try:
+            if self._fh.write(encoded) != len(encoded):
+                raise OSError("incomplete evidence ledger write")
+        except OSError:
+            # A partial write may still reach disk. Never certify a later
+            # checkpoint from the digest of just the completed records.
+            self._write_failed = True
+            raise
+        self._flush_ledger(sync=sync)
         self._ledger_sha.update(encoded)
         self._ledger_bytes += len(encoded)
 
@@ -229,14 +324,19 @@ class EvidenceWriter:
         """
         with self._lock:
             # A custom oracle may pass request.node.nodeid with xdist's suffix.
+            self._event_memo = None
             self._recorded_inventory.discard(test_id)
             self._masked_bindings.pop(test_id, None)
+            self._artifacts.pop(test_id, None)
+            self._failed_oracle_diffs.pop(test_id, None)
             # Only the exact active pytest ID can refer to this attempt.
+            if pytest_nodeid is not None and test_id in self._test_context:
+                self._forget_nodeids(test_id)
             if pytest_nodeid and pytest_nodeid != test_id:
                 self._pytest_nodeids[pytest_nodeid] = test_id
             self._test_context[test_id] = {
                 **dict(identity or {}),
-                **({"plan": dict(plan)} if plan else {}),
+                **({"plan": _BoundPlan(plan)} if plan else {}),
                 "claims": list(claims),
                 "assertions": [dict(assertion) for assertion in assertions],
                 **({"plan_digest": plan_digest} if plan_digest else {}),
@@ -261,15 +361,20 @@ class EvidenceWriter:
         with self._lock:
             test_id = self._pytest_nodeids.get(test_id, test_id)
             diffs = self._failed_oracle_diffs.get(test_id)
-            return [dict(row) for row in diffs] if diffs else None
+            return deepcopy(diffs) if diffs else None
+
+    def _forget_nodeids(self, test_id: str) -> None:
+        for nodeid, bound in list(self._pytest_nodeids.items()):
+            if bound == test_id:
+                del self._pytest_nodeids[nodeid]
 
     def unbind_test(self, test_id: str) -> None:
         with self._lock:
+            self._event_memo = None
             test_id = self._pytest_nodeids.get(test_id, test_id)
-            for nodeid, bound in list(self._pytest_nodeids.items()):
-                if bound == test_id:
-                    del self._pytest_nodeids[nodeid]
+            self._forget_nodeids(test_id)
             self._test_context.pop(test_id, None)
+            self._artifacts.pop(test_id, None)
             self._masked_bindings.pop(test_id, None)
             self._recorded_inventory.discard(test_id)
             self._failed_oracle_diffs.pop(test_id, None)
@@ -279,42 +384,68 @@ class EvidenceWriter:
         self._timing_sink = sink
 
     def add_listener(self, listener: Callable[[dict[str, Any]], None]) -> None:
-        """Receive every event document after it is written (redacted, as persisted)."""
+        """Receive a private copy of each redacted event, exactly as serialized."""
         self._listeners.append(listener)
 
     def emit(self, kind: str, test: str | None = None, **payload: Any) -> Event:
-        event = self._emit(kind, test, **payload)
+        event, line = self._emit(kind, test, payload)
         if self._listeners:
-            document = json.loads(event.to_json())
             for listener in list(self._listeners):
+                # A listener may retain or mutate even nested fields. Decode from the
+                # same redacted line, independently of other listeners and the Event.
+                document = json.loads(line)
                 try:
                     listener(document)
                 except Exception as exc:  # noqa: BLE001 - a sink never changes the run
                     if kind != "note":
                         self._emit(
                             "note",
-                            text="evidence listener failed",
-                            error=f"{type(exc).__name__}: {exc}",
+                            None,
+                            {
+                                "text": "evidence listener failed",
+                                "error": f"{type(exc).__name__}: {exc}",
+                            },
                         )
         return event
 
-    def _masked_binding(self, test: str) -> dict[str, Any]:
+    def _masked_binding(self, test: str) -> tuple[str, dict[str, Any]]:
         if test not in self._masked_bindings:
             context = self._test_context[test]
-            fixed = {
+            fixed: dict[str, Any] = {
                 key: value
                 for key, value in context.items()
                 if key in _BOUND_STRINGS and type(value) is str
             }
             if all(type(claim) is str for claim in context["claims"]):
                 fixed["claims"] = context["claims"]
-            self._masked_bindings[test] = sanitize(
-                fixed, secrets=self._redact_values, policy=self._policy
+            plan = context.get("plan")
+            if isinstance(plan, _BoundPlan) and all(
+                type(k) is str and type(v) is str for k, v in plan.items()
+            ):
+                fixed["plan"] = plan
+            # Keep the test label's free-text rules and 500-character limit.
+            # The payload's nodeid is a separate, policy-sensitive field.
+            self._masked_bindings[test] = (
+                sanitize_text(test, secrets=self._redact_values, policy=self._policy, limit=500),
+                sanitize(fixed, secrets=self._redact_values, policy=self._policy),
             )
         return self._masked_bindings[test]
 
-    def _emit(self, kind: str, test: str | None = None, **payload: Any) -> Event:
+    def _masked_fields(self, test: str, kind: str, fields: dict[str, Any]) -> dict[str, Any]:
+        """Under the writer lock, reuse only unchanged strings within one bound attempt."""
+        current = self._event_memo
+        if current is None or current[0] != test or kind == "test.start":
+            current = (test, _LedgerMemo())
+        self._event_memo = None if kind == "test.end" or self._closed else current
+        # The recursive walk still handles every key, name/value pair and mutable
+        # container. Never share decisions with attachments or other string limits.
+        return _sanitize(
+            fields, self._redact_values, "", LEDGER_STRING_LIMIT, self._policy, current[1]
+        )
+
+    def _emit(self, kind: str, test: str | None, payload: dict[str, Any]) -> tuple[Event, str]:
         with self._lock:
+            self._require_intact_ledger()
             merged: dict[str, Any] = {}
             if test is not None:
                 test = self._pytest_nodeids.get(test, test)
@@ -338,26 +469,36 @@ class EvidenceWriter:
                         }
                     )
             merged.update(payload)
+            safe_test: str | None = None
             if (
-                test is not None
+                type(test) is str
+                and self._fixed_policy
                 and test in self._test_context
                 and self._test_context[test].get("case_id")
                 and all(type(key) is str for key in merged)
             ):
-                fixed = self._masked_binding(test)
+                safe_test, fixed = self._masked_binding(test)
                 fresh = {k: v for k, v in merged.items() if k not in fixed or k in payload}
-                clean = sanitize(fresh, secrets=self._redact_values, policy=self._policy)
-                # Preserve ledger field order and give each event its own claims.
-                merged = {k: clean[k] if k in clean else fixed[k] for k in merged}
+                clean = self._masked_fields(test, kind, fresh)
+                # Never leave a raw value in place if redaction drops or renames a field.
+                if clean.keys() != fresh.keys():
+                    raise ValueError("redaction changed event field names")
+                # Both maps replace existing slots. Explicit fields win while
+                # the original ledger order and mutable-result isolation remain.
+                merged.update(fixed)
+                merged.update(clean)
                 if "claims" not in clean and isinstance(merged.get("claims"), list):
                     merged["claims"] = list(merged["claims"])
+                if "plan" not in clean and isinstance(merged.get("plan"), dict):
+                    merged["plan"] = dict(merged["plan"])
+            elif kind == "collection.end" and test is None:
+                merged = self._mask_inventory(merged)
             else:
                 merged = sanitize(merged, secrets=self._redact_values, policy=self._policy)
-            safe_test = (
-                sanitize_text(test, secrets=self._redact_values, policy=self._policy, limit=500)
-                if test is not None
-                else None
-            )
+                if test is not None:
+                    safe_test = sanitize_text(
+                        test, secrets=self._redact_values, policy=self._policy, limit=500
+                    )
             event = Event(
                 kind=kind,
                 run=self.run_id,
@@ -366,16 +507,23 @@ class EvidenceWriter:
                 test=safe_test,
                 payload=merged,
             )
-            self._seq += 1
-            event.stamp(self._seq)
+            event.stamp(self._seq + 1)
             line = event.to_json() + "\n"
+            # Validate before committing seq or queuing a deferred record.
+            encoded = line.encode("utf-8")
+            self._seq = event.seq
             if self._fh is not None:
-                self._append(line, sync=self.durability == "step" or _records_failure(kind, merged))
+                self._append(
+                    encoded, sync=self.durability == "step" or _records_failure(kind, merged)
+                )
                 if not self.worker and kind in _MANIFEST_CHECKPOINTS:
-                    self._write_run_manifest(kind, event, merged)
+                    self._write_run_manifest(kind, event.ts, merged)
             elif not self._closed:
-                self._pending.append((kind, line, event, merged))
+                self._pending.append((kind, encoded))
             if test is not None and kind == "test.start":
+                if test not in self._test_context:
+                    # Standalone writers can delimit attempts without bind_test().
+                    self._artifacts.pop(test, None)
                 if "assertions" not in payload and merged.get("assertions"):
                     self._recorded_inventory.add(test)
                 else:
@@ -430,12 +578,22 @@ class EvidenceWriter:
             ):
                 diffs = merged.get("diff")
                 if isinstance(diffs, list):
-                    self._failed_oracle_diffs[test] = [
-                        dict(row) for row in diffs if isinstance(row, dict)
-                    ]
-        return event
+                    # The returned Event is mutable, including nested UI/API values.
+                    self._failed_oracle_diffs[test] = deepcopy(
+                        [row for row in diffs if isinstance(row, dict)]
+                    )
+        return event, line
 
-    def _write_run_manifest(self, kind: str, event: Event, payload: dict[str, Any]) -> None:
+    def _mask_inventory(self, document: dict[str, Any]) -> dict[str, Any]:
+        # A collection and each manifest checkpoint can contain the entire
+        # inventory. Recheck it with the current secrets, never an earlier memo.
+        if not self._fixed_policy:
+            return sanitize(document, secrets=self._redact_values, policy=self._policy)
+        return _sanitize(
+            document, self._redact_values, "", LEDGER_STRING_LIMIT, self._policy, _LedgerMemo()
+        )
+
+    def _write_run_manifest(self, kind: str, timestamp: str, payload: dict[str, Any]) -> None:
         """Atomically checkpoint controller-owned run identity and shard digests."""
 
         target = self.run_dir / "manifest.json"
@@ -457,8 +615,7 @@ class EvidenceWriter:
             if path == own:
                 size, digest = self._ledger_bytes, self._ledger_sha.hexdigest()
             else:  # a worker's ledger, written by another process
-                content = path.read_bytes()
-                size, digest = len(content), hashlib.sha256(content).hexdigest()
+                size, digest = _worker_digest(path)
             ledgers.append({"path": path.name, "bytes": size, "sha256": digest})
         document: dict[str, Any] = {
             "schema": RUN_MANIFEST_SCHEMA,
@@ -477,9 +634,9 @@ class EvidenceWriter:
         if kind == "run.end":
             document["run_status"] = payload.get("run_status") or "unknown"
             document["exit_code"] = payload.get("exit_code")
-            document["completed_at"] = event.ts
+            document["completed_at"] = timestamp
 
-        document = sanitize(document, secrets=self._redact_values, policy=self._policy)
+        document = self._mask_inventory(document)
         self._manifest = document
         temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
         with open(temporary, "w", encoding="utf-8", newline="\n") as stream:
@@ -498,17 +655,23 @@ class EvidenceWriter:
             text, secrets=self._redact_values, policy=self._policy, limit=FULL_SECTION_CHAR_LIMIT
         )
 
-    def sanitized(self, value: Any, *, limit: int = 16_384) -> Any:
+    def sanitized(
+        self, value: Any, *, limit: int = 16_384, _history: _HistoryMemo | None = None
+    ) -> Any:
         """Sanitize a pack value with the same policy as the ledger."""
+        if _history is not None and self._fixed_policy:
+            secrets = self._redact_values
+            memo = _history.for_scope(secrets, self._policy, limit)
+            return _sanitize(value, secrets, "", limit, self._policy, memo)
         return sanitize(value, secrets=self._redact_values, policy=self._policy, limit=limit)
 
     def ledger_checkpoint(self) -> dict[str, Any]:
         """Bind the flushed prefix of this writer's shard, excluding later appends."""
         with self._lock:
+            self._require_intact_ledger()
             if self._fh is not None and not self._fh.closed:
                 # A failure pack binds this prefix: it is on disk before the pack is.
-                self._fh.flush()
-                os.fsync(self._fh.fileno())
+                self._flush_ledger(sync=True)
             return {
                 "path": self.path.name,
                 "bytes": self._ledger_bytes,
@@ -526,26 +689,42 @@ class EvidenceWriter:
         """
         with self._lock:
             if value and value not in self._redact_values.values:
-                self._redact_values = _PreparedSecrets((*self._redact_values.values, value))
+                self._redact_values = self._secret_history.extend((value,))
                 self._masked_bindings.clear()
+                self._event_memo = None
 
     @property
     def redaction_policy(self) -> RedactionPolicy:
         return self._policy
 
     def test_dir(self, test_id: str) -> Path:
-        """Per-test directory for large artifacts (screenshots, bodies, packs)."""
+        """Return the directory claimed by this attempt, including its pytest alias."""
+        return self._artifacts_for(test_id).directory
+
+    def _artifacts_for(self, test_id: str) -> _Artifacts:
         # An artifact on disk needs the ledger that points at it.
-        self.activate()
+        if not self.active:
+            self.activate()
         with self._lock:
             test_id = self._pytest_nodeids.get(test_id, test_id)
-        redacted_id = sanitize_text(
-            test_id, secrets=self._redact_values, policy=self._policy, limit=80
-        )
-        safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in redacted_id)[:80]
-        d = self.run_dir / safe
-        d.mkdir(parents=True, exist_ok=True)
-        return d
+            # A secret learned since the first attachment can change the safe name.
+            redacted_id = sanitize_text(
+                test_id, secrets=self._redact_values, policy=self._policy, limit=80
+            )
+            safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in redacted_id)[:80]
+            safe = safe.rstrip(".") or "test"
+            lower = safe.casefold()
+            if (
+                lower in {"manifest.json", "report.html"}
+                or (lower.startswith("run") and lower.endswith(".jsonl"))
+                or _DEVICE_NAME.match(safe)
+            ):
+                safe = "test-" + safe[:75]
+            current = self._artifacts.get(test_id)
+            if current is None or current.label != safe:
+                current = _Artifacts(safe, _claim_directory(self.run_dir, safe))
+                self._artifacts[test_id] = current
+            return current
 
     def attach(
         self,
@@ -572,8 +751,6 @@ class EvidenceWriter:
             )
         kind = media_type or mimetypes.guess_type(label)[0]
         kind = kind or ("text/plain" if isinstance(data, str) else "application/octet-stream")
-        directory = self.test_dir(test_id) / "attachments"
-        directory.mkdir(exist_ok=True)
         suffix = mimetypes.guess_extension(kind) or Path(label).suffix or ".bin"
         stem = "".join(c if c.isalnum() or c in "-_" else "_" for c in Path(label).stem)[:60]
         redaction = "none"
@@ -588,8 +765,22 @@ class EvidenceWriter:
                 text, suffix=suffix, policy=self._policy, secrets=self._redact_values
             ).encode("utf-8")
             redaction = "redacted"
-        target = directory / f"{len(list(directory.iterdir())) + 1:03d}-{stem or 'file'}{suffix}"
-        target.write_bytes(raw)
+        artifacts = self._artifacts_for(test_id)
+        directory = artifacts.directory / "attachments"
+        while True:
+            with self._lock:
+                number = artifacts.next_attachment
+                if number == 1:
+                    directory.mkdir(exist_ok=True)
+                artifacts.next_attachment += 1
+            target = directory / f"{number:03d}-{stem or 'file'}{suffix}"
+            try:
+                stream = target.open("xb")
+            except FileExistsError:
+                continue
+            with stream:
+                stream.write(raw)
+            break
         fields = {
             "name": label,
             "path": target.relative_to(self.run_dir).as_posix(),
@@ -603,11 +794,13 @@ class EvidenceWriter:
     def close(self) -> None:
         with self._lock:
             self._closed = True
+            self._event_memo = None
             self._pending = []
             if self._fh is not None and not self._fh.closed:
-                self._fh.flush()
-                os.fsync(self._fh.fileno())
-                self._fh.close()
+                try:
+                    self._flush_ledger(sync=True)
+                finally:
+                    self._fh.close()
 
     def __enter__(self) -> "EvidenceWriter":
         return self

@@ -1,6 +1,7 @@
 """A faster wall clock with missing work must not earn a speed percentage."""
 
 import json
+from typing import Any
 
 import pytest
 
@@ -27,7 +28,11 @@ def write_run(root, name, ms=1000, *, count=2, fault="", polls=None, waits=None)
                 continue
             variant = str(i) if fault != "variant" else str(1 - i)
             identity = dict(
-                project_id="local", case_id="save", variant_id=variant, attempt_id="one"
+                project_id="local",
+                case_id="save",
+                variant_id=variant,
+                attempt_id="one",
+                nodeid=test,
             )
             check = "a.replaced" if fault == "check" else "a.state"
             writer.bind_test(
@@ -226,7 +231,7 @@ def test_damaged_step_pairs_cannot_earn_a_speedup_even_against_themselves(tmp_pa
         raw[i]["target"] = ["malformed"]
     else:
         raw.pop(i)
-    one = {"workload": describe(raw, reconcile_events(raw)), "wall_ms": 1000}
+    one: dict[str, Any] = {"workload": describe(raw, reconcile_events(raw)), "wall_ms": 1000}
     assert "invalid_operations" in one["workload"]["issues"]
     assert comparison(one, one)["wall_change_pct"] is None
 
@@ -257,7 +262,7 @@ def test_missing_worker_end_cannot_hide_behind_controller_and_worker_count_matte
         return {"workload": describe(events, reconcile_events(events)), "wall_ms": 1000}
 
     def parallel(order):
-        rows = [dict(kind="run.start", worker="controller")]
+        rows: list[dict[str, Any]] = [dict(kind="run.start", worker="controller")]
         for i in order:
             for event in raw:
                 if event.get("test") and event["test"] != f"test_save[{i}]":
@@ -293,3 +298,142 @@ def test_missing_shard_suppresses_poll_counts_in_single_run(tmp_path, monkeypatc
     assert doc["polling"]["api_calls"] is None
     assert all(t["polling"]["elapsed_ms"] is None for t in doc["by_test"])
     assert "? calls" in timing.render(doc)
+
+
+@pytest.fixture(scope="module")
+def operation_rows(tmp_path_factory):
+    root = tmp_path_factory.mktemp("operation-pairs")
+    raw = read_raw_run(write_run(root, "annotated", polls=[(2, 1), (2, 1)]))
+    events = reconcile_events(raw)
+    assert not describe(raw, events)["issues"]
+    return raw, events
+
+
+def damaged_work(raw, events):
+    workload = describe(raw, events)
+    assert "invalid_operations" in workload["issues"]
+    report = comparison(
+        {"workload": workload, "wall_ms": 1000},
+        {"workload": workload, "wall_ms": 100},
+    )
+    assert report["wall_change_pct"] is None and not report["differences"]
+    assert "private" not in json.dumps(report)
+
+
+def test_missing_api_node_cannot_inherit_the_current_attempt(operation_rows):
+    raw, original = operation_rows
+    events = [e.copy() for e in original]
+    request = next(e for e in events if e["kind"] == "api.request")
+    del request["nodeid"]
+    damaged_work(raw, events)
+
+
+@pytest.mark.parametrize("kind", ["step.start", "step.end", "api.request"])
+@pytest.mark.parametrize(
+    "field",
+    ["worker", "project_id", "case_id", "variant_id", "attempt_id", "proof_id", "nodeid", "test"],
+)
+def test_operations_cannot_borrow_another_attempt_or_worker(operation_rows, kind, field):
+    raw, original = operation_rows
+    events = [e.copy() for e in original]
+    changed = next(e for e in events if e["kind"] == kind)
+    changed[field] = "private-other"
+    damaged_work(raw, events)
+
+
+@pytest.mark.parametrize("value", [False, 1, None, [], {}, ""])
+def test_step_id_is_not_coerced_to_a_string(operation_rows, value):
+    raw, original = operation_rows
+    events = [e.copy() for e in original]
+    for kind in ("step.start", "step.end"):
+        next(e for e in events if e["kind"] == kind)["step"] = value
+    damaged_work(raw, events)
+
+
+@pytest.mark.parametrize("damage", ["crossed", "overlap", "after_end", "before_start", "no_test"])
+def test_step_pairs_must_close_in_order_inside_the_attempt(operation_rows, damage):
+    raw, original = operation_rows
+    events = [e.copy() for e in original]
+    i = next(i for i, e in enumerate(events) if e["kind"] == "step.start")
+    a, end_a, b, end_b = events[i : i + 4]
+    assert [e["kind"] for e in (a, end_a, b, end_b)] == ["step.start", "step.end"] * 2
+    events[i : i + 4] = [a, b, end_b, end_a]
+    assert not describe(raw, events)["issues"]
+    if damage == "crossed":
+        events[i : i + 4] = [a, b, end_a, end_b]
+    elif damage == "overlap":
+        b["step"] = end_b["step"] = a["step"]
+    elif damage == "no_test":
+        del a["test"], end_a["test"]
+    else:
+        pair = events[i : i + 4]
+        del events[i : i + 4]
+        edge = "test.end" if damage == "after_end" else "test.start"
+        pos = next(i for i, e in enumerate(events) if e["kind"] == edge) + int(
+            damage == "after_end"
+        )
+        events[pos:pos] = pair
+    damaged_work(raw, events)
+
+
+def test_parallel_workers_can_interleave_steps_with_the_same_id(operation_rows):
+    raw, _ = operation_rows
+    left, right = [
+        [
+            dict(e, worker=worker, event_id=f"{worker}:{e['seq']}")
+            for e in raw
+            if not e.get("test") or e["test"] == f"test_save[{index}]"
+        ]
+        for index, worker in enumerate(("gw0", "gw1"))
+    ]
+    assert left and len(left) == len(right)
+
+    def summary(rows):
+        complete = [raw[0], *rows, raw[-1]]
+        return describe(complete, reconcile_events(complete))
+
+    sequential = summary(left + right)
+    mixed = summary([row for pair in zip(left, right, strict=True) for row in pair])
+    assert sequential["workers"] == 2 and sequential["verified"] == 2
+    assert not sequential["issues"] and sequential == mixed
+
+
+def test_unattributed_api_call_is_only_allowed_outside_active_attempts(operation_rows):
+    raw, original = operation_rows
+    events = original.copy()
+    request = dict(kind="api.request", method="GET", worker=original[0]["worker"])
+    events.insert(1, request)
+    assert not describe(raw, events)["issues"]
+    events.remove(request)
+    i = next(i for i, e in enumerate(events) if e["kind"] == "test.start")
+    events.insert(i + 1, request)
+    damaged_work(raw, events)
+
+
+@pytest.mark.parametrize("inside", ["step", "api"])
+def test_identical_completion_order_does_not_hide_changed_nesting(operation_rows, inside):
+    raw, original = operation_rows
+    before = [dict(e, depth=0) for e in original]
+    after = before.copy()
+    i = next(i for i, e in enumerate(before) if e["kind"] == "step.start")
+    a, end_a, b, end_b, request = before[i : i + 5]
+    assert request["kind"] == "api.request"
+    if inside == "step":
+        after[i : i + 4] = [b, a, end_a, end_b]
+    else:
+        before[i + 2 : i + 5] = [request, b, end_b]
+        after[i + 2 : i + 5] = [b, request, end_b]
+    left, right = describe(raw, before), describe(raw, after)
+    assert not left["issues"] and not right["issues"]
+    assert left["operations"] == right["operations"]
+    result = comparison({"workload": left, "wall_ms": 1000}, {"workload": right, "wall_ms": 500})
+    assert result["differences"] == ["nesting"]
+    assert result["wall_change_pct"] is None
+
+
+def test_old_report_must_rebuild_step_nesting_from_ledger(operation_rows):
+    raw, original = operation_rows
+    old = describe(raw, original)
+    del old["nesting"]
+    result = comparison({"workload": old, "wall_ms": 1000}, {"workload": old, "wall_ms": 500})
+    assert result["differences"] == ["nesting"] and result["wall_change_pct"] is None

@@ -165,6 +165,25 @@ def test_broken_settings_do_not_stop_a_suite_that_does_not_use_testence(tmp_path
     assert not (project / "runs").exists()
 
 
+def test_malformed_json_does_not_break_unrelated_pytest(tmp_path: Path) -> None:
+    project = _project(tmp_path, UNRELATED)
+    (project / "testence.json").write_text("{", encoding="utf-8")
+    result = _pytest(project)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (project / "runs").exists()
+
+
+def test_malformed_json_is_a_usage_error_even_with_scheduling(tmp_path: Path) -> None:
+    project = _project(tmp_path, USES_TESTENCE)
+    (project / "testence.json").write_text("{", encoding="utf-8")
+    for flags in ([], ["--testence-schedule", "balanced", "--dist", "load", "-p", "xdist.plugin"]):
+        result = _pytest(project, *flags)
+        output = result.stdout + result.stderr
+        assert result.returncode == 4 and "INTERNALERROR" not in output, output
+        assert "invalid Testence settings" in output and "not valid JSON" in output, output
+        assert not (project / "runs").exists()
+
+
 def test_broken_settings_are_one_usage_error_for_a_testence_suite(tmp_path: Path) -> None:
     project = _project(tmp_path, USES_TESTENCE, {"debug_port": 99999})
 

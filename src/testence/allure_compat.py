@@ -42,6 +42,10 @@ _UNIQUE_LABELS = frozenset(
 )
 ALLURE_ID_LABELS = ("as_id", "ALLURE_ID")
 
+# The pytest option defaults are needed even without a TestOps launch.
+ALLURE_TESTPLAN_ENV = "ALLURE_TESTPLAN_PATH"
+UNRESOLVED_POLICIES = ("warn", "fail")
+
 
 def md5(*parts: Any) -> str:
     """allure-commons ``md5``: strings as UTF-8, other values by ``repr``."""

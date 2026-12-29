@@ -247,6 +247,40 @@ def test_export_and_report_redact_evidence_written_before_a_rule_existed(tmp_pat
     assert "legacy-clear-authtoken-77" in (run_dir / "run.jsonl").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+    "label", ["Выберите сотрудника", "用户", "担当者", "اسم", "café", "👤", ""]
+)
+def test_email_next_to_label_in_fingerprint(label):
+    policy = RedactionPolicy.from_config({"pii": ["email"]})
+    address = "nd058-staff-123+test@example.test"
+    text = f"{label}{address} · доступен"
+    raw = {"fingerprint": {"text": text, "role": "option"}}
+    assert sanitize(raw, policy=policy) == {
+        "fingerprint": {"text": f"{label}{REDACTED} · доступен", "role": "option"}
+    }
+    assert sanitize(raw) == raw
+
+
+def test_email_neighbors_and_non_addresses():
+    policy = RedactionPolicy.from_config({"pii": ["email"]})
+    text = "Сменаone%tag@example.test员工two@example.test конец @без-домена"
+    assert sanitize_text(text, policy=policy) == f"Смена{REDACTED}员工{REDACTED} конец @без-домена"
+    assert (
+        sanitize_text("Сменаfoo.bar @example.test", policy=policy) == "Сменаfoo.bar @example.test"
+    )
+
+
+def test_export_masks_email_next_to_unicode_text_in_old_aria(tmp_path):
+    policy = RedactionPolicy.from_config({"pii": ["email"]})
+    run_dir = _raw_run(tmp_path, redaction=policy.to_json())
+    aria = run_dir / "packs" / "test_legacy" / "aria.txt"
+    aria.write_text("Сотрудникlegacy-ui@example.test", encoding="utf-8")
+    export_run(run_dir, "allure", tmp_path / "allure")
+    exported = _exported_text(tmp_path / "allure")
+    assert "legacy-ui@example.test" not in exported
+    assert f"Сотрудник{REDACTED}" in exported
+
+
 def test_export_applies_the_policy_the_run_recorded(tmp_path):
     policy = RedactionPolicy.from_config({"pii": ["email"]})
     run_dir = _raw_run(tmp_path / "with-policy", redaction=policy.to_json())
@@ -302,6 +336,58 @@ def test_policy_adds_keys_allows_keys_and_parameters():
     assert "000-00-00" not in document["note"]
     assert "ticket=" + REDACTED in sanitize_text("https://a/b?ticket=abc&page=1", policy=policy)
     assert RedactionPolicy.from_json(policy.to_json()) == policy
+
+
+@pytest.mark.parametrize(
+    ("address", "expected"),
+    [
+        ("/join#invite=marker&view=1", f"/join#invite={REDACTED}&view=1"),
+        ("/join?INVITE=marker#info", f"/join?INVITE={REDACTED}#info"),
+        ("/join#%69nvite=marker", f"/join#%69nvite={REDACTED}"),
+        ("?page=2#ticket=marker&v=1", f"?page=2#ticket={REDACTED}&v=1"),
+        ("#tic%6Bet=marker", f"#tic%6Bet={REDACTED}"),
+        ("#route?ticket=marker", f"#route?ticket={REDACTED}"),
+        ("#code=marker&key=marker", f"#code={REDACTED}&key={REDACTED}"),
+        ("?ref=/join?invite=marker", f"?ref=/join?invite={REDACTED}"),
+        ("?ref=2;ticket=marker", f"?ref=2;ticket={REDACTED}"),
+        ("?code=a?b=c;d=e#info", f"?code={REDACTED}#info"),
+        ("#invite=&ticket=&view=1", "#invite=&ticket=&view=1"),
+        ("#invited=3&ticketCount=4", "#invited=3&ticketCount=4"),
+        ("invite=sent ticket=active", "invite=sent ticket=active"),
+        ("#section-one", "#section-one"),
+    ],
+)
+def test_url_parameters_in_fragments(address, expected):
+    policy = RedactionPolicy.from_config({"url_params": ["ticket"]})
+    assert sanitize_text(address, policy=policy) == expected
+    assert sanitize_text(expected, policy=policy) == expected
+
+
+def test_invitation_name_outside_url_remains_available():
+    value = {"invite": "created", "ticket": "confirmed"}
+    assert sanitize(value) == value
+    assert sanitize_text("#ticket=visible") == "#ticket=visible"
+    assert sanitize_text("#invite=marker") == f"#invite={REDACTED}"
+
+
+def test_fragment_policy_is_reapplied_to_older_reports(tmp_path):
+    policy = RedactionPolicy.from_config({"url_params": ["ticket"]})
+    run = _raw_run(tmp_path, redaction=policy.to_json())
+    ledger = run / "run.jsonl"
+    before = ledger.read_text(encoding="utf-8").replace(
+        "authToken=legacy-clear-authtoken-77",
+        "https://example.invalid/join#ticket=legacy-field-83&view=compact",
+    )
+    ledger.write_text(before, encoding="utf-8")
+    render_report(run, tmp_path / "report.html")
+    for exporter in ("allure", "ctrf"):
+        export_run(run, exporter, tmp_path / exporter)
+        contents = [p.read_bytes() for p in (tmp_path / exporter).rglob("*") if p.is_file()]
+        assert any(b"view=compact" in item for item in contents)
+        assert not any(b"legacy-field-83" in item for item in contents)
+    html = (tmp_path / "report.html").read_text(encoding="utf-8")
+    assert "view=compact" in html and "legacy-field-83" not in html
+    assert ledger.read_text(encoding="utf-8") == before
 
 
 def test_an_assignment_does_not_hide_the_next_one():

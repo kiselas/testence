@@ -159,6 +159,7 @@ one that is not UTF-8) or yields no safe cleanup.
 ```bash
 testence inventory runs/r-local
 testence inventory runs/r-local --out docs/inventory --json
+testence inventory runs/r-local --case-id checkout --variant-id default --json
 ```
 
 The command reads one run's ledger (`run.jsonl`, and `pack.json` of failed tests) and
@@ -175,9 +176,14 @@ A file another page already owns is never merged into. Each file has four genera
 - **API calls**: the browser's requests from the run's `net` record (method, path with
   `{id}`, statuses) in tests that visited the page, and the test's own `testence_api`
   calls, marked `test`;
-- **Texts**: what green `expect_*` steps saw, such as toasts and headings;
-- **Traps**: steps that failed at least once, with the error and whether the test then
-  went green (a rerun, a soft check, or a later run).
+- **Texts** lists up to 50 element text samples from successful `expect_text`
+  operations with matching dispatch records. Other checks and legacy intent
+  samples have a separate limit of 50. Neither list establishes assertion proof.
+- **Traps** records failures by project, test, case, variant, worker, intent and
+  target. A passing execution on the same attempt or its explicit retry chain
+  can mark the test as subsequently green. This describes execution only.
+  Existing recovery flags survive merging. Old entries without scope remain
+  separate because their variant cannot be established.
 
 The page of a step is the last navigation its test made. The ledger names it when the
 `goto`/`navigate` intent contains the URL (the default `open <url>` does), or when a
@@ -195,7 +201,19 @@ section whose heading carries `<!-- manual -->` is yours and is kept verbatim:
 The Save button stays disabled until the name changes.
 ```
 
+For a focused reference, pass the recorded `--case-id`. If that case has
+multiple variants, specify the exact `--variant-id`. The command reads the
+whole ledger, then takes screen facts from matching recorded attempts,
+including retries. Each must identify project, test, case, variant, worker,
+attempt and proof. This also narrows `unknown-page.md` without guessing
+the route. The output under `--out/cases/<digest>/` is separate from the
+full inventory. Only the same project, case and variant can merge there.
+Use a fresh output directory for a single-run snapshot.
+
 The merge state lives in a `<!-- testence:inventory … -->` comment at the end of each
 file; leave it in place. With `--json` the command prints a `testence/inventory/1`
 document: `run_dir`, `out` and `pages` (page, path, status, counts of targets, API calls,
-texts, traps and manual sections). Exit code 2 means the run directory cannot be read.
+texts, traps and manual sections). Each page reports `expect_text_samples`
+separately. For a case selection, `scope` contains the three resolved IDs
+and `out` points to the scoped directory. Exit code 2 includes read errors,
+unknown or ambiguous selections and conflicting file ownership.

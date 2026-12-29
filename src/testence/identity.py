@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,7 +48,10 @@ def parameter_fingerprints(parameters: dict[str, Any]) -> dict[str, str]:
             encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         except (TypeError, ValueError):
             encoded = f"<{type(value).__module__}.{type(value).__qualname__}>"
-        result[str(name)] = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        # A test may deliberately supply an unpaired UTF-16 surrogate. Preserve
+        # each code unit only in the hash input. The ledger still gets ASCII hex.
+        payload = encoded.encode("utf-8", errors="surrogatepass")
+        result[str(name)] = hashlib.sha256(payload).hexdigest()
     return result
 
 
@@ -64,8 +68,55 @@ def variant_id(parameters: dict[str, Any], *, nodeid: str = "") -> tuple[str, di
     return "default", {}
 
 
+AttemptKey = tuple[str, str, str, str] | str
+
+
+def attempt_coordinates(event: Mapping[str, Any]) -> tuple[str, str, str, str] | None:
+    """Keep full attempt identities distinct from free-form legacy test names."""
+    project = event.get("project_id")
+    case = event.get("case_id")
+    variant = event.get("variant_id")
+    attempt = event.get("attempt_id")
+    if project and case and variant and attempt:
+        return str(project), str(case), str(variant), str(attempt)
+    return None
+
+
 def proof_id(run_id: str, case_id: str, variant_id: str, attempt_id: str) -> str:
     return _digest("|".join((run_id, case_id, variant_id, attempt_id)), prefix="proof")
+
+
+PYTEST_PROOF_ERROR = "pytest proof ID does not match the recorded attempt"
+
+
+def invalid_pytest_proof(start: dict[str, Any], run_id: str, *, collected: bool) -> bool:
+    """Check pytest's binding without imposing its protocol on direct or legacy writers."""
+    if start.get("v") != EVIDENCE_SCHEMA or start.get("source_schema"):
+        return False
+    attempt = start.get("attempt_id")
+    worker = start.get("worker")
+    # A full pytest start also identifies the producer in a partial ledger.
+    pytest_source = "file" in start and "code" in start and "nodeid" in start
+    if not pytest_source and not collected:
+        return False
+    if not pytest_source and not (
+        isinstance(attempt, str)
+        and attempt.startswith(("attempt-controller-", "attempt-gw", f"attempt-{worker}-"))
+    ):
+        return False
+    case = start.get("case_id")
+    variant = start.get("variant_id")
+    return (
+        not run_id
+        or start.get("run_id") != run_id
+        or not isinstance(case, str)
+        or not case
+        or not isinstance(variant, str)
+        or not variant
+        or not isinstance(attempt, str)
+        or not attempt
+        or start.get("proof_id") != proof_id(run_id, case, variant, attempt)
+    )
 
 
 @dataclass(frozen=True)
@@ -97,15 +148,41 @@ def adapt_event(document: dict[str, Any]) -> dict[str, Any]:
     they are never inferred as verified evidence.
     """
 
-    event = dict(document)
+    return _adapt_parsed_event(document, wire=False)
+
+
+def _adapt_parsed_event(event: dict[str, Any], *, wire: bool = True) -> dict[str, Any]:
+    """Own decoded records. Copy caller data, which may already be normalized."""
+    if not isinstance(event, dict):
+        raise ValueError("ledger event must be a JSON object")
+    if not wire:
+        event = dict(event)
     schema = event.get("v")
     if schema == EVIDENCE_SCHEMA:
-        required = ("project_id", "run_id", "event_id")
-        missing = [field for field in required if not event.get(field)]
-        if missing:
+        # A normalized /1 event can be adapted again in memory. An on-disk
+        # /2 record cannot grant itself the legacy manifest exemption.
+        if wire and "source_schema" in event:
+            raise ValueError("source_schema is reserved for normalized legacy events")
+        project_id = event.get("project_id")
+        run_id = event.get("run_id")
+        event_id = event.get("event_id")
+        if not (project_id and run_id and event_id):
+            required = ("project_id", "run_id", "event_id")
+            missing = [field for field in required if not event.get(field)]
             raise ValueError("invalid testence/2 event; missing " + ", ".join(missing))
-        event.setdefault("run", event["run_id"])
+        if wire:
+            if not isinstance(project_id, str):
+                raise ValueError("invalid testence/2 event; project_id must be a string")
+            if not isinstance(run_id, str):
+                raise ValueError("invalid testence/2 event; run_id must be a string")
+            if not isinstance(event_id, str):
+                raise ValueError("invalid testence/2 event; event_id must be a string")
+            if type(event.get("seq")) is not int:
+                raise ValueError("invalid testence/2 event; seq must be an integer")
+        event.setdefault("run", run_id)
         return event
+    if not isinstance(schema, str):
+        raise ValueError("unsupported schema version: expected a string")
     if schema not in LEGACY_EVIDENCE_SCHEMAS:
         raise ValueError(f"unsupported schema version: {schema!r}")
 

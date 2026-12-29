@@ -272,6 +272,15 @@ browsers, not to an attached one, whose owner decides. The run fingerprint recor
 so results are compared only with runs that emulated the same. `viewport` still
 sets the page size and wins over the device's.
 
+Use `{"extra":{"emulation":{"device_scale_factor":2}}}` in `testence.json`
+for a high-density screen with the current user agent and touch settings.
+Numbers from 0.5 through 4 are supported, including fractional values.
+This overrides a device's default density when creating each context.
+A 390 × 844 CSS viewport at 2× produces a 780 × 1688 viewport PNG.
+Choose density before launch. On Chromium 151 a screenshot can undo
+a metrics override made later through a separate CDP session, changing
+both the image and the page's resolution-dependent CSS.
+
 ## Evidence capture policy
 
 Network bodies and screenshots are disabled unless the project opts in. Text evidence
@@ -331,7 +340,12 @@ Projects extend these rules in `testence.json`:
 
 - `keys` adds field names or name parts; `allow_keys` exempts a field that the rules
   would otherwise hide.
-- `url_params` adds query parameter names.
+- `url_params` adds names in URL queries and parameter-style fragments
+  such as `#ticket=…`. A single layer of percent encoding in a parameter
+  name is recognized. The URL parameter `invite` is hidden by default.
+  An ordinary data field called `invite` needs a `keys` rule. If the same
+  value appears without its field name, register the value before it can
+  reach evidence. Use separate controls for screenshots, video and traces.
 - `env` names environment variables whose values are replaced wherever they appear, in
   addition to the login and password variables. The values are never written.
 - `auto_env` (default `true`) also masks, without listing them, the values of
@@ -609,6 +623,14 @@ Shell is a separate build. Before adopting it for a suite, check the same
 reviewed plan, negative controls, permissions, session isolation and
 recordings. Keep visual baselines separate. The default remains `chromium`.
 
+For fully bound runs, compare each pair with
+`testence inspect runs/SECOND --compare-all runs/FIRST`. Verify known
+control failures even when the report shows no changes. In the
+[1,000-variant experiment](../audits/2026-12-23/playwright-diagnostics/scale.md)
+every variant opened a fresh page. For your own suite, measure the share
+of time spent creating pages and waiting for the application. The overall
+savings depend on that mix.
+
 For long scenarios on one page, measure immediate and delayed writes
 separately. An earlier UI confirmation can move the first independent
 read ahead of the write becoming visible. Run
@@ -618,3 +640,10 @@ process time. If `differences` includes `polling`, the counts or sequence
 of polls differ. Report both timings and the server load separately.
 Keep the UI assertion and the fresh state check even when the first
 read matches.
+
+With `--testence-browser-reuse`, compare each worker's first test and
+its subsequent tests separately. When each test opens a fresh context,
+`page.create` still contributes to every test. On a form with several
+buttons, also compare the sum of all click steps per test. A delay can
+shift from the first button to the second. See the [12- and 96-order
+runs on four workers](../audits/2026-12-27/ND-LAB-54/README.md).

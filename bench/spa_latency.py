@@ -40,12 +40,16 @@ SAVE = Target("role", "button", name="Save")
 PAGE = """<!doctype html><html><body><div id="root"></div><script>
 setTimeout(() => {
   root.innerHTML = '<input id="name" aria-label="Name"><output id="mirror"></output>'
-    + '<button id="save">Save</button>';
+    + '<button id="save">Save</button><output id="result"></output>';
   document.getElementById('name').addEventListener('input', event => {
     document.getElementById('mirror').textContent = event.target.value;
   });
-  document.getElementById('save').addEventListener('click', () => {
-    fetch('/api/save', {method: 'POST', body: document.getElementById('name').value});
+  document.getElementById('save').addEventListener('click', async () => {
+    const body = document.getElementById('name').value;
+    const response = await fetch('/api/save', {method: 'POST', body});
+    if (response.status === 201 && (await response.json()).saved === true) {
+      document.getElementById('result').textContent = 'Saved ' + body;
+    }
   });
 }, 20);
 setInterval(() => fetch('/api/pulse').catch(() => {}), 100);
@@ -71,8 +75,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length") or 0)
-        if length:
-            self.rfile.read(length)
+        self.server.posts.append((self.path, self.rfile.read(length)))
         payload = b'{"saved":true}'
         self.send_response(201)
         self.send_header("Content-Type", "application/json")
@@ -95,6 +98,7 @@ def timed(call) -> float:
 
 def main() -> None:
     server = LoopbackHTTPServer(("127.0.0.1", 0), Handler)
+    server.posts = []
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     host, port = server.server_address[:2]
@@ -134,10 +138,44 @@ def main() -> None:
             writer.close()
         mark = engine.net_mark()
         engine.click(SAVE)
-        response_ms = timed(
-            lambda: engine.wait_for_response("/api/save", method="POST", since=mark, timeout_ms=750)
-        )
+        started = time.perf_counter()
+        response = engine.wait_for_response("/api/save", method="POST", since=mark, timeout_ms=750)
+        response_ms = (time.perf_counter() - started) * 1000
         settle_ms = timed(lambda: engine.settle(750))
+        verification = time.perf_counter()
+        expected = f"public-fast-{ITERATIONS - 1}"
+        if (
+            response is None
+            or response.status != 201
+            or response.url != f"http://{host}:{port}/api/save"
+            or response.mocked
+            or response.failure is not None
+        ):
+            raise AssertionError("missing or invalid SPA save response")
+        engine.expect_text(Target("css", "#mirror"), expected)
+        result = Target("css", "#result")
+        engine.expect_visible(result)
+        engine.expect_text(result, f"Saved {expected}")
+        window = engine.network_log()[mark:]
+        writes = [r for r in window if r.method == "POST"]
+        pulses = sum(
+            r.method == "GET"
+            and r.url == f"http://{host}:{port}/api/pulse"
+            and r.status == 200
+            and not r.mocked
+            and r.failure is None
+            for r in window
+        )
+        if not pulses:
+            raise AssertionError("no completed background API poll in the measurement window")
+        if (
+            engine.network_incomplete_since(mark)
+            or len(writes) != 1
+            or writes[0] is not response
+            or server.posts != [("/api/save", expected.encode())]
+        ):
+            raise AssertionError("expected exactly one matching SPA save in the browser and server")
+        verification_ms = (time.perf_counter() - verification) * 1000
         result = {
             "scenario": "async SPA root + controlled input + API polling",
             "environment": {
@@ -153,6 +191,10 @@ def main() -> None:
             "actions_fast_fill_ms": distribution(public_fast),
             "mutation_response_ms": round(response_ms, 2),
             "settle_750_ms": round(settle_ms, 2),
+            "verification_ms": round(verification_ms, 2),
+            "mutation_status": response.status,
+            "server_writes": len(server.posts),
+            "background_reads": pulses,
             "note": "single-host diagnostic; compare before/after from the same environment",
         }
         print(json.dumps(result, indent=2))

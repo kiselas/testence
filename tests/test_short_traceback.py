@@ -14,13 +14,14 @@ import os
 import sys
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import _pytest
 import playwright
 import pytest
 
 import testence
-from testence.dsl.steps import StepFailed
+from testence.dsl.steps import Actions, StepFailed
 from testence.evidence import RUN_ID_ENV
 from testence.tracebacks import FULL_TRACE_ENV, FULL_TRACE_HINT, shorten
 from tests.mock_app import PASSWORD, MockApp
@@ -182,6 +183,16 @@ def test_through_a_helper(ex):
 
 def test_plain_assert(ex):
     assert 1 == 2  # THE-ASSERT-LINE
+
+
+def test_cleanup_after_another_failure(ex):
+    ex.goto("/app")
+    try:
+        with ex.step("outer"):
+            with ex.step("private " + "first"):
+                raise ValueError("private " + "detail")
+    finally:
+        ex.click(MISSING)  # CLEANUP-LINE
 """
 
 HELPERS = """
@@ -212,7 +223,7 @@ def test_a_failed_step_prints_the_test_line_first_and_the_ledger_keeps_it(tmp_pa
             timeout=300,
         )
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "3 failed" in result.stdout
+    assert "4 failed" in result.stdout
 
     direct = _section(result.stdout, "test_missing_button")
     lines = direct.splitlines()
@@ -222,6 +233,12 @@ def test_a_failed_step_prints_the_test_line_first_and_the_ledger_keeps_it(tmp_pa
     assert "playwright" not in direct.replace("Playwright", ""), direct
     assert STEP_MACHINERY not in direct, direct
     assert FULL_TRACE_HINT in direct
+    assert "Earlier failed step" not in direct
+
+    cleanup = _section(result.stdout, "test_cleanup_after_another_failure")
+    assert "CLEANUP-LINE" in cleanup and "waiting for get_by_role" in cleanup
+    assert "Earlier failed step: s3 (see step.end in run.jsonl)" in cleanup, cleanup
+    assert "private detail" not in cleanup and "private first" not in cleanup
 
     helper = _section(result.stdout, "test_through_a_helper")
     assert "THE-CALLER-LINE" in helper and "THE-HELPER-LINE" in helper, helper
@@ -242,6 +259,47 @@ def test_a_failed_step_prints_the_test_line_first_and_the_ledger_keeps_it(tmp_pa
     assert traces, ledger
     assert FULL_TRACE_HINT in traces[0]
     assert STEP_MACHINERY not in traces[0]
+    failures = [
+        row["step"]
+        for row in map(json.loads, ledger.splitlines())
+        if row["kind"] == "step.end"
+        and row["status"] == "fail"
+        and row.get("test", "").endswith("::test_cleanup_after_another_failure")
+    ]
+    assert failures == ["s3", "s2", "s4"]
+
+
+def test_nested_propagation_is_not_a_second_failure():
+    ex = Actions(Mock(), Mock(), "nested")
+    with pytest.raises(StepFailed) as outer, ex.step("outer"), ex.step("inside"):
+        raise ValueError("first")
+    assert outer.value.earlier_step is None
+    with pytest.raises(StepFailed) as cleanup, ex.step("cleanup"), ex.step("click"):
+        raise ValueError("second")
+    assert cleanup.value.earlier_step == 2
+    assert "first" not in str(cleanup.value)
+
+
+def test_soft_checks_do_not_supply_a_false_first_hard_failure():
+    ex = Actions(Mock(), Mock(), "soft")
+    with pytest.raises(StepFailed) as failure, ex.soft("checks"):
+        with ex.step("soft", check=True):
+            raise AssertionError("independent result")
+        with ex.step("hard"):
+            raise ValueError("action")
+    assert failure.value.earlier_step is None
+
+
+def test_cleanup_failure_inside_the_original_parent_keeps_the_earlier_step():
+    ex = Actions(Mock(), Mock(), "outer")
+    with pytest.raises(StepFailed) as outer, ex.step("parent"):
+        try:
+            with ex.step("original"):
+                raise ValueError("first")
+        finally:
+            with ex.step("cleanup"):
+                raise ValueError("second")
+    assert outer.value.earlier_step == 2
 
 
 def _find(doc: Any, key: str) -> Any:

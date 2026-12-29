@@ -7,7 +7,6 @@ thing that must not be verified by inspection.
 from __future__ import annotations
 
 import json
-import threading
 from http.server import BaseHTTPRequestHandler
 
 import pytest
@@ -429,11 +428,6 @@ def test_http_json_refuses_cross_origin_redirect_before_forwarding_credentials()
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-    sink = LoopbackHTTPServer(("127.0.0.1", 0), Sink)
-    sink_thread = threading.Thread(target=sink.serve_forever, daemon=True)
-    sink_thread.start()
-    sink_url = f"http://127.0.0.1:{sink.server_address[1]}/collect"
-
     class Source(BaseHTTPRequestHandler):
         def log_message(self, *_args):
             pass
@@ -444,24 +438,17 @@ def test_http_json_refuses_cross_origin_redirect_before_forwarding_credentials()
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-    source = LoopbackHTTPServer(("127.0.0.1", 0), Source)
-    source_thread = threading.Thread(target=source.serve_forever, daemon=True)
-    source_thread.start()
-    source_url = f"http://127.0.0.1:{source.server_address[1]}/redirect"
-
-    try:
-        with pytest.raises(UnsafeRequestTarget, match="cross-origin redirect"):
-            http_json(
-                "GET",
-                source_url,
-                headers={"Authorization": "Bearer canary", "Cookie": "session=canary"},
-            )
-        assert received == []
-    finally:
-        source.shutdown()
-        source.server_close()
-        sink.shutdown()
-        sink.server_close()
+    with LoopbackHTTPServer(("127.0.0.1", 0), Sink).serving_fixture() as sink:
+        sink_url = f"http://127.0.0.1:{sink.server_address[1]}/collect"
+        with LoopbackHTTPServer(("127.0.0.1", 0), Source).serving_fixture() as source:
+            source_url = f"http://127.0.0.1:{source.server_address[1]}/redirect"
+            with pytest.raises(UnsafeRequestTarget, match="cross-origin redirect"):
+                http_json(
+                    "GET",
+                    source_url,
+                    headers={"Authorization": "Bearer canary", "Cookie": "session=canary"},
+                )
+            assert received == []
 
 
 class _CookieEngine:

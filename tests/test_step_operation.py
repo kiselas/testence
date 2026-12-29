@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from testence.assurance import UI_CHECKS, clock_steps
 from testence.contracts import DocumentError, validate_document
 from testence.dsl import Actions
 from testence.dsl.steps import StepFailed
@@ -53,6 +54,31 @@ def test_primitive_completion_is_distinct_from_a_generic_click_intent(tmp_path):
 
 def _events(writer):
     return [json.loads(line) for line in writer.path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_all_bound_ui_methods_have_a_public_evidence_contract(tmp_path):
+    class FieldEngine(RecordingEngine):
+        def expect_visible_value(self, target, value):
+            self.calls.append((target, value))
+
+    writer = EvidenceWriter(tmp_path, worker="")
+    engine = FieldEngine()
+    ex = Actions(engine, writer, "bound")
+    field = Target("css", "#name")
+    ex.expect_value(field, "synthetic-field-value", claim_id="name", assertion_id="name.visible")
+    assert engine.calls == [(field, "synthetic-field-value")]
+    assert "synthetic-field-value" not in writer.path.read_text(encoding="utf-8")
+    steps = [e for e in _events(writer) if e["kind"] in {"step.start", "step.end"}]
+    assert [step["operation"]["dispatch"] for step in steps] == ["not_called", "returned"]
+    for step in steps:
+        assert step["operation"]["method"] == "expect_value"
+        validate_document(step, "evidence.schema.json")
+        for method in sorted(UI_CHECKS):
+            step["operation"].update(method=method, producer=f"testence.dsl.steps.Actions.{method}")
+            validate_document(step, "evidence.schema.json")
+        step["operation"]["method"] = "unreviewed"
+        with pytest.raises(DocumentError):
+            validate_document(step, "evidence.schema.json")
 
 
 @pytest.mark.parametrize("action", ["click", "fill"])
@@ -183,3 +209,197 @@ def test_interrupted_call_has_no_completion_claim(tmp_path):
     assert [event["kind"] for event in events] == ["step.start"]
     assert events[0]["operation"]["dispatch"] == "not_called"
     assert engine.calls == ["invoked"]  # start alone cannot describe subsequent dispatch
+
+
+class ClockEngine(RecordingEngine):
+    def capabilities(self):
+        return {Capability.DOM, Capability.CLOCK}
+
+    def clock_install(self, value):
+        self.calls.append(value)
+
+    def clock_run_for(self, ticks):
+        if ticks == "bad":
+            raise RuntimeError("invalid duration")
+        self.calls.append(ticks)
+
+    clock_pause_at = clock_set_fixed_time = clock_install
+
+    def clock_resume(self):
+        self.calls.append(None)
+
+
+def test_explicit_context_recording_starts_at_call_and_follows_identity(tmp_path):
+    class EqualEngine(ClockEngine):
+        def __eq__(self, other):
+            return True
+
+    writer = EvidenceWriter(tmp_path, worker="")
+    primary = EqualEngine()
+    ex = Actions(primary, writer, "switch")
+    target = Target("css", "#submit")
+    ex.click(target)
+    first = ex.record_browser_context()
+    assert first and first == ex.record_browser_context()
+    ex.click(target)
+    ex.engine = EqualEngine()
+    ex.fill(target, "synthetic-input")
+    second = ex.record_browser_context()
+    assert second and second != first
+    ex.clock.run_for(0)
+    ex.engine = primary
+    ex.click(target)
+    assert ex.record_browser_context() == first
+    events = _events(writer)
+    assert all("browser_context" not in e["operation"] for e in events[:2])
+    assert [e["operation"]["browser_context"] for e in events[2:]] == (
+        [first] * 2 + [second] * 4 + [first] * 2
+    )
+    for event in events:
+        validate_document(event, "evidence.schema.json")
+    assert "synthetic-input" not in writer.path.read_text(encoding="utf-8")
+    assert Actions(primary, writer, "new").record_browser_context() not in {first, second}
+
+
+def test_clock_context_is_per_engine_and_never_records_arbitrary_moments(tmp_path):
+    writer = EvidenceWriter(tmp_path, worker="")
+    primary = ClockEngine()
+    ex = Actions(primary, writer, "clock")
+    ex.clock.install("private date", intent="set up")
+    ex.engine = ClockEngine()
+    ex.clock.set_fixed_time("another date", intent="freeze")
+    ex.clock.pause_at("pause date", intent="pause")
+    ex.clock.resume()
+    ex.engine = primary
+    ex.clock.run_for(0)
+    events = _events(writer)
+    for event in events:
+        validate_document(event, "evidence.schema.json")
+    assert "date" not in json.dumps([e["operation"] for e in events])
+    assert primary.calls == ["private date", 0]
+    calls = [e["operation"] for e in clock_steps(events)]
+    assert calls[0]["preset"] is True
+    assert calls[-1]["ticks"] == 0
+    first, second, pause, resume, back = [c["browser_context"] for c in calls]
+    assert first == back != second == pause == resume
+    events[-1]["operation"]["ticks"] = True
+    with pytest.raises(DocumentError):
+        validate_document(events[-1], "evidence.schema.json")
+
+
+def test_clock_dispatch_failure_has_no_success_record(tmp_path):
+    writer = EvidenceWriter(tmp_path, worker="")
+    ex = Actions(ClockEngine(), writer, "clock")
+    with pytest.raises(StepFailed):
+        ex.clock.run_for("bad", intent="advance")
+    events = _events(writer)
+    assert events[-1]["operation"]["dispatch"] == "raised"
+    assert "ticks" not in events[-1]["operation"]
+    with pytest.raises(ValueError, match="did not complete"):
+        clock_steps(events)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "start",
+        "end",
+        "duplicate",
+        "interrupted",
+        "mixed",
+        "attempt",
+        "dispatch",
+        "ticks",
+        "method",
+        "engine",
+        "extra",
+        "context",
+    ],
+)
+def test_clock_review_rejects_damaged_steps(tmp_path, damage):
+    writer = EvidenceWriter(tmp_path, worker="")
+    ex = Actions(ClockEngine(), writer, "clock")
+    with ex.step("advance"):
+        pass
+    assert not clock_steps(_events(writer))
+    ex.clock.run_for(60000, intent="advance")
+    events = _events(writer)[-2:]
+    assert len(clock_steps(events)) == 1
+    if damage == "start":
+        events.pop(0)
+    elif damage == "end":
+        events.pop()
+    elif damage == "duplicate":
+        events.extend(events[:])
+    elif damage == "interrupted":
+        events.insert(1, {"kind": "test.end"})
+    elif damage == "mixed":
+        events.extend({**e, "step": "s7", "test": "other"} for e in events[:])
+    elif damage == "attempt":
+        events[-1]["attempt_id"] = "other"
+    elif damage == "dispatch":
+        events[-1]["operation"]["dispatch"] = "raised"
+    else:
+        patch = {
+            "ticks": {"ticks": True},
+            "method": {"method": "clock_fast_forward"},
+            "engine": {"engine_type": ""},
+            "extra": {"preset": False},
+            "context": {"browser_context": ""},
+        }[damage]
+        for event in events:
+            event["operation"].update(patch)
+    with pytest.raises(ValueError):
+        clock_steps(events)
+
+
+@pytest.mark.parametrize("case", ["select", "clear", "capability", "lookup", "raised"])
+def test_upload_contract_and_private_paths(tmp_path, case):
+    class Picker(RecordingEngine):
+        def capabilities(self):
+            return {Capability.DOM} if case == "capability" else {Capability.DOM, Capability.FILES}
+
+        def __getattribute__(self, name):
+            if name == "upload" and case == "lookup":
+                raise RuntimeError("no chooser")
+            return super().__getattribute__(name)
+
+        def upload(self, target, paths):
+            self.calls.append((target, paths))
+            if case == "raised":
+                raise FileNotFoundError(paths[0])
+
+        def element_fingerprint(self, target):
+            return {"text": "private-file.txt"}
+
+    writer = EvidenceWriter(tmp_path, worker="")
+    picker = Picker()
+    actions = Actions(picker, writer, "test_picker")
+    target = Target("testid", "picker")
+    paths = [] if case == "clear" else [str(tmp_path / "private-file.txt")]
+    if case in ("select", "clear"):
+        actions.upload(target, paths)
+    else:
+        with pytest.raises(UnsupportedCapability if case == "capability" else StepFailed) as exc:
+            actions.upload(target, paths)
+        assert "private-file" not in str(exc.value)
+        if case == "raised":
+            assert "FileNotFoundError" in str(exc.value)
+    assert "private-file" not in writer.path.read_text(encoding="utf-8")
+    start, end = _events(writer)
+    called = case not in ("capability", "lookup")
+    assert picker.calls == ([(target, paths)] if called else [])
+    assert start["operation"]["dispatch"] == "not_called"
+    assert end["operation"]["dispatch"] == (
+        "raised" if case == "raised" else "returned" if called else "not_called"
+    )
+    for edge in (start, end):
+        assert edge["operation"]["has_paths"] is bool(paths)
+        validate_document(edge, "evidence.schema.json")
+        edge["operation"]["method"] = "click"
+        with pytest.raises(DocumentError):
+            validate_document(edge, "evidence.schema.json")
+        edge["operation"]["method"] = "upload"
+        del edge["operation"]["has_paths"]
+        with pytest.raises(DocumentError):
+            validate_document(edge, "evidence.schema.json")

@@ -332,7 +332,7 @@ environment and failure criteria is deliberately not treated as a product claim.
 
 ## Project status
 
-**0.1.0 supports stable pytest replay with isolated Chromium**, including
+**The stable core supports pytest replay with isolated Chromium**, including
 local evidence, reviewed UI checks and CI assurance. Allure and TestOps integrations
 remain experimental. External adoption and performance at a specific scale have
 no guarantee. See the [support policy](https://github.com/kiselas/testence/blob/main/SUPPORT.md),

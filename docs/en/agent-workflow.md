@@ -180,7 +180,62 @@ testence plan validate specs/checkout-discount.md --json
 testence plan prepare specs/checkout-discount.md --project . --json
 ```
 
-Run `plan prepare` before opening a browser; `--profile <name>` selects a profile that
+To catch missing prerequisites while the stand is offline, add
+`--check-bindings .` to `plan validate`. Replace the dot with the project
+directory and pass `--profile <name>` when needed. This checks project
+identity and requires a nonempty list of known check IDs per scenario,
+even for a relaxed project. Exit 2 indicates invalid input. A successful
+JSON summary includes `bindings_valid: true`. No probes or fixes run.
+This cannot establish that the chosen checks are sufficient or that the
+target is ready. Strict preparation blocks empty lists as well as missing
+mappings. Add actual prerequisites before continuing.
+
+To detect a removed check even when other checks remain, record the
+minimum required IDs for each scenario in the reviewed plan. For example,
+the following fragment belongs to a plan with two scenarios.
+
+```json
+{
+  "x-testence-readiness": {
+    "checkout": ["login", "cart"],
+    "browse": ["login", "catalog"]
+  }
+}
+```
+
+When present, the section must list every scenario in this plan exactly
+once with a nonempty array of distinct IDs. Both
+`plan validate PLAN --check-bindings .` and `plan prepare PLAN`
+require those IDs in the selected profile's explicit scenario mappings,
+including on relaxed projects. Missing IDs cause exit 2 before any probe
+or fix. Additional checks still run. The order of IDs is immaterial.
+To detect changes under an existing ID, generate a draft offline.
+
+```bash
+testence plan validate PLAN --check-bindings . --draft-readiness --json
+```
+
+Check the definitions against the intended prerequisites before copying
+both fields of `readiness_draft` into the plan. If the plan already
+specifies the minimum IDs, only those checks are included. Otherwise
+the draft uses the current mappings for this plan. Keep IDs public.
+The draft contains IDs and digests, with no request URLs, expected
+values or environment contents. Use synthetic values. Hashing is not
+a way to protect low-entropy secrets.
+
+`x-testence-readiness-digests` must cover every required ID exactly.
+Relative targets can move to a new profile host with the same base path.
+The effective HTTP route, query, accepted statuses, request timeouts,
+JSON pointer, expected value and any fix recipe are covered. An absolute
+URL binds its host too. Variable names and file paths are covered.
+The data behind them still requires fresh checks. Extra project checks
+continue to run, outside the minimum. Review profile origins, TLS
+settings and any redirects separately. A conflicting definition blocks
+even a new draft. Review proposed changes separately and protect the
+approved plan digest. Older readers may ignore extensions. Use S8-266
+for ID lists and S8-268 for definitions.
+
+Run `plan prepare` before opening a browser. `--profile <name>` selects a profile that
 `testence.json` declares under `profiles` ([configuration](configuration.md)). The
 `readiness` object
 maps scenarios to reusable `env`, project-relative `file`, and read-only `http` checks,
@@ -190,6 +245,95 @@ prerequisite once, and reports per-scenario blockers plus phase timings. Exit 3 
 result is valid but one or more scenarios are blocked; exit 2 means the plan or readiness
 configuration is invalid. Do not author a blocked scenario and turn its missing fixture
 or oracle into a skip.
+
+For many plan files, the [single-process example](../audits/2026-12-19/serial-readiness/README.md)
+calls the same validation and readiness functions in a loop and saves both
+reports per file. Start a new process for each environment. Keep each plan's
+checks fresh even when the previous plan used the same target.
+
+For **independent read-only GETs**, `testence plan prepare plan.md --http-workers 2`
+allows up to two concurrent probes within each group of adjacent HTTP checks.
+Python callers can pass `http_workers=2` to `prepare_plan`. Results stay in
+declaration order. File and environment checks run between finished groups.
+Use the default of one worker for order-sensitive checks, rate-limited services
+and `--apply-fixes`. Worker count only affects preparation. Every plan still
+reads each prerequisite afresh. With overlap, compare wall time using
+`timings.checks_ms` instead of summing individual durations.
+
+To compare a JSON fixture with `equals`, supply a `json_pointer`. Use
+`""` for the whole document or `"/rows/0/ready"` for the first row's flag.
+An array index must be a nonnegative decimal integer without leading zeros.
+JSON booleans are distinct from numbers even inside arrays and objects.
+Use UTF-8 JSON with unique keys. Specify exactly one HTTP target
+(`path` or `url`). An environment check must name at least one variable.
+
+A 200 from a login page after a redirect no longer establishes readiness.
+Without `redirects`, the regular urllib path may follow a redirect before
+the check rejects the answer. To stop before following **any** redirect,
+set `"redirects": []`. If a route is expected to move, specify every
+required hop in order. For example, this check requires a single 307
+and then a 200 with a JSON boolean at `/ready`.
+
+```json
+{
+  "id": "cart",
+  "type": "http",
+  "path": "/cart",
+  "redirects": [{"status": 307, "target": "/cart/?scope=example"}],
+  "status": 200,
+  "json_pointer": "/ready",
+  "equals": true
+}
+```
+
+Each target is an origin-relative path starting with a single slash,
+including the exact query string. Encode non-ASCII characters. No fragments,
+repeated targets or changes of origin. Up to ten hops with codes 301, 302,
+303, 307 and 308 are supported. A missing, extra or different hop fails.
+The terminal response must still meet the original status and body checks.
+A direct 200 alone does not establish which content was returned.
+
+An explicit list uses a dedicated opener that checks each hop before
+following it. Review the proxy and TLS configuration separately if you rely
+on an application-installed opener. Update reviewed readiness digests
+after reviewing a change to the list. Plans using this option require S8-270.
+
+For an already started local service, an HTTP check can set a separate
+TCP connection limit in milliseconds, for example
+`{"id":"local","type":"http","url":"http://127.0.0.1:8000/health","connect_timeout_ms":500,"timeout_ms":5000}`.
+Use a numeric loopback address. The integer must be between 100 and the
+check's effective `timeout_ms` inclusive. Only the initial direct TCP
+connection uses this limit. TLS, reads, proxy connections and redirects
+retain the regular timeout. Every check still makes its own attempt.
+A busy listener can miss a short deadline and block the scenario. Leave
+the option unset when startup may overlap preparation or when relying on
+an application-installed urllib opener. A limited check builds its own opener.
+
+For a suite of plans with a reviewed dependency inventory, a Python
+caller can opt into per-plan HTTP selection. The CLI and calls without
+`scope` still probe the full project.
+
+```python
+from testence.readiness import ReadinessScope, prepare_plan
+
+scope = ReadinessScope(common=("login",), scenario_http=("cart", "catalog"))
+report = prepare_plan("specs/checkout.md", ".", scope=scope)
+```
+
+This example assumes exactly three checks. Map checkout to cart and
+browse to catalog in the project configuration. A checkout-only plan
+then reads cart and login afresh. A failed login blocks every scenario.
+Each report lists the actual checks and the effective dependencies per
+scenario. Archive the reviewed inventory with the batch and compare
+receipts against both the current plans and that inventory.
+
+Classify every check once. Include all environment and file checks
+and shared services in the nonempty common group. Only put independent
+read-only HTTP probes in the scenario group. Every such probe must be
+mapped. Empty or missing mappings, relaxed mapping rules and fix recipes
+are incompatible with this mode. Check coverage across the suite and keep
+full preparation for diagnostics of unrelated routes. A plan cannot
+detect an outage on a route it has no reason to visit.
 
 A readiness check may define `fix: {"argv": [...], "cwd": ".", "timeout_ms": 120000}`.
 After the blocked report has been reviewed and the project-owned recipe is authorized,
@@ -249,7 +393,142 @@ from it; an agent can be invoked later only when judgment is useful.
 
 This separation is what makes the economics predictable and the result reproducible.
 
+### Simultaneous checks in one row
+
+Use the experimental `expect_together` when a status and a button must
+agree at the same instant. Separate checks can each pass on a different
+render. In one claim declare three required UI assertions with IDs
+`status`, `caption` and `available` and expected values `Ready`, `Use`
+and `enabled`. In `x-testence-ui` give each assertion `"together": "offer"`,
+its own target from `Target.describe()` and the approved click action.
+Use `expect_text` for the first two checks and `expect_enabled` for the last.
+See the [complete plan](../../tests/test_ui_together.py) in `plan_doc`.
+
+```python
+from testence.engine import Target
+
+row = Target("testid", "reward")
+button = Target("css", "button", within=row)
+fields = {
+    "status": Target("css", ".state", within=row),
+    "caption": button,
+    "available": button,
+}
+ex.click(Target("testid", "issue"))
+ex.expect_together("offer", fields, timeout_ms=3000)
+```
+
+Supply all 2–8 IDs. Use one shared parent, exact targets without positions
+and simple CSS tags, classes or IDs. Every match must be unique. For a button
+with a caption and state, its visible text and accessible name must both
+match. Use `expect_disabled` for a disabled button. The group has one deadline,
+one row fingerprint and separate outcomes for each assertion. No complete
+sample means inconclusive evidence. The action check distinguishes engine
+instances within one Actions object. Use distinct engines for distinct users.
+Keep any independent read required by the plan.
+
+### Check a heading and a single list entry together
+
+For a page that must show exactly one entry after a transition, bind
+the count as well as the text. In [the example plan](../../tests/test_ui_list.py)
+each field in the same claim requires the Back action and has
+`"together": "listing"`. Use one `expect_count` with the literal
+`"expected": "1"` and exact `expect_text` rules for the other fields.
+
+```python
+from testence.engine import Target
+
+row = "section.list article.entry"
+fields = {
+    "heading": Target("css", "main h1"),
+    "count": Target("css", row),
+    "name": Target("css", row + " a"),
+    "state": Target("css", row + " p"),
+    "amount": Target("css", row + " strong"),
+}
+ex.click(Target("testid", "back"))
+ex.expect_together("listing", fields, timeout_ms=10000)
+```
+
+Use CSS paths relative to the current document or frame. Separate simple
+selectors with a single space. At least one text selector must extend
+the counted selector. The outgoing page may have several entries.
+The final sample must have exactly one match, including hidden copies,
+and the entry must be visible. Never merge fields from different samples.
+Leave other counts, button state checks and independent reads separate.
+Standalone `ex.expect_count` keeps its existing behavior.
+
+### Check headings on the same screen
+
+When the plan requires two to eight headings to be visible together,
+give each a required UI assertion in the same claim. In `x-testence-ui`
+give them the same `together` ID, `check` set to `expect_text`, and the
+exact target description returned by `Target.describe()`. Each plan
+value must be both the accessible name and the rendered text. For example,
+use `role='heading' name='Forest Cafe'` with expected value `Forest Cafe`.
+Keep the approved action on each rule as in [the example](../../tests/test_ui_headings.py).
+
+```python
+from testence.engine import Target
+
+ex.click(Target("testid", "open"))
+ex.expect_together("page", {
+    "venue": Target("role", "heading", name="Forest Cafe"),
+    "dish": Target("role", "heading", name="Mushroom soup"),
+}, timeout_ms=10000)
+```
+
+All headings must have distinct names in the current document or frame.
+Playwright resolves each role before Testence checks visible text. Two
+matching roles are ambiguous even if one displays the wrong text. Elements
+excluded from the accessibility tree by the role locator cannot establish
+a match. Changes between two different screens still need separate checks.
+Keep any independent navigation or server check.
+
+### Network diagnostics for multiple roles
+
+Use one collector per test. Here `operator` and `guest` are Actions objects
+with separate Playwright contexts. Leave each watch before stopping that engine.
+Keep the UI checks and independent reads in the test.
+
+```python
+from testence.signals import NetworkSignals
+
+signals = NetworkSignals({origin + "/api/events": "events"})
+try:
+    with signals.watch("operator", operator.engine), signals.watch("guest", guest.engine):
+        with signals.step(operator, "send"):
+            send_and_check_visible_result(operator)
+        with signals.step(guest, "send"):
+            send_and_check_visible_result(guest)
+finally:
+    summary = signals.report()
+```
+
+Supply static labels only. The optional report contains no URLs, query strings,
+body text or error messages. Match exact absolute routes without query or fragment.
+The engine's API filter still applies. Unknown routes and starts outside a step
+have null labels. Step names describe when Playwright reported a request start.
+Background work can overlap a step. Keep expected HTTP errors visible as well.
+
+Playwright reads the buffer once on exit. For equal timestamps, the position
+in the log decides which requests belong to the watch and each step.
+Adapters without `net_mark` also read the log length at each boundary.
+Never reset taps during a watch.
+A pending request can still finish later. Positive `limit_hits` include discarded
+bodies since the last reset. Null means the engine cannot supply this count.
+On snapshot failure, `capture_error` is true and `issues` is null. A clean
+summary alone proves neither that a request happened nor that the UI succeeded.
+See the [paired Chromium experiment](../audits/2026-12-23/loyalty/signals.md).
+
 ## 6. Judge from evidence
+
+With the pytest `ex` fixture, `test.waits` and `testence timing` include
+Playwright calls in steps entered on a secondary engine of the same
+`Actions` instance. Primary and secondary engines keep independent local
+ledgers. Secondary setup and calls outside those steps stay out of this
+total. Their absence from older summaries cannot tell you whether an
+interaction happened. Use the bound action and result events for that.
 
 On failure, the agent receives the smallest redacted pack that can support a decision and
 fills in its `verdict.template.json`. The verdict contract is:

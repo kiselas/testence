@@ -86,6 +86,19 @@ path only, and only when `bench/kernels.py` says a threshold was crossed.
 5. The lifecycle hook emits canonical `test.end` status after teardown. Readers
    reconcile missing terminals and unstarted selected cases before export.
 
+### Candidate scans on failure
+
+When a failed target has a baseline and permits a repair suggestion,
+`test.end.failure_capture.candidate_scan` records the scan outcome. A
+`complete` scan includes `candidate_count`, the number of addressable
+rows returned, including duplicates. A count of zero can support a
+missing-element hint. The Playwright scan stops at the 2,001st matching
+node with a layout box. The statuses `limit`, `invalid` and `error` suppress
+the suggestion. A failed scorer sets `candidate_ranking` to `error` or
+`invalid`. Unconfirmed uniqueness marks the suggestion as ambiguous.
+A missing scan field gives no information about the scan.
+The test result stays unchanged.
+
 ## Modes
 
 | mode | how | use |

@@ -3,12 +3,15 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import Any
+from unittest.mock import create_autospec
 
 import pytest
 
 import testence.oracle as oracle_module
 from testence.api import ApiClient, Response
 from testence.engine import NetRecord
+from testence.evidence import EvidenceWriter
 from testence.oracle import (
     ExpectedState,
     OracleFailed,
@@ -98,10 +101,59 @@ def test_wrong_binding_is_a_decisive_failed_oracle(actual, reason):
     "binding,path", [("entity_id", "id"), ("correlation_id", "correlation_id")]
 )
 def test_boolean_cannot_impersonate_a_numeric_binding(binding, path):
-    expected = ExpectedState("bound entity", lambda body: True, **{binding: 1})
+    bindings: dict[str, Any] = {binding: 1}
+    expected = ExpectedState("bound entity", lambda body: True, **bindings)
     observed = observe_expected_state(lambda: _response({path: True}), expected, deadline_ms=0)
     assert observed.outcome == "failed"
     assert "binding" in observed.reason
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"state":"draft","state":"saved"}',
+        '{"state":"saved","state":"draft"}',
+        r'{"state":"draft","st\u0061te":"saved"}',
+        '{"state":"saved","audit":[{"private":1,"private":2}]}',
+        '{"state":"saved","private":NaN}',
+        '{"state":"saved","private":-Infinity}',
+        '{"state":"saved","private":1e999}',
+    ],
+)
+def test_ambiguous_evidence_is_inconclusive_before_evaluation(body):
+    calls = []
+    observed = observe_expected_state(
+        lambda: _response(body),
+        ExpectedState("saved", lambda value: calls.append(value) is None),
+        deadline_ms=0,
+    )
+    assert observed.outcome == "inconclusive"
+    assert observed.actual is None
+    assert "JSON" in observed.reason and "private" not in observed.reason
+    assert not calls
+
+
+def test_overflow_cannot_prove_minimum_revision():
+    observed = observe_expected_state(
+        lambda: _response('{"state":"saved","revision":1e999}'),
+        ExpectedState.fields("saved", {"state": "saved"}, minimum_revision=2),
+        deadline_ms=0,
+    )
+    assert observed.outcome == "inconclusive"
+
+
+def test_ambiguous_read_breaks_a_stability_window(clock):
+    clock()
+    valid = _response('{"value":2.5,"items":[{"id":1},{"id":2}]}')
+    responses = iter([valid, _response('{"value":0,"value":2.5}')])
+    observed = observe_expected_state(
+        lambda: next(responses, valid),
+        ExpectedState.fields("saved", {"value": 2.5}, stability_ms=10),
+        deadline_ms=25,
+        poll_ms=5,
+    )
+    assert observed.outcome == "passed"
+    assert observed.attempts == 5
 
 
 def test_boolean_revision_cannot_prove_numeric_freshness():
@@ -168,6 +220,50 @@ def test_success_timing_includes_final_predicate_without_moving_sample(clock, st
     assert observed.outcome == "passed"
     assert observed.attempts == (3 if stability_ms else 1)
     assert observed.elapsed_ms == pytest.approx((sampled[-1] + 0.003) * 1000)
+    if stability_ms:
+        assert observed.stable_ms == pytest.approx((sampled[-1] - sampled[0]) * 1000)
+        assert observed.stable_reads == 3
+    else:
+        assert observed.stable_reads == observed.stable_ms == 0
+
+
+@pytest.mark.parametrize("stop", ["rollback", "transport", "broken-predicate"])
+def test_stability_metrics_restart_after_a_gap(clock, stop):
+    clock()
+    reads = 0
+
+    def read():
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            if stop == "transport":
+                raise TimeoutError
+            if stop == "broken-predicate":
+                return _response({"other": True})
+            return _response({"saved": False})
+        return _response({"saved": True})
+
+    writer = create_autospec(EvidenceWriter, instance=True)
+    result = verify_expected_state(
+        writer,
+        "case",
+        "saved",
+        read,
+        ExpectedState("saved", lambda body: body["saved"], stability_ms=10),
+        deadline_ms=30,
+        poll_ms=5,
+    )
+    assert result.attempts == 5
+    assert result.stable_reads == 3
+    assert result.stable_ms == pytest.approx(10)
+    detail = next(
+        call.kwargs["observation"]
+        for call in writer.emit.call_args_list
+        if call.args == ("oracle",)
+    )
+    assert detail["elapsed_ms"] == 20
+    assert detail["stable_reads"] == 3
+    assert detail["stable_ms"] == pytest.approx(10)
 
 
 @pytest.mark.parametrize(("overshoot_ms", "attempts"), [(0, 5), (20, 2)])
@@ -246,6 +342,75 @@ def test_window_needs_a_read_between_its_first_and_last(clock):
 
     assert observed.outcome == "passed"
     assert observed.attempts == 3
+
+
+@pytest.mark.parametrize("origin", [0.0, 0.125, 1234567.89, 100000000.0])
+def test_last_pause_ends_at_the_window_after_a_middle_sample(clock, origin):
+    virtual = clock()
+    virtual.now = origin
+    reads = []
+
+    def read():
+        reads.append((virtual.now - origin) * 1000)
+        return _response(_state())
+
+    result = observe_expected_state(read, _expected(stability_ms=180), deadline_ms=300, poll_ms=40)
+    assert result.outcome == "passed"
+    assert result.attempts == result.stable_reads == 6
+    assert reads == pytest.approx([0, 40, 80, 120, 160, 180], abs=0.001)
+    assert result.stable_ms >= 180
+
+
+def test_window_counts_read_time_without_dropping_the_last_read(clock):
+    virtual = clock()
+    reads = []
+
+    def read():
+        reads.append(virtual.now * 1000)
+        virtual.now += 0.010
+        return _response(_state())
+
+    result = observe_expected_state(read, _expected(stability_ms=75), deadline_ms=120, poll_ms=40)
+    assert reads == pytest.approx([0, 50, 85])
+    assert result.outcome == "passed"
+    assert result.stable_ms == pytest.approx(85)
+    assert result.elapsed_ms == pytest.approx(95)
+
+
+@pytest.mark.parametrize("last", ["rollback", "unavailable", "late"])
+def test_closing_read_must_still_match_inside_the_deadline(clock, last):
+    virtual = clock()
+    reads = []
+
+    def read():
+        reads.append(virtual.now * 1000)
+        if len(reads) >= 3:
+            if last == "rollback":
+                return _response(_state(state="rolled-back"))
+            if last == "unavailable":
+                raise TimeoutError
+            virtual.now += 0.025
+        return _response(_state())
+
+    result = observe_expected_state(read, _expected(stability_ms=75), deadline_ms=90, poll_ms=40)
+    assert reads[:3] == pytest.approx([0, 40, 75])
+    assert result.outcome == ("failed" if last == "rollback" else "inconclusive")
+    assert result.stable_reads == result.stable_ms == 0
+
+
+def test_a_mismatch_moves_the_entire_window_to_the_next_match(clock):
+    virtual = clock()
+    reads = []
+
+    def read():
+        reads.append(virtual.now * 1000)
+        return _response(_state(revision=1 if len(reads) == 3 else 2))
+
+    result = observe_expected_state(read, _expected(stability_ms=75), deadline_ms=225, poll_ms=40)
+    assert reads == pytest.approx([0, 40, 75, 115, 155, 190])
+    assert result.outcome == "passed"
+    assert result.attempts == 6 and result.stable_reads == 3
+    assert result.stable_ms >= 75
 
 
 def test_point_in_time_state_read_after_the_deadline_still_passes(clock):
@@ -328,16 +493,8 @@ def test_request_expectation_rejects_ambiguous_identity(kwargs):
         RequestExpectation(**kwargs)
 
 
-class WriterProbe:
-    def __init__(self):
-        self.events = []
-
-    def emit(self, kind, **document):
-        self.events.append((kind, document))
-
-
 def test_verify_expected_state_emits_typed_inconclusive_assertion():
-    writer = WriterProbe()
+    writer = create_autospec(EvidenceWriter, instance=True)
 
     with pytest.raises(OracleInconclusive, match="inconclusive"):
         verify_expected_state(
@@ -351,13 +508,15 @@ def test_verify_expected_state_emits_typed_inconclusive_assertion():
             claim_id="widget.persisted",
         )
 
-    assertion = next(document for kind, document in writer.events if kind == "assertion")
+    assertion = next(
+        call.kwargs for call in writer.emit.call_args_list if call.args == ("assertion",)
+    )
     assert assertion["outcome"] == "inconclusive"
     assert assertion["assertion_id"] == "assert.widget.persisted"
 
 
 def test_broken_expected_predicate_is_inconclusive_not_a_product_violation():
-    expected = ExpectedState("broken predicate", lambda _body: 1 / 0)
+    expected = ExpectedState("broken predicate", lambda _body: bool(1 / 0))
 
     observed = observe_expected_state(
         lambda: _response({"state": "saved"}), expected, deadline_ms=0
@@ -387,7 +546,7 @@ class EngineProbe:
 class ActionsProbe:
     def __init__(self, records):
         self.engine = EngineProbe(records)
-        self.writer = WriterProbe()
+        self.writer = create_autospec(EvidenceWriter, instance=True)
         self.test_id = "case"
         self.clicks = 0
 
@@ -406,6 +565,192 @@ def _mutation(correlation="run-7"):
         request_body=json.dumps({"correlation_id": correlation}),
         response_body='{"id":"widget-42"}',
     )
+
+
+@pytest.mark.parametrize(
+    "binding,valid,ambiguous",
+    [
+        (
+            {"graphql_operation": "Save"},
+            '{"operationName":"Save"}',
+            r'{"operationName":"Preview","operation\u004eame":"Save"}',
+        ),
+        (
+            {"graphql_operation": "Save"},
+            '{"operationName":"Save"}',
+            '{"operationName":"Save","operationName":"Preview"}',
+        ),
+        (
+            {"correlation_id": "run-7"},
+            '{"id":"run-7"}',
+            '{"data":[{"id":"run-7","id":"other"}]}',
+        ),
+        (
+            {"correlation_id": "run-7"},
+            '{"id":"run-7"}',
+            '{"id":"run-7","revision":Infinity}',
+        ),
+    ],
+)
+@pytest.mark.parametrize("with_valid", [False, True])
+def test_ambiguous_candidate_cannot_prove_or_hide_a_save(binding, valid, ambiguous, with_valid):
+    request = RequestExpectation("/api/widgets", "POST", **binding)
+    good, bad = _mutation(), _mutation()
+    good.request_body, bad.request_body = valid, ambiguous
+    actions = ActionsProbe([good, bad] if with_valid else [bad])
+    reads = []
+
+    def read():
+        reads.append(True)
+        return _response(_state())
+
+    with pytest.raises(OracleInconclusive, match="ambiguous"):
+        save_and_verify_state(
+            actions,
+            SimpleNamespace(),
+            name="widget",
+            request=request,
+            read=read,
+            expected=_expected(),
+            deadline_ms=0,
+            claim_id="widget",
+            assertion_id="persisted",
+        )
+
+    assert not request.matches(bad)
+    assert actions.clicks == 1 and not reads
+    oracle, assertion = [call.kwargs for call in actions.writer.emit.call_args_list]
+    assert oracle["operation"]["matching_requests"] == int(with_valid)
+    assert oracle["operation"]["ambiguous_requests"] == 1
+    assert oracle["observation"]["attempts"] == 0
+    assert assertion["outcome"] == "inconclusive" and assertion["assertion_id"] == "persisted"
+
+
+@pytest.mark.parametrize("logged", [False, True])
+def test_completed_response_must_agree_with_the_post_click_log(logged):
+    actions = ActionsProbe([_mutation()])
+    different = _mutation()
+    different.response_body = '{"id":"other"}'
+    actions.engine.network_log = lambda: [different] if logged else []
+
+    with pytest.raises(OracleInconclusive, match="capture log"):
+        save_and_verify_state(
+            actions,
+            SimpleNamespace(),
+            name="widget",
+            request=RequestExpectation("/api/widgets", "POST"),
+            read=lambda: pytest.fail("unbound mutation must not read state"),
+            expected=_expected(),
+            deadline_ms=0,
+        )
+    assert actions.clicks == 1
+
+
+def test_binding_checks_respect_route_and_graphql_scope_before_correlation():
+    request = RequestExpectation(
+        "/graphql", "POST", graphql_operation="Save", correlation_id="run-7"
+    )
+    record = _mutation()
+    record.url = "https://app.example/graphql?cid=run-7"
+    record.request_body = '{"operationName":"Preview"}'
+    assert not request.matches(record)
+    record.request_body = '{"operationName":"Save"}'
+    assert request.matches(record)
+    record.url = "https://app.example/graphql"
+    assert not request.matches(record)
+
+
+def test_save_respects_an_overridden_request_filter():
+    class OnlyDeletes(RequestExpectation):
+        def matches(self, record):
+            return record.request_body == "delete"
+
+    actions = ActionsProbe([_mutation()])
+    with pytest.raises(OracleFailed, match="expected_state"):
+        save_and_verify_state(
+            actions,
+            SimpleNamespace(),
+            name="widget",
+            request=OnlyDeletes("/api/widgets", "POST"),
+            read=lambda: pytest.fail("unrelated operation must not read state"),
+            expected=_expected(),
+            deadline_ms=0,
+        )
+    assert actions.clicks == 1
+
+
+def test_correlation_from_response_must_be_unambiguous():
+    request = RequestExpectation("/api/widgets", "POST", correlation_id="run-7")
+    record = _mutation("other")
+    record.response_body = '{"id":"other","id":"run-7"}'
+    assert not request.matches(record)
+    record.response_body = '{"id":"run-7"}'
+    assert request.matches(record)
+    record.response_body = None
+    record.request_body = "run-7"
+    assert request.matches(record)
+
+
+def test_matching_route_only_needs_no_json_and_still_runs_custom_predicate(monkeypatch):
+    record = _mutation()
+    calls = []
+
+    def predicate(actual):
+        calls.append(actual)
+        return False
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("matching a route must not parse a body")
+
+    request = RequestExpectation("/api/widgets", "POST", predicate=predicate)
+    monkeypatch.setattr(oracle_module, "decode_evidence", unexpected)
+    monkeypatch.setattr(json, "loads", unexpected)
+    assert not request.matches(record)
+    assert calls == [record]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"id":"other","id":"widget-42"}',
+        '{"id":"widget-42","meta":{"revision":1e999}}',
+    ],
+)
+def test_ambiguous_creation_cannot_choose_its_own_oracle_target(body):
+    mutation = _mutation()
+    mutation.response_body = body
+    actions = ActionsProbe([mutation])
+    reads = []
+    bindings = []
+
+    def read(created):
+        reads.append(created["id"])
+        return _response(_state())
+
+    def expected(created):
+        bindings.append(created["id"])
+        return ExpectedState.fields("widget saved", {"state": "saved"}, entity_id=created["id"])
+
+    with pytest.raises(OracleInconclusive, match="JSON"):
+        save_and_verify_state(
+            actions,
+            SimpleNamespace(),
+            name="widget",
+            request=RequestExpectation("/api/widgets", "POST"),
+            read=read,
+            expected=expected,
+            deadline_ms=0,
+            claim_id="widget",
+            assertion_id="persisted",
+        )
+
+    assert actions.clicks == 1
+    assert not bindings and not reads
+    assert [call.args[0] for call in actions.writer.emit.call_args_list] == ["oracle", "assertion"]
+    oracle, assertion = [call.kwargs for call in actions.writer.emit.call_args_list]
+    assert not oracle["ok"] and oracle["observation"]["attempts"] == 0
+    assert assertion["claim_id"] == "widget" and assertion["assertion_id"] == "persisted"
+    assert assertion["oracle_kind"] == "api" and assertion["outcome"] == "inconclusive"
 
 
 def test_save_and_verify_state_executes_mutation_once_then_polls_read():
@@ -431,6 +776,9 @@ def test_save_and_verify_state_executes_mutation_once_then_polls_read():
     ("stability_ms", "deadline_ms", "poll_ms", "message"),
     [
         (500, 500, 100, "must be shorter than deadline_ms"),
+        (True, 500, 100, "stability_ms must be a finite number"),
+        (float("nan"), 500, 100, "stability_ms must be a finite number"),
+        (float("inf"), 500, 100, "stability_ms must be a finite number"),
         (0, -1, 100, "deadline_ms must be non-negative"),
         (0, 100, 0, "poll_ms must be positive"),
     ],
@@ -532,7 +880,7 @@ def test_missing_mutation_is_a_failed_oracle_and_does_not_poll_state():
 
 
 def test_api_fresh_read_sets_cache_bypass_headers(monkeypatch):
-    captured = {}
+    captured: dict[str, Any] = {}
 
     def fake_http(method, url, **kwargs):
         captured.update(method=method, url=url, **kwargs)

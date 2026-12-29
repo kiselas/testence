@@ -154,7 +154,11 @@ def test_an_engine_that_opens_an_attached_session_adopts_only_the_driver(monkeyp
         launched.start()  # the fake has no launch(); we only look at what was adopted
     assert seen == [(4242, False), (4242, True)]
     # The failed CDP connection had no context to register against.
-    assert registrations == [("testence_rendered", True), ("testence_scan", True)]
+    assert registrations == [
+        ("testence_rendered", True),
+        ("testence_scan", True),
+        ("testence_table", True),
+    ]
 
 
 def test_a_healthy_close_leaves_the_tree_alone_and_records_nothing(tmp_path):

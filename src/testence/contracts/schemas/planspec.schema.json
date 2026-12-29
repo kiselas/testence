@@ -4,6 +4,7 @@
   "title": "Testence PlanSpec v2",
   "type": "object",
   "additionalProperties": true,
+  "dependentRequired": {"x-testence-readiness-digests": ["x-testence-readiness"]},
   "required": ["schema", "project_id", "id", "title", "claims", "assertions", "scenarios"],
   "properties": {
     "schema": {"const": "testence/planspec/2"},
@@ -12,6 +13,22 @@
     "title": {"type": "string", "minLength": 1, "maxLength": 200},
     "source": {"type": "string", "minLength": 1, "maxLength": 500},
     "owner": {"type": "string", "minLength": 1, "maxLength": 200},
+    "x-testence-readiness": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"$ref": "#/$defs/id"},
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": {"type": "string", "minLength": 1, "not": {"pattern": "^\\s|\\s$"}}
+      }
+    },
+    "x-testence-readiness-digests": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "maxLength": 71}
+    },
     "requirements": {
       "type": "array",
       "uniqueItems": true,

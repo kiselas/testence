@@ -58,6 +58,55 @@ def test_a_wrong_text_names_the_text_that_is_there(ex):
     assert str(failure).index("showing") < str(failure).index("AssertionError")
 
 
+def test_transparent_confirmation_cannot_be_reported_as_showing(ex):
+    page = ex.engine.native_page()
+    page.set_content('<output data-testid="message" style="opacity:0">Saved</output>')
+    target = Target("testid", "message")
+    failure = _failed(lambda: ex.expect_text(target, "Saved"))
+    hint = "1 element matches, no visible box"
+    assert hint in str(failure) and "showing" not in str(failure)
+    ex.writer.close()
+    ledger = (ex.writer.run_dir / "run.jsonl").read_text(encoding="utf-8")
+    assert hint in ledger and "showing 'Saved'" not in ledger
+
+
+def test_preview_preserves_hidden_positions_and_reads_replacements_afresh(ex):
+    page = ex.engine.native_page()
+    page.set_content("""
+        <section style="opacity:0"><output>Transparent</output></section>
+        <output>Pending</output><output hidden>Hidden</output>
+        <output style="visibility:hidden">Fourth</output>""")
+    target = Target("css", "output")
+    summary = ex.engine.describe_matches(target)
+    assert (
+        "4 elements match (nth=0: no visible box, nth=1: 'Pending', nth=2: no visible box, ...)"
+        in summary
+    )
+    assert "Transparent" not in summary and "Hidden" not in summary
+    page.set_content('<output><span style="opacity:0">Saved</span></output>')
+    assert ex.engine.describe_matches(target) == "1 element matches, innerText 'Saved'"
+    page.set_content('<output style="display:block;transform:scale(0)">Saved</output>')
+    assert ex.engine.describe_matches(target) == "1 element matches, no visible box"
+    page.set_content("<output>Updated</output>")
+    assert ex.engine.describe_matches(target) == "1 element matches, showing 'Updated'"
+
+
+def test_preview_checks_the_frame_and_ignores_page_visibility_overrides(ex):
+    page = ex.engine.native_page()
+    page.set_content('<iframe style="opacity:0" srcdoc="<output>Saved</output>"></iframe>')
+    frame = page.frames[1]
+    frame.locator("output").wait_for()
+    frame.evaluate("() => {Element.prototype.checkVisibility=()=>true}")
+    with ex.engine.frame(Target("css", "iframe")):
+        target = Target("css", "output")
+        assert ex.engine.describe_matches(target) == "1 element matches, no visible box"
+        page.locator("iframe").evaluate("el=>el.style.opacity=1")
+        frame.locator("output").evaluate("el=>el.style.visibility='hidden'")
+        assert ex.engine.describe_matches(target) == "1 element matches, no visible box"
+        frame.locator("output").evaluate("el=>el.style.visibility='visible'")
+        assert ex.engine.describe_matches(target) == "1 element matches, showing 'Saved'"
+
+
 def test_an_ambiguous_target_says_how_many_matched(ex):
     failure = _failed(lambda: ex.click(ITEMS))
 
@@ -170,3 +219,48 @@ def test_a_hint_names_the_element_as_its_target_would(line, role, name):
     matched = _ARIA_ENTRY.match(line)
     assert matched is not None
     assert (matched.group(1), _ARIA_ESCAPE.sub(r"\1", matched.group(2))) == (role, name)
+
+
+def test_match_summary_uses_one_isolated_read_in_the_active_frame(ex, monkeypatch):
+    from playwright.sync_api import Locator
+
+    engine = ex.engine
+    page = engine.native_page()
+    page.set_content(
+        '<button>Outer</button><iframe srcdoc="<button>One</button><button>Two</button>"></iframe>'
+    )
+    frame = page.frames[1]
+    frame.locator("button").first.wait_for()
+    frame.evaluate("""() => Object.defineProperty(HTMLElement.prototype, "innerText",
+        {get: () => "page override"}) && true""")
+    reads = []
+    original = Locator.input_value
+
+    def read(self, *args, **kwargs):
+        reads.append((args, kwargs))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Locator, "input_value", read)
+    target = Target("role", "button")
+    with engine.frame(Target("css", "iframe")):
+        reads.clear()
+        assert "2 elements match (nth=0: 'One', nth=1: 'Two')" in engine.describe_matches(target)
+        assert reads == [((), {"timeout": 500})]
+        frame.set_content("<button>New</button>")
+        assert engine.describe_matches(target) == "1 element matches, showing 'New'"
+    assert engine.describe_matches(target) == "1 element matches, showing 'Outer'"
+
+
+def test_interrupted_hint_cannot_hide_a_duplicate(monkeypatch, ex):
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+    from testence.engine import outcome_snapshot
+
+    def interrupted(*args):
+        raise PlaywrightTimeoutError("private diagnostic")
+
+    monkeypatch.setattr(outcome_snapshot, "describe", interrupted)
+    with pytest.raises(
+        AssertionError, match="outcome 'items' is ambiguous: match details unavailable"
+    ):
+        ex.engine.visible_outcomes({"items": ITEMS})

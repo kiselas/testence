@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-import threading
+import zipfile
 from http.server import BaseHTTPRequestHandler
 from types import SimpleNamespace
 
@@ -11,7 +11,7 @@ import pytest
 
 from testence.debug import debug
 from testence.engine.playwright_cdp import PlaywrightCdpEngine
-from testence.loopback import LoopbackHTTPServer
+from testence.loopback import serving_port
 
 PARALLEL_CASES = {f"test_contexts.py::test_parallel[{case}]" for case in range(8)}
 ALL_CASES = PARALLEL_CASES | {
@@ -133,12 +133,15 @@ def consumer(tmp_path):
             self.end_headers()
             self.wfile.write(body)
 
-    server = LoopbackHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    with serving_port(Handler) as port:
+        _write_consumer_project(tmp_path, port)
+        yield tmp_path
+
+
+def _write_consumer_project(tmp_path, port):
     settings = {
         "auth": "none",
-        "base_url": f"http://127.0.0.1:{server.server_port}",
+        "base_url": f"http://127.0.0.1:{port}",
         "evidence": {"trace": "on"},
         "extra": {
             "parallel": {"enabled": True, "accounts": "isolated", "cleanup": "asserted-absence"}
@@ -197,16 +200,36 @@ def test_parallel(case,ex,testence_namespace):
 """,
         encoding="utf-8",
     )
-    try:
-        yield tmp_path
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("video", ["off", "retain-on-failure", "on"])
+def test_reuse_preserves_context_isolation_and_failure_trace(consumer, video):
+    _check_recording(consumer, video, custom=False)
 
 
 @pytest.mark.parametrize("video", ["off", "retain-on-failure"])
-def test_reuse_preserves_context_isolation_and_failure_trace(consumer, video):
+def test_wrapped_engine_retains_its_own_startup_contract(consumer, video):
+    # A third-party wrapper owns its startup contract, even when it
+    # delegates everything else to the built-in engine.
+    (consumer / "conftest.py").write_text(
+        """from testence import pytest_plugin
+original = pytest_plugin.create_engine
+
+class Wrapper:
+    def __init__(self, settings):
+        self.engine = original(settings)
+
+    def __getattr__(self, key):
+        return getattr(self.engine, key)
+
+pytest_plugin.create_engine = Wrapper
+""",
+        encoding="utf-8",
+    )
+    _check_recording(consumer, video, custom=True)
+
+
+def _check_recording(consumer, video, *, custom):
     settings = json.loads((consumer / "testence.json").read_text())
     settings["evidence"]["video"] = video
     (consumer / "testence.json").write_text(json.dumps(settings))
@@ -217,8 +240,18 @@ def test_reuse_preserves_context_isolation_and_failure_trace(consumer, video):
     assert any("Healthy page" in p["aria"] for p in result["failure_packs"])
     from pathlib import Path
 
-    assert len(list(Path(result["run_dir"]).rglob("trace.zip"))) == 12
-    assert len(list(Path(result["run_dir"]).rglob("*.webm"))) == (1 if video != "off" else 0)
+    traces = list(Path(result["run_dir"]).rglob("trace.zip"))
+    assert len(traces) == len({p.parent for p in traces}) == 12
+    for path in traces:
+        with zipfile.ZipFile(path) as trace:
+            assert trace.testzip() is None and trace.read("trace.trace")
+    videos = list(Path(result["run_dir"]).rglob("*.webm"))
+    assert len(videos) == {"on": 12, "retain-on-failure": 1, "off": 0}[video]
+    assert len({p.parent for p in videos}) == len(videos)
+    assert {p.parent for p in videos} <= {p.parent for p in traces}
+    for path in videos:
+        with path.open("rb") as stream:
+            assert stream.read(4) == bytes.fromhex("1a45dfa3")
     assert result["phases"]["lifecycle_ms"]["browser.worker_close"] >= 0
     assert result["phases"]["lifecycle_ms"]["driver.stop"] >= 0
     assert result["phases"]["lifecycle_ms"]["context.release"] >= 0
@@ -228,13 +261,68 @@ def test_reuse_preserves_context_isolation_and_failure_trace(consumer, video):
     parts = {(r["scope"], r["phase"]): r for r in profile["preparation"]}
     for phase in ("page.create", "page.emulation", "page.observers", "trace.start"):
         assert parts["test", phase]["n"] == len(ALL_CASES)
-        assert parts["worker", phase]["n"] == 1
+        if custom:
+            assert parts["worker", phase]["n"] == 1
+        else:
+            assert ("worker", phase) not in parts
         assert parts["test", phase]["nested_in"] == "context.configure"
+    for phase in ("context.create", "context.configure"):
+        if custom:
+            assert parts["worker", phase]["n"] == 1
+        else:
+            assert ("worker", phase) not in parts
+        assert parts["test", phase]["n"] == len(ALL_CASES)
+    events = [
+        json.loads(line)
+        for line in (Path(result["run_dir"]) / "run.jsonl").read_bytes().splitlines()
+    ]
+    _check_worker_phases(events, workers=1, tests=12, custom=custom)
+    for phase in ("browser.launch", "browser.process_close", "driver.start", "driver.stop"):
+        (entry,) = [e for e in events if e.get("lifecycle_phase") == phase]
+        assert entry["ok"] and not entry.get("test")
+    closed = [e for e in events if e.get("lifecycle_phase") == "context.close" and e.get("test")]
+    assert len(closed) == len(ALL_CASES)
+    assert {e["test"] for e in closed} == ALL_CASES
+    assert all(e["ok"] for e in closed)
     assert parts["test", "auth"]["skipped"] == len(ALL_CASES)
     assert parts["test", "trace.stop"]["n"] == len(ALL_CASES)
     assert parts["test", "trace.stop"]["nested_in"] == "recording"
     assert parts["test", "navigation.first"]["n"] == len(ALL_CASES)
     assert parts["test", "navigation.first"]["nested_in"] == "goto"
+    ends = [e for e in events if e["kind"] == "test.end"]
+    assert len(ends) == 12 and {e["test"] for e in ends} == ALL_CASES
+    recorded = []
+    for event in ends:
+        failed = event["test"] == "test_contexts.py::test_c_failed_case"
+        assert event["status"] == ("failed" if failed else "passed")
+        keep_video = video == "on" or (video == "retain-on-failure" and failed)
+        entries = event["recordings"]
+        assert [r["kind"] for r in entries] == (["trace", "video"] if keep_video else ["trace"])
+        paths = [Path(result["run_dir"]) / r["path"] for r in entries]
+        assert len({p.parent for p in paths}) == 1
+        recorded.extend(paths)
+    assert sorted(recorded) == sorted(traces + videos)
+
+
+def _check_worker_phases(events, *, workers, tests, custom=False):
+    def count(phase, *, test):
+        matches = [
+            e for e in events if e.get("lifecycle_phase") == phase and bool(e.get("test")) is test
+        ]
+        assert all(e["ok"] is True for e in matches)
+        return len(matches)
+
+    for phase in ("driver.start", "browser.launch", "browser.process_close", "driver.stop"):
+        assert count(phase, test=False) == workers
+    for phase in (
+        "context.create",
+        "context.configure",
+        "context.close",
+        "page.create",
+        "trace.start",
+    ):
+        assert count(phase, test=True) == tests
+        assert count(phase, test=False) == (workers if custom else 0)
 
 
 def test_parallel_reuse_has_one_browser_per_worker_and_exact_cleanup(consumer):
@@ -263,6 +351,38 @@ def test_parallel_reuse_has_one_browser_per_worker_and_exact_cleanup(consumer):
     )
     assert len([e for e in events if e.get("lifecycle_phase") == "browser.worker_start"]) == 4
     assert len([e for e in events if e.get("lifecycle_phase") == "browser.worker_close"]) == 4
+    _check_worker_phases(events, workers=4, tests=8)
+    for phase in ("context.create", "page.create", "trace.start", "trace.stop", "context.close"):
+        entries = [e for e in events if e.get("lifecycle_phase") == phase]
+        assert len(entries) == len(PARALLEL_CASES)
+        assert {e["test"] for e in entries} == PARALLEL_CASES
+        assert all(e["ok"] for e in entries)
+
+
+def test_reuse_launches_without_an_idle_context(consumer):
+    (consumer / "test_owner.py").write_text(
+        """
+def test_two_users(ex, _testence_browser_owner):
+    owner = _testence_browser_owner
+    assert owner._context is owner._page is None
+    browser = owner._browser
+    assert browser.contexts == [ex.engine._context]
+    ex.goto("/")
+    ex.engine.eval_js("() => localStorage.setItem('user','first')")
+    other = ex.engine.sibling()
+    try:
+        assert len(browser.contexts) == 2
+        other.goto("/")
+        assert other.eval_js("() => localStorage.getItem('user')") is None
+    finally:
+        other.stop()
+    assert browser.contexts == [ex.engine._context]
+    assert ex.engine.eval_js("() => localStorage.getItem('user')") == "first"
+""",
+        encoding="utf-8",
+    )
+    result = debug(consumer, "test_owner.py", browser_reuse=True)
+    assert result["exit_code"] == 0, result["output_tail"]
 
 
 @pytest.mark.parametrize(

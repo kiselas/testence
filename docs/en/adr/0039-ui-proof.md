@@ -30,6 +30,13 @@ This lets a reviewer require a second save while keeping plans where several
 UI observations legitimately follow one action. The extension participates
 in the approved plan digest. CI indexes completed action spans per attempt.
 
+2026-12-23. An ordered `select` requires `by` set to `label` or `value`.
+Recording the argument itself would copy private options into the step.
+An intent alone can be written without invoking the engine. Require the
+paired dispatch and a separate bound UI observation. Both action edges
+must share the result's attempt and variant identity. A ledger with a
+correct default value and a missing selection must fail plan review.
+
 ## Consequences
 
 New UI proof requires fresh execution. An unbound action or a dictionary

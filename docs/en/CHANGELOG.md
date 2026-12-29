@@ -3,6 +3,81 @@
 See [PyPI](https://pypi.org/project/testence/) for published versions and
 [upgrading](upgrading.md) for migration notes.
 
+## 0.2.0 — 2026-12-29
+
+- Testence now requires Playwright 1.62 or later. Playwright 1.49.0 could
+  exhaust the driver heap on grouped checks and dispatch a change for a
+  disabled option. Refresh the bundled Chromium after upgrading.
+
+- UI evidence now requires explicit actionability flags and a zero child
+  count. Missing checks, mismatched attempts and test-client writes inside
+  protected UI actions or result checks can leave a passing test unverified.
+  [Review the migration steps](upgrading.md) before comparing old runs.
+- Reviewed actions can include file selection and native dropdowns. Use
+  `expect_table` for a single visible table snapshot. The deletion helpers
+  bind a mutation to a prior observation and an independent fresh read.
+- Outcome waits reject changes to the declared alternatives or page scope
+  during observation. A conflict between journal run IDs marks the run
+  incomplete. Missing required engine measurements block timing comparisons.
+- Browser reuse avoids an idle page in the built-in worker. Field and table
+  diagnostics can use the assertion's own sample. Each new observation
+  still reads the page. A loopback HTTP prerequisite can set a separate
+  `connect_timeout_ms` without shortening the response timeout.
+
+- [`ex.expect_together`](agent-workflow.md#simultaneous-checks-in-one-row)
+  checks two to eight properties of one row at once, with individual
+  evidence for exact text and button states.
+
+- Experimental `testence.signals.NetworkSignals` records HTTP errors, failed
+  and unfinished requests by role and step across sibling Playwright sessions.
+  [Usage and limitations](agent-workflow.md#network-diagnostics-for-multiple-roles).
+
+- Python callers can opt into `ReadinessScope` to run common checks
+  and the current plan's HTTP prerequisites on each preparation.
+  The default continues to check the full project.
+
+- Ordinary `expect_text` can confirm rendered text in one Playwright
+  query. Duplicate matches retain native diagnostics, including hidden
+  copies.
+
+- [`ex.expect_text(..., unique=True)`](ui-quality.md) checks the rendered
+  result and uniqueness of the target and its `within` scopes together.
+  A reviewed text rule can require this with `"unique": true`.
+
+- `testence plan prepare --http-workers 2` overlaps independent HTTP
+  checks on request. The default stays serial. Invalid HTTP status
+  lists and malformed URLs fail validation. Unexpected probe exceptions
+  report their type without potentially sensitive request details.
+
+- Set `emulation.device_scale_factor` before launch to preserve density
+  and resolution-dependent styles across screenshots in owned contexts.
+
+- On Playwright 1.62.0, fresh diagnostic fingerprints for simple top-level
+  CSS selectors use one page evaluation. Actions and assertions keep their
+  original locators. Masked targets and malformed cache entries force a
+  new diagnostic read in `once` mode.
+
+- `verify` and `diff_views` reject non-mapping inputs before recording a
+  result, including an invalid actual value with zero expected fields.
+  Compare ordered lists by passing `{"items": rows}` on both sides.
+
+- Pytest and `testence timing` separate elapsed time and counts for successful,
+  failed and unclassified engine calls. JSON adds `wait_outcomes`. Legacy
+  totals remain unclassified. Incomplete or inconsistent timing data yields
+  a null breakdown. This does not change assertion results or assurance.
+
+- Failure previews now identify non-ASCII spaces such as U+00A0 in the
+  browser's inner text. Exact assertions still distinguish them from U+0020.
+  Oracle errors and the HTML report show the declared source, including
+  custom checks, and the report gives a reason for inconclusive reads.
+- `expect_outcome` reads multiple semantic targets in a single Playwright
+  query, including mixed role and test ID locators, semantic `within` chains
+  and targets in the same frame. A screen transition between reads could
+  previously hide a conflict, combine successive results or allow a stale
+  action. The same query now includes simple CSS targets directly in the
+  current page or frame. More complex CSS, CSS in a `within` chain and
+  explicit `nth` positions still require separate strict reads.
+
 ## 0.1.0 — 2026-12-18
 
 ### Stable pytest and Chromium core

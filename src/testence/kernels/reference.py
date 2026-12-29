@@ -37,6 +37,45 @@ _FP_WEIGHTS = {
 }
 
 
+_BINDING_KEYS = (
+    "project_id",
+    "case_id",
+    "variant_id",
+    "attempt_id",
+    "run_id",
+    "proof_id",
+    "parameters",
+    "requirements",
+    "issues",
+    "plan",
+    "claims",
+    "plan_digest",
+    "test_digest",
+    "policy_digest",
+)
+
+
+def _binding_prefix(start: dict[str, Any]) -> tuple[bytes, dict[str, Any], list[str]] | None:
+    """Reconstruct the writer's common fields, excluding the boundary-only inventory."""
+    binding: dict[str, Any] = {}
+    mutable = []
+    for key in _BINDING_KEYS:
+        value = start.get(key)
+        if isinstance(value, (list, dict)):
+            items = value.values() if isinstance(value, dict) else value
+            if not all(isinstance(item, str) for item in items):
+                return None  # Nested metadata would require deep copies.
+            mutable.append(key)
+        elif not isinstance(value, str):
+            return None
+        binding[key] = value
+    encoded = json.dumps(binding, ensure_ascii=False, separators=(",", ":"))
+    # Include the opening quote of the next key so a trailing comma cannot
+    # turn into an empty, valid object when we decode just the remaining fields.
+    prefix = encoded[:-1].encode("utf-8", "surrogatepass") + b',"'
+    return prefix, binding, mutable
+
+
 def parse_ledger(data: bytes) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     # Each JSON line gets fresh keys, repeated IDs and claims. Reuse only
@@ -45,32 +84,76 @@ def parse_ledger(data: bytes) -> list[dict[str, Any]]:
     pool: dict[str, str] = {}
     share = pool.setdefault
     last_claims: list[str] = []
-    decode = json.JSONDecoder().decode
-    for raw in data.split(b"\n"):
-        if not raw.strip():
-            continue
+    raw_decode = json.JSONDecoder().raw_decode
+    binding = None
+    # Match the binding in place. A bound row needs only the suffix, not
+    # a copy of the full line followed by another copy without its LF.
+    cursor, size = 0, len(data)
+    while cursor < size:
+        start = cursor
+        stop = data.find(b"\n", start)
+        if stop < 0:
+            stop = size
+        cursor = stop + 1
+        # Match the entire serialized binding, never just a test or proof ID.
+        # A reordered field, new digest or changed parameter takes the full path.
+        reuse = binding if binding and data.startswith(binding[0], start, stop) else None
+        if reuse:
+            record = b'{"' + data[start + len(reuse[0]) : stop]
+        else:
+            record = data[start:stop]
+            if not record or record.isspace():
+                continue
         # Writer records start with an object key. Preserve json.loads'
         # encoding detection for BOMs and noncanonical input.
-        event = (
-            decode(raw.decode("utf-8", "surrogatepass"))
-            if raw.startswith(b'{"')
-            else json.loads(raw)
-        )
+        if record.startswith(b'{"'):
+            try:
+                text = record.decode("utf-8", "surrogatepass")
+                event, end = raw_decode(text)
+            except ValueError:
+                if not reuse:
+                    raise
+                # Preserve the original record and column in parser diagnostics.
+                event = json.loads(data[start:stop])
+                reuse = None
+            else:
+                # Writer records have no outer whitespace. Never accept a
+                # second value or trailing junk after a complete object.
+                if end != len(text) and text[end:].strip(" \t\r\n"):
+                    event = json.loads(data[start:stop])
+                    reuse = None
+        else:
+            event = json.loads(record)
+        if reuse:
+            _, shared, mutable = reuse
+            complete = shared.copy()
+            for key in mutable:
+                complete[key] = shared[key].copy()
+        else:
+            complete = {}
         if isinstance(event, dict) and len(event) <= 128:
             if len(pool) >= 4096:
                 pool.clear()
-            event = {
-                (share(k, k) if len(k) <= 128 else k): (
+            for k, v in event.items():
+                complete[share(k, k) if len(k) <= 128 else k] = (
                     share(v, v) if isinstance(v, str) and len(v) <= 256 else v
                 )
-                for k, v in event.items()
-            }
             claims = event.get("claims")
             if isinstance(claims, list):
                 if claims == last_claims:
-                    event["claims"] = last_claims.copy()
+                    complete["claims"] = last_claims.copy()
                 elif all(isinstance(c, str) for c in claims):
                     last_claims = claims
+            event = complete
+        elif reuse:
+            complete.update(event)
+            event = complete
+        if isinstance(event, dict):
+            if event.get("kind") == "test.start":
+                # Bound temporary allocations even for oversized metadata.
+                binding = _binding_prefix(event) if stop - start <= 65536 else None
+            elif event.get("kind") == "test.end":
+                binding = None
         events.append(event)
     return events
 
@@ -145,6 +228,9 @@ def _text_similarity(a: str, b: str) -> float:
 def score_candidates(target: dict[str, Any], candidates: list[dict[str, Any]]) -> list[float]:
     scores: list[float] = []
     wanted_testid = target.get("testid")
+    # One fixed baseline per ranking. Repeated row labels share only the
+    # text comparison, never a candidate's identity or its overall score.
+    similarities: dict[str, float] = {}
     for candidate in candidates:
         # A test id is not one signal among many: a human put it there precisely to
         # say "this is the element the test means". If it survived, the element
@@ -165,7 +251,13 @@ def score_candidates(target: dict[str, Any], candidates: list[dict[str, Any]]) -
                 union = left | right
                 total += weight * (len(left & right) / len(union) if union else 0.0)
             elif field == "text":
-                total += weight * _text_similarity(str(expected or ""), str(actual or ""))
+                label = str(actual or "")
+                similarity = similarities.get(label)
+                if similarity is None:
+                    similarity = _text_similarity(str(expected or ""), label)
+                    if len(label) <= 80 and len(similarities) < 256:
+                        similarities[label] = similarity
+                total += weight * similarity
             elif expected == actual:
                 total += weight
         scores.append(round(total / weight_sum, 4) if weight_sum else 0.0)

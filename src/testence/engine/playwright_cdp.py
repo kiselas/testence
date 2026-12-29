@@ -24,14 +24,16 @@ import threading
 import time
 import weakref
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Literal, NamedTuple
 from urllib.parse import urlsplit
 
 from playwright.sync_api import (
     Browser,
     BrowserContext,
+    ElementHandle,
+    FrameLocator,
     Locator,
     Page,
     Playwright,
@@ -43,13 +45,34 @@ from playwright.sync_api import expect as pw_expect
 
 from testence._process import ProcessTree
 from testence.config import default_browser_channel
-from testence.engine import outcome_snapshot
-from testence.engine.playwright_wait import is_default_test_id, visible_only, wait_text_candidate
-from testence.engine.rendered_text import SELECTOR, rendered_text
+from testence.engine import _step_locator, outcome_snapshot, secondary_waits, table
+from testence.engine.playwright_wait import (
+    has_fixed_visibility_backoff,
+    is_default_test_id,
+    is_field_css,
+    is_scan_css,
+    is_scoped_role,
+    is_simple_css,
+    page_selector,
+    select_value,
+    text_candidate,
+    visible_only,
+    wait_text_candidate,
+)
+from testence.engine.rendered_text import SELECTOR, rendered_text, text_collection
 
+from ._fingerprint import (
+    CandidateScanFailure,
+    FingerprintFailure,
+    field_sample,
+    private_target,
+    valid_field_fingerprint,
+    valid_fingerprint,
+)
 from .capabilities import Capability
+from .conditions import validate_network_wait
 from .native_routes import NativeRoutes
-from .protocol import Engine, NetRecord, Target
+from .protocol import Engine, FingerprintIssue, NetRecord, NetworkCaptureError, RowCheck, Target
 from .response_rewrites import ResponseRewrites
 from .ws_gates import DropRule, WsGate
 from .ws_match import WsMatch
@@ -65,6 +88,16 @@ _TAP_BYTE_CAP = 8 * 1024 * 1024
 #: poll. It is still a floor on how late an already completed mutation is observed:
 #: 50 ms was visible on fast React APIs, while 10 ms stays cheap and responsive.
 _POLL_MS = 10
+
+
+class _StateProbes(NamedTuple):
+    mismatches: int
+    timeouts: int
+    pauses: int
+    pause_us: int
+    native: int
+
+
 # Read frequently during a short UI update, then ease off while waiting
 # for the server. After 1.5 s the native expectation takes over.
 _ENABLED_POLL_MS = (15,) * 6 + (30,) * 3 + (60,) * 2 + (120,) * 10
@@ -73,6 +106,27 @@ _ENABLED_POLL_MS = (15,) * 6 + (30,) * 3 + (60,) * 2 + (120,) * 10
 #: well under a second; recorded video can take a few. ``TESTENCE_CLOSE_DEADLINE_S``
 #: overrides it for a slow host.
 _CLOSE_DEADLINE_S = 20.0
+_DEFAULT_TEXT_PREFIX = (15, 85)
+_EARLY_TEXT_WINDOWS = _DEFAULT_TEXT_PREFIX
+# Playwright 1.62 admits 500 ms polling once a wait reaches 2500 ms.
+# Limit the number of additional reads even for caller budgets above 10 s.
+_LONG_VISIBILITY_MS = 2450
+_LONG_VISIBILITY_WINDOWS = (_LONG_VISIBILITY_MS,) * 3
+# The 1.49.0 driver polls at 0, 20, 70, 170 and 270 ms, then every
+# 500 ms. Bound the last gap in each slice and cap extra calls at 10 s.
+_FIXED_BACKOFF_WINDOWS = (375,) * 21
+# Playwright 1.62 introduces a 20 ms pause when a probe reaches
+# 100 ms. Keep fast polling while giving an expensive row time to resolve.
+# The next two windows stay below the 250 ms threshold for a 50 ms
+# pause. This keeps 20 ms polls through a debounced row replacement.
+_ROW_TEXT_WINDOWS = (99, 240, 245)
+_SHORT_WINDOWS = (100,) * 3 + (250,) * 6
+_VISIBILITY_WINDOWS = _SHORT_WINDOWS + _LONG_VISIBILITY_WINDOWS
+_FIXED_VISIBLE_WINDOWS = _SHORT_WINDOWS + _FIXED_BACKOFF_WINDOWS
+_TEXT_WINDOWS = _EARLY_TEXT_WINDOWS + _VISIBILITY_WINDOWS[1:]
+_FIXED_TEXT_WINDOWS = _EARLY_TEXT_WINDOWS + _FIXED_VISIBLE_WINDOWS[1:]
+# At 245 ms the 1.62 driver keeps 20 ms polls for delayed outcomes.
+_OUTCOME_WINDOWS = (100,) * 3 + (245,) + (250,) * 5
 #: Any scheme means the caller addressed a document directly: http(s), file, data,
 #: about. Matching only "http"/"file:" prefixed base_url onto everything else.
 _URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -86,8 +140,6 @@ _SECRET_FIELD_VALUES_JS = """() => {
     .map((field) => field.value)
     .filter((value) => value);
 }"""
-#: Verbs that must never be accepted as a URL fragment: see wait_for_request.
-_HTTP_VERBS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 
 #: Injected into every document when ``reduce_motion`` is on. CSS transitions and
 #: entry animations add 150–300 ms to every modal/panel open — pure wait for a
@@ -117,6 +169,13 @@ def _under(url: str, base: str) -> bool:
     here, root = urlsplit(url), urlsplit(base)
     if (here.scheme, here.netloc) != (root.scheme, root.netloc) or not url.startswith(base):
         return False
+    # A browser resolves parent segments (also encoded dots) and treats
+    # backslashes as separators. Leave ambiguous paths to document navigation.
+    if root.path and (
+        "\\" in here.path
+        or any(part.lower().replace("%2e", ".") == ".." for part in here.path.split("/"))
+    ):
+        return False
     rest = url[len(base) :]
     return not rest or base.endswith("/") or rest[0] in "/?#"
 
@@ -129,6 +188,22 @@ _ARIA_ESCAPE = re.compile(r"\\(.)")
 
 def _clip(text: str, limit: int = 80) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _text_preview(raw: str) -> str:
+    """Keep the one-line preview, but disclose spaces hidden by its formatting."""
+    display = repr(_clip(" ".join(raw.split())))
+    # Never echo additional page text. Only annotate internal separators in
+    # the bounded sample, with offsets in the original innerText, not the DOM.
+    sample = raw[:80]
+    marks = [
+        f"innerText[{i}] U+{ord(ch):04X}"
+        for i, ch in enumerate(sample)
+        if not ch.isascii() and ch.isspace()
+    ]
+    if not marks:
+        return display
+    return f"{display} ({', '.join(marks[:3])}; preview uses U+0020)"
 
 
 def _close_deadline() -> float:
@@ -176,27 +251,6 @@ RECORDING_POLICIES = ("off", "on", "retain-on-failure")
 #: route; a router reacts in the same task or within a few frames.
 _ROUTER_REACTION_MS = 500
 
-#: open(): push the route, announce it as popstate, and report whether the document
-#: changed in response, which is the only sign that a router took the navigation.
-_PUSH_ROUTE_JS = """([target, waitMs]) => new Promise((resolve) => {
-    let changed = false;
-    const observer = new MutationObserver(() => { changed = true; });
-    observer.observe(document.documentElement,
-        {subtree: true, childList: true, characterData: true, attributes: true});
-    history.pushState({}, '', target);
-    window.dispatchEvent(new PopStateEvent('popstate'));
-    const deadline = performance.now() + waitMs;
-    const check = () => {
-        if (changed || performance.now() >= deadline) {
-            observer.disconnect();
-            resolve(changed);
-            return;
-        }
-        setTimeout(check, 16);
-    };
-    setTimeout(check, 0);
-})"""
-
 #: The page shows a rendered application: a known SPA root (or the body) holds text
 #: or a meaningful control. wait_until_rendered waits for it; open() asks it once.
 _RENDERED_JS = """() => {
@@ -215,15 +269,48 @@ _RENDERED_JS = """() => {
     });
 }"""
 
+# Mount check and dispatch share one document and one Playwright call. Only
+# the mount check may fail before dispatch and safely request a document load.
+_PUSH_ROUTE_JS = """async ([target, waitMs]) => {
+    try {
+        if (!(__RENDERED__)()) return 'unmounted';
+    } catch {
+        return 'unmounted';
+    }
+    let timer, observer;
+    try {
+        return await new Promise(resolve => {
+            const deadline = performance.now() + waitMs;
+            observer = new MutationObserver(() => {
+                resolve(performance.now() <= deadline ? 'mutation' : 'fallback');
+            });
+            observer.observe(document.documentElement,
+                {subtree: true, childList: true, characterData: true, attributes: true});
+            timer = setTimeout(() => resolve('fallback'), waitMs);
+            history.pushState({}, '', target);
+            window.dispatchEvent(new PopStateEvent('popstate'));
+        });
+    } finally {
+        observer?.disconnect();
+        if (timer !== undefined) clearTimeout(timer);
+    }
+}""".replace("__RENDERED__", _RENDERED_JS)
+
 #: expect_settled, in the page: resolve once the element's box is the same in two
 #: consecutive animation frames and lies wholly inside the viewport. A timer guards
 #: the deadline, since a page that paints no frames never runs the callback.
-_SETTLED_JS = """(element, timeout) => new Promise((resolve) => {
+_SETTLED_JS = """(element, timeout) => new Promise((resolve, reject) => {
   const viewport = () => ({width: window.innerWidth, height: window.innerHeight});
   const box = () => {
-    const r = element.getBoundingClientRect();
+    const r = Element.prototype.getBoundingClientRect.call(element);
     return {x: r.x, y: r.y, width: r.width, height: r.height};
   };
+  // Named form controls can shadow methods on their owner. As in Playwright,
+  // opacity alone does not hide a box for this geometry check.
+  const owner = Object.getOwnPropertyDescriptor(Node.prototype, "ownerDocument").get;
+  const visible = () => owner.call(element) === document
+    && getComputedStyle(element).visibility === "visible"
+    && (!Element.prototype.checkVisibility || Element.prototype.checkVisibility.call(element));
   const inside = (b) => b.width > 0 && b.height > 0 && b.x >= -0.5 && b.y >= -0.5
     && b.x + b.width <= window.innerWidth + 0.5 && b.y + b.height <= window.innerHeight + 0.5;
   const same = (a, b) => a !== null && ["x", "y", "width", "height"].every(
@@ -231,31 +318,84 @@ _SETTLED_JS = """(element, timeout) => new Promise((resolve) => {
   let previous = null;
   let frames = 0;
   let done = false;
-  const finish = (result) => { if (!done) { done = true; resolve(result); } };
+  let pending;
+  const finish = (result, complete = resolve) => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    cancelAnimationFrame(pending);
+    complete(result);
+  };
+  const guard = callback => () => {
+    try { callback(); } catch (error) { finish(error, reject); }
+  };
   const deadline = performance.now() + timeout;
-  setTimeout(() => {
+  const timer = setTimeout(guard(() => {
+    if (done) return;
     const last = box();
     finish({ok: false, rect: last, viewport: viewport(),
-      reason: !inside(last) ? "outside" : (frames < 2 ? "frames" : "moving")});
-  }, timeout);
-  const frame = () => {
+      reason: !visible() ? "hidden" : !inside(last) ? "outside" :
+        (frames < 2 ? "frames" : "moving")});
+  }), timeout);
+  const frame = guard(() => {
     if (done) return;
     frames += 1;
     const current = box();
-    if (same(previous, current) && inside(current)) {
-      finish({ok: true, rect: current, viewport: viewport(), frames});
+    const eligible = inside(current) && visible();
+    if (eligible && same(previous, current)) {
+      const ok = performance.now() <= deadline;
+      finish({ok, rect: current, viewport: viewport(), frames, reason: ok ? null : "late"});
       return;
     }
-    previous = current;
-    if (performance.now() < deadline) requestAnimationFrame(frame);
-  };
-  requestAnimationFrame(frame);
+    previous = eligible ? current : null;
+    if (performance.now() < deadline) pending = requestAnimationFrame(frame);
+  });
+  pending = requestAnimationFrame(frame);
 })"""
+
+# Resolve the locator again in the measurement command. Never let a different
+# node inherit visibility, or use a first match to hide a newly ambiguous list.
+_SETTLED_MATCH_JS = (
+    """(nodes, [element, timeout]) => {
+  if (nodes.length > 1) return {ok: false, reason: "ambiguous"};
+  if (nodes[0] !== element) return {ok: false, reason: "replaced"};
+  return ("""
+    + _SETTLED_JS
+    + """)(element, timeout);
+}"""
+)
+
+
+# A native box uses page coordinates, including frame offsets. Only compare
+# the settled rectangle with a fresh rectangle from that same document.
+_CONFIRM_BOX_JS = """(nodes, [element, settled]) => {
+  if (nodes.length !== 1 || nodes[0] !== element) return false;
+  const owner = Object.getOwnPropertyDescriptor(Node.prototype, "ownerDocument").get;
+  if (owner.call(element) !== document || getComputedStyle(element).visibility !== "visible"
+      || (Element.prototype.checkVisibility && !Element.prototype.checkVisibility.call(element)))
+    return false;
+  const r = Element.prototype.getBoundingClientRect.call(element);
+  if (!(r.width > 0 && r.height > 0)) return false;
+  return settled === null || (r.x >= -0.5 && r.y >= -0.5
+    && r.right <= window.innerWidth + 0.5 && r.bottom <= window.innerHeight + 0.5
+    && ["x", "y", "width", "height"].every(key => Math.abs(r[key] - settled[key]) < 0.01));
+}"""
 
 
 def _box(rect: Any) -> dict[str, float]:
     """Playwright's ``FloatRect`` as the plain mapping the protocol returns."""
     return {key: float(rect[key]) for key in ("x", "y", "width", "height")}
+
+
+# Re-resolve the original selector once after the native geometry reads.
+# Equal lengths alone cannot detect a moved or replaced row.
+_SAME_BOX_TARGETS = """(rows, measured) => {
+    if (rows.length !== measured.length) return false;
+    for (let i = 0; i < rows.length; i++) {
+        if (rows[i] !== measured[i]) return false;
+    }
+    return true;
+}"""
 
 
 #: html5_drag, in the page: the drag events of one gesture share one DataTransfer,
@@ -322,7 +462,16 @@ def kill_started_engines() -> int:
 _MODIFIERS = frozenset({"Alt", "Control", "ControlOrMeta", "Meta", "Shift"})
 
 _EMULATION_KEYS = frozenset(
-    {"device", "locale", "timezone_id", "geolocation", "permissions", "color_scheme", "user_agent"}
+    {
+        "device",
+        "device_scale_factor",
+        "locale",
+        "timezone_id",
+        "geolocation",
+        "permissions",
+        "color_scheme",
+        "user_agent",
+    }
 )
 _COLOR_SCHEMES = ("light", "dark", "no-preference")
 
@@ -344,6 +493,10 @@ def _check_emulation(value: Any) -> dict[str, Any]:
     for key in ("device", "locale", "timezone_id", "user_agent"):
         if key in value and (not isinstance(value[key], str) or not value[key].strip()):
             raise ValueError(f"emulation.{key} must be a non-empty string")
+    if "device_scale_factor" in value:
+        factor = value["device_scale_factor"]
+        if type(factor) not in (int, float) or not 0.5 <= factor <= 4:
+            raise ValueError("emulation.device_scale_factor must be a number in 0.5..4")
     if "color_scheme" in value and value["color_scheme"] not in _COLOR_SCHEMES:
         raise ValueError("emulation.color_scheme must be one of " + ", ".join(_COLOR_SCHEMES))
     if "permissions" in value and (
@@ -370,6 +523,25 @@ def _check_emulation(value: Any) -> dict[str, Any]:
                 "(-180..180), optionally accuracy"
             )
     return dict(value)
+
+
+def _field_pause_ms(index: int, read_ms: float) -> float:
+    """Space poll starts without carrying over delays from an earlier read."""
+    gap = _ENABLED_POLL_MS[min(index, len(_ENABLED_POLL_MS) - 1)]
+    remaining = gap - read_ms
+    # Ignore sub-microsecond rounding residue at an exact boundary.
+    return remaining if remaining >= 0.001 else 0.0
+
+
+def _late_confirmation(
+    record: dict[str, Any], budget_ms: int, deadline: float, received: float
+) -> bool:
+    """Keep the original verdict clock, before cleanup or diagnostic work."""
+    if received > deadline:
+        return True
+    if type(budget_ms) is int and 0 < budget_ms < 10**12:
+        record["confirmation"] = (budget_ms, round((deadline - received) * 1_000_000))
+    return False
 
 
 class PlaywrightCdpEngine(Engine):
@@ -478,7 +650,9 @@ class PlaywrightCdpEngine(Engine):
         self.defer_render_probe = False
         self._render_due = False
         self._capture_omissions: dict[str, int] = {}
+        self.network_generation = 0
         self._capture_bytes = 0
+        self._last_network_drop = -1
         #: Wait ledger: every wait/action records {op, detail, ms, ok}. This is the
         #: run's honest time budget — the answer to "where did 39 seconds go" is
         #: here, not in a profiler. Cleared per test with the other taps.
@@ -514,13 +688,26 @@ class PlaywrightCdpEngine(Engine):
     # -- lifecycle -------------------------------------------------------
 
     def start(self) -> None:
+        self._start(browser_only=False)
+
+    def start_worker_browser(self) -> None:
+        """Launch a worker owner. Only its isolated siblings need pages."""
+        self._start(browser_only=True)
+
+    def _start(self, *, browser_only: bool) -> None:
+        """A pytest reuse owner launches Chromium. Only its siblings need contexts."""
+        if browser_only and (self.cdp_url or self.user_data_dir or self._shares_driver):
+            raise RuntimeError("a browser owner requires an isolated, locally launched browser")
         # Keep ownership correct if an embedding application deliberately reuses
         # one engine object for more than one start/stop cycle.
         self._launched_here = False
         self.deadline_killed = False
         self._owns_context = False
         try:
-            self._open_session()
+            if browser_only:
+                self._open_session(browser_only=True)
+            else:
+                self._open_session()
         except BaseException:
             # A start that fails halfway still owns a driver process, and often a
             # browser: the channel is unavailable, the debug port is taken, the
@@ -533,7 +720,7 @@ class PlaywrightCdpEngine(Engine):
             self._context = None
             raise
 
-    def _open_session(self) -> None:
+    def _open_session(self, *, browser_only: bool = False) -> None:
         if not self.cdp_url and self.debug_port == 0:
             self.debug_port = _free_tcp_port()
         with self._timed("driver.start"):
@@ -554,7 +741,14 @@ class PlaywrightCdpEngine(Engine):
         # the first locator initializes Playwright's script on the open page.
         playwright.selectors.register("testence_rendered", SELECTOR, content_script=True)
         playwright.selectors.register(
-            "testence_scan", outcome_snapshot.SELECTOR, content_script=True
+            "testence_scan",
+            outcome_snapshot.SELECTOR.replace("__CURRENT_FINGERPRINT__", self._CURRENT_FINGERPRINT),
+            content_script=True,
+        )
+        playwright.selectors.register(
+            "testence_table",
+            table.SELECTOR.replace("__FINGERPRINT__", self._FINGERPRINT_FN),
+            content_script=True,
         )
         if self.cdp_url:
             assert self._browser is not None
@@ -596,6 +790,8 @@ class PlaywrightCdpEngine(Engine):
                     args=[f"--remote-debugging-port={self.debug_port}"],
                 )
             self._launched_here = True
+            if browser_only:
+                return
             with self._timed("context.create"):
                 self._context = self._browser.new_context(
                     ignore_https_errors=self.ignore_https_errors, **self._context_options()
@@ -627,7 +823,7 @@ class PlaywrightCdpEngine(Engine):
                 raise ValueError(f"unknown emulation device {device!r}{hint}")
             options.update(devices[device])
             options.pop("default_browser_type", None)
-        for key in ("locale", "timezone_id", "color_scheme", "user_agent"):
+        for key in ("locale", "timezone_id", "color_scheme", "user_agent", "device_scale_factor"):
             if self.emulation.get(key):
                 options[key] = self.emulation[key]
         permissions = list(self.emulation.get("permissions") or [])
@@ -706,6 +902,7 @@ class PlaywrightCdpEngine(Engine):
         other._sticky = set()
         other._capture_omissions = {}
         other._capture_bytes = 0
+        other._last_network_drop = -1
         other._waits = []
         other._extra_headers = {}
         other._mocked = set()
@@ -757,27 +954,42 @@ class PlaywrightCdpEngine(Engine):
     def capabilities(self) -> frozenset[str]:
         return frozenset(cap.value for cap in Capability)
 
-    def finish_recording(self, *, failed: bool, directory: Path) -> list[dict[str, str]]:
+    def finish_recording(
+        self, *, failed: bool, directory: Path | Callable[[], Path]
+    ) -> list[dict[str, str]]:
         """Save or discard this context's trace and video; return what was saved.
 
         Called once per test, before the context closes: a video is complete only
         after its page closes, so this closes the context when video is on. Files are
         written raw — DOM snapshots, network and pixels as the page showed them — and
-        the returned entries say so (``redaction: none``).
+        the returned entries say so (``redaction: none``). A directory provider
+        creates and returns the attempt folder only when a file will be saved.
         """
         saved: list[dict[str, str]] = []
         context = self._context
-        if context is None:
+        if context is None or (not self._tracing and self.video == "off"):
             return saved
-        directory.mkdir(parents=True, exist_ok=True)
+        destination: Path | None = None
+
+        def output() -> Path:
+            nonlocal destination
+            if destination is None:
+                if callable(directory):
+                    destination = directory()
+                else:
+                    directory.mkdir(parents=True, exist_ok=True)
+                    destination = directory
+            return destination
+
         if self._tracing:
-            self._tracing = False
             if self.trace == "on" or failed:
-                target = directory / "trace.zip"
+                target = output() / "trace.zip"
+                self._tracing = False
                 with self._measure("trace.stop", nested_in="recording"):
                     context.tracing.stop(path=str(target))
                 saved.append({"kind": "trace", "path": str(target), "redaction": "none"})
             else:
+                self._tracing = False
                 with self._measure("trace.stop", nested_in="recording"):
                     context.tracing.stop()
         if self.video != "off":
@@ -790,7 +1002,7 @@ class PlaywrightCdpEngine(Engine):
             keep = self.video == "on" or failed
             for index, video in enumerate(videos):
                 if keep:
-                    target = directory / f"video-{index + 1}.webm"
+                    target = output() / f"video-{index + 1}.webm"
                     video.save_as(str(target))
                     saved.append({"kind": "video", "path": str(target), "redaction": "none"})
                 with suppress(Exception):
@@ -880,7 +1092,7 @@ class PlaywrightCdpEngine(Engine):
                     state["finished"] = True
                 timer.cancel()
         if state["fired"]:
-            self._waits.append(
+            self._record_wait(
                 {
                     "op": "close.deadline_exceeded",
                     "detail": op,
@@ -901,19 +1113,25 @@ class PlaywrightCdpEngine(Engine):
 
         def admitted(content_type: str) -> bool:
             media_type = content_type.partition(";")[0].strip().lower()
-            return self.capture_network_bodies and any(
+            return any(
                 media_type == allowed
                 or media_type.endswith("+json")
                 and allowed == "application/json"
                 for allowed in self.admitted_body_content_types
             )
 
-        def bounded(value: str, limit: int | None = None) -> str:
-            cap = self.body_cap_bytes if limit is None else limit
-            raw = value.encode("utf-8")
+        def bounded_console(value: str) -> str:
+            cap = self.body_cap_bytes
+            raw = value[: cap + 1].encode("utf-8")
             if len(raw) <= cap:
                 return value
             return raw[:cap].decode("utf-8", errors="ignore")
+
+        def body_size(value: str) -> int:
+            # A character count over the cap already rules out capture.
+            if len(value) > self.body_cap_bytes or value.isascii():
+                return len(value)
+            return len(value.encode("utf-8"))
 
         def declared_size(headers: dict[str, str]) -> int | None:
             try:
@@ -932,39 +1150,58 @@ class PlaywrightCdpEngine(Engine):
             self._capture_bytes += size
             return True
 
+        def capture_request(request: Any, method: str) -> str | None:
+            # Playwright builds a new headers dict on every property access.
+            # The default metadata-only policy needs neither headers nor body.
+            if self.capture_network_bodies:
+                try:
+                    headers = request.headers
+                    if admitted(str(headers.get("content-type", ""))):
+                        size = declared_size(headers)
+                        if size is None:
+                            # Chromium typically omits content-length. Check size
+                            # before decoding, even for an admitted media type.
+                            raw = request.post_data_buffer
+                            if raw is not None:
+                                size = len(raw)
+                        if size is not None and size <= self.body_cap_bytes:
+                            body = request.post_data
+                            return body or None
+                except Exception:  # noqa: BLE001 - malformed body must not lose the request
+                    omit("request_body_error")
+                    return None
+            if method not in {"GET", "HEAD"}:
+                omit("request_body_policy")
+            return None
+
         def on_request(request: Any) -> None:
-            if self.api_prefix not in request.url:
+            url = request.url
+            if self.api_prefix not in url:
                 return
             if len(self._net) >= _TAP_RECORD_CAP:
                 omit("network_record_cap")
+                self._last_network_drop = len(self._net)
                 return
-            headers = request.headers
-            content_type = str(headers.get("content-type", ""))
-            size = declared_size(headers)
-            if size is None and admitted(content_type):
-                # Chromium does not list content-length among a request's headers, so
-                # every request body went uncaptured. The body already arrived with the
-                # request event; its length costs nothing to read.
-                try:
-                    raw = request.post_data_buffer
-                except Exception:  # noqa: BLE001 - evidence capture is best-effort
-                    raw = None
-                size = len(raw) if raw is not None else None
-            captured_body = None
-            if admitted(content_type) and size is not None and size <= self.body_cap_bytes:
-                body = request.post_data or None
-                captured_body = bounded(body) if body else None
-            elif request.method not in {"GET", "HEAD"}:
-                omit("request_body_policy")
-            base_bytes = len(request.method.encode("utf-8")) + len(request.url.encode("utf-8"))
-            body_bytes = len(captured_body.encode("utf-8")) if captured_body else 0
+            method = request.method
+            captured_body = capture_request(request, method)
+            base_bytes = len(method.encode("utf-8")) + len(url.encode("utf-8"))
+            body_bytes = 0
+            if captured_body:
+                # The declared size may describe compressed bytes. A prefix
+                # ending in valid JSON is not the complete request.
+                body_bytes = body_size(captured_body)
+                if body_bytes > self.body_cap_bytes:
+                    omit("request_body_policy")
+                    captured_body = None
+                    body_bytes = 0
             if not reserve(base_bytes + body_bytes, "network_byte_cap"):
                 if captured_body is None or not reserve(base_bytes, "network_byte_cap"):
+                    self._last_network_drop = len(self._net)
                     return
                 captured_body = None
             rec = NetRecord(
-                method=request.method,
-                url=request.url,
+                method=method,
+                url=url,
                 status=None,
                 started_ms=time.monotonic() * 1000,
                 duration_ms=None,
@@ -973,40 +1210,53 @@ class PlaywrightCdpEngine(Engine):
             self._pending[request] = rec
             self._net.append(rec)
 
+        def capture_response(response: Any, rec: NetRecord, status: int) -> None:
+            if not self.capture_network_bodies:
+                omit("response_body_policy")
+                return
+            try:
+                headers = response.headers
+                size = declared_size(headers)
+                if (
+                    size is None
+                    or size > self.body_cap_bytes
+                    or not admitted(str(headers.get("content-type", "")))
+                ):
+                    omit("response_body_policy")
+                    return
+                # Chromium has no body handle for a 204. A DELETE explicitly
+                # declaring zero bytes needs no body read. Keep other statuses
+                # and any declared content on the ordinary capture path.
+                if rec.method == "DELETE" and status == 204 and size == 0:
+                    return
+                captured = response.text()
+                size = body_size(captured)
+                if size > self.body_cap_bytes:
+                    omit("response_body_policy")
+                elif reserve(size, "network_byte_cap"):
+                    rec.response_body = captured
+            except Exception:  # noqa: BLE001 - evidence capture is best-effort
+                rec.response_body = "<body unavailable>"
+                omit("response_body_error")
+
         def on_response(response: Any) -> None:
-            mocked = response.request in self._mocked
-            self._mocked.discard(response.request)
-            rec = self._pending.pop(response.request, None)
+            request = response.request
+            mocked = request in self._mocked
+            self._mocked.discard(request)
+            rec = self._pending.pop(request, None)
             if rec is None:
                 return
             rec.duration_ms = time.monotonic() * 1000 - rec.started_ms
             rec.mocked = rec.mocked or mocked
-            # Bodies are kept for every error AND every mutation: the response to
-            # a POST/PATCH the UI just made carries the entity (with its id), which
-            # is what wait_for_response callers synchronize on. GET bodies stay
-            # uncaptured — list responses are large and an oracle can re-ask.
-            content_type = str(response.headers.get("content-type", ""))
-            size = declared_size(response.headers)
-            should_consider = (response.status >= 400) or rec.method != "GET"
-            if (
-                should_consider
-                and admitted(content_type)
-                and size is not None
-                and size <= self.body_cap_bytes
-            ):
-                try:
-                    captured = bounded(response.text())
-                    if reserve(len(captured.encode("utf-8")), "network_byte_cap"):
-                        rec.response_body = captured
-                except Exception:  # noqa: BLE001 - evidence capture is best-effort
-                    rec.response_body = "<body unavailable>"
-                    omit("response_body_error")
-            elif should_consider:
-                omit("response_body_policy")
+            # Only errors and non-GETs are eligible. A permitted mutation
+            # response can carry the entity id wait_for_response needs.
+            status = response.status
+            if status >= 400 or rec.method != "GET":
+                capture_response(response, rec, status)
             # Status LAST, deliberately: wait_for_response keys on it, so setting it
             # before the body is captured hands the caller a record whose body is
             # still empty — a race that showed up as "the create response has no id".
-            rec.status = response.status
+            rec.status = status
 
         def on_request_failed(request: Any) -> None:
             """A request that never produced a response.
@@ -1030,7 +1280,7 @@ class PlaywrightCdpEngine(Engine):
 
         def on_console(msg: Any) -> None:
             if msg.type in ("error", "warning"):
-                text = bounded(str(msg.text))
+                text = bounded_console(str(msg.text))
                 size = len(msg.type.encode("utf-8")) + len(text.encode("utf-8"))
                 if len(self._console) >= _TAP_RECORD_CAP:
                     omit("console_record_cap")
@@ -1090,17 +1340,56 @@ class PlaywrightCdpEngine(Engine):
             raise
         finally:
             record["ms"] = round((time.monotonic() - started) * 1000, 1)
-            record["ok"] = ok
-            self._waits.append(record)
+            record["ok"] = ok and record.get("ok", True)
+            if not record["ok"]:
+                record.pop("confirmation", None)
+                record.pop("visibility_probes", None)
+                record.pop("hidden_probes", None)
+                record.pop("text_probes", None)
+                record.pop("state_probes", None)
+                record.pop("field_probes", None)
+                record.pop("row_samples", None)
+                record.pop("row_cost", None)
+            self._record_wait(record)
+
+    def _record_wait(self, entry: dict[str, Any]) -> None:
+        self._waits.append(entry)
+        scope = secondary_waits.active.get()
+        if scope is not None and scope[0] is self and not entry.get("nested_in"):
+            scope[1].append(secondary_waits.summary(entry))
 
     # -- targets -----------------------------------------------------------
 
-    def _locate(self, target: Target) -> Locator:
+    def _locate(self, target: Target, *, unique_depth: int | None = None) -> Locator:
         if self._render_due:
             self.flush_render_probe()  # see _require_page
-        page = (
-            self._locate(target.within) if target.within else (self._scope or self._require_page())
-        )
+        # A Locator resolves the current DOM on every call, including after
+        # navigation. Only its Python construction is shared with diagnostics.
+        slot = _step_locator.active.get()
+        if (
+            slot is not None
+            and slot.engine is self
+            and slot.target is target
+            and unique_depth is None
+            and not self._tracing
+            and self._scope is self._page
+            and type(self._page) is Page
+        ):
+            if slot.page is self._page and slot.locator is not None:
+                return slot.locator
+            origin = self._page
+            locator = self._build_locator(target, unique_depth=None)
+            slot.page, slot.locator = origin, locator
+            return locator
+        return self._build_locator(target, unique_depth=unique_depth)
+
+    def _build_locator(self, target: Target, *, unique_depth: int | None) -> Locator:
+        page: Locator | FrameLocator | Page
+        if target.within:
+            parent_depth = unique_depth + 1 if unique_depth is not None else None
+            page = self._locate(target.within, unique_depth=parent_depth)
+        else:
+            page = self._scope or self._require_page()
         exact = target.matches_exactly()
         if target.kind == "role":
             loc = page.get_by_role(target.value, name=target.name, exact=exact)  # type: ignore[arg-type]
@@ -1114,6 +1403,10 @@ class PlaywrightCdpEngine(Engine):
             loc = page.get_by_placeholder(target.value, exact=exact)
         else:
             loc = page.locator(target.value)
+        if unique_depth is not None:
+            if target.nth is not None:
+                raise ValueError("unique text cannot use a positional nth target")
+            return loc.locator(f"testence_rendered=d{unique_depth}")
         if target.nth is not None:
             loc = loc.nth(target.nth)
         return loc
@@ -1169,7 +1462,7 @@ class PlaywrightCdpEngine(Engine):
         distinction is the price of the speed, and it is deliberate rather than
         hidden.
         """
-        full = url if url.startswith(("http", "file:")) else f"{self.base_url}{url}"
+        full = url if _URL_SCHEME.match(url) else f"{self.base_url}{url}"
         page = self._require_page()
         current = page.url
         same_origin = (
@@ -1188,7 +1481,7 @@ class PlaywrightCdpEngine(Engine):
                     history.pushState({}, '', target);
                     window.dispatchEvent(new PopStateEvent('popstate'));
                 }""",
-                path,
+                full,
             )
         return True
 
@@ -1224,7 +1517,7 @@ class PlaywrightCdpEngine(Engine):
         """Drop a deferred render probe: the next step waits for its own element."""
         if self._render_due:
             self._render_due = False
-            self._waits.append(
+            self._record_wait(
                 {"op": "wait_until_rendered(skipped)", "detail": "", "ms": 0.0, "ok": True}
             )
 
@@ -1241,32 +1534,24 @@ class PlaywrightCdpEngine(Engine):
         """
         absolute = bool(_URL_SCHEME.match(url))
         full = url if absolute else f"{self.base_url}{url}"
-        page = self._page
-        if (
-            page is not None
-            and self.base_url
-            and _under(page.url, self.base_url)
-            and _under(full, self.base_url)
-            and self._app_mounted()
-        ):
+        # A deferred render probe can run across a redirect. Read the
+        # current URL only after the probe has returned.
+        page = self._require_page()
+        if self.base_url and _under(page.url, self.base_url) and _under(full, self.base_url):
             path = full[len(self.base_url) :] or "/"
             with self._timed("open(navigate)", path) as probe:
-                reacted = bool(page.evaluate(_PUSH_ROUTE_JS, [path, _ROUTER_REACTION_MS]))
-                probe["router_probe"] = "mutation" if reacted else "fallback"
-            if reacted:
+                result = page.evaluate(_PUSH_ROUTE_JS, [full, _ROUTER_REACTION_MS])
+                if result == "unmounted":
+                    probe["op"] = "open(unmounted)"
+                elif result in ("mutation", "fallback"):
+                    probe["router_probe"] = result
+                else:
+                    raise RuntimeError("invalid router observation after open")
+            if result == "mutation":
                 return "navigate"
-            # The URL changed but nothing on the page did: no router listens to popstate.
-            # A document load is the only way to show the route.
+            # No mounted app or no timely reaction to popstate.
         self.goto(url)
         return "goto"
-
-    def _app_mounted(self) -> bool:
-        """Whether the page shows a rendered application right now (no waiting)."""
-        try:
-            # A probe still due runs first (_require_page): the document may be booting.
-            return bool(self._require_page().evaluate(_RENDERED_JS))
-        except Exception:  # noqa: BLE001 - a page that cannot answer is not mounted
-            return False
 
     def settle(self, timeout_ms: int = 1_500) -> bool:
         """Wait for network quiet. Short and optional by design: apps that poll or
@@ -1304,11 +1589,16 @@ class PlaywrightCdpEngine(Engine):
             self._locate(target).fill(value, force=fast)
 
     def select(self, target: Target, value: str) -> None:
-        self._locate(target).select_option(value)
+        # Check the whole reply on both paths. In particular a compatibility
+        # binding can match an earlier label. Never repeat the input/change.
+        with self._timed("select", target.describe()):
+            selected = select_value(self._locate(target), value)
+            if selected != [value]:
+                raise AssertionError("select by value returned a different option")
 
     def select_label(self, target: Target, label: str) -> None:
         """Choose the option a person reads, not its ``value`` attribute."""
-        with self._timed("select_label", f"{target.describe()} {label!r}"):
+        with self._timed("select_label", target.describe()):
             self._locate(target).select_option(label=label)
 
     def hover(self, target: Target) -> None:
@@ -1714,14 +2004,16 @@ class PlaywrightCdpEngine(Engine):
 
     @staticmethod
     def _wait_for_node(
-        locator: Locator,
+        locator: Locator | outcome_snapshot.Wake,
         state: Literal["visible", "hidden", "attached", "detached"],
         timeout_ms: int,
         *,
         text: bool = False,
     ) -> None:
-        if text and state == "visible":
-            # The full locator is resolved again to confirm rendered text.
+        if isinstance(locator, outcome_snapshot.Wake):
+            locator.read(timeout_ms)
+        elif text and state == "visible":
+            # Confirmation needs only the wait result, never an ElementHandle.
             wait_text_candidate(locator, timeout_ms)
         elif state == "attached":
             # A bounded, strict read resolves the element without transferring
@@ -1730,50 +2022,95 @@ class PlaywrightCdpEngine(Engine):
         else:
             locator.wait_for(state=state, timeout=timeout_ms)
 
+    @staticmethod
+    def _remaining_read_budget(deadline: float, budget: int, phase: str) -> int:
+        if budget <= 0:
+            return budget
+        remaining = min(budget, math.ceil((deadline - time.monotonic()) * 1000))
+        # A zero timeout would disable Playwright's deadline.
+        if remaining <= 0:
+            raise PlaywrightTimeoutError(f"no time to confirm {phase}")
+        return remaining
+
     def _wait_for_visibility(
         self,
-        locator: Locator,
+        locator: Locator | outcome_snapshot.Wake,
         timeout_ms: int,
         state: Literal["visible", "hidden", "attached", "detached"] = "visible",
         *,
         text: bool = False,
         outcome: bool = False,
-    ) -> None:
-        """Bound early backoff on a read-only condition under one deadline."""
+        row_text: bool = False,
+        first_text: bool = False,
+    ) -> tuple[int, int, int]:
+        """Return prior timeouts, their budgets in ms and host time in microseconds."""
         # A native wait backs off enough to miss hundreds of milliseconds
         # after a short UI update. Keep each probe native (strict, scoped,
         # and bounded even when the renderer is blocked). In a trace
         # keep the single call so a passing check shows no timed-out probes.
         if timeout_ms < 500 or self._tracing:
-            if state == "hidden":
+            if isinstance(locator, outcome_snapshot.Wake):
+                self._wait_for_node(locator, state, timeout_ms)
+            elif state == "hidden":
                 pw_expect(locator).to_be_hidden(timeout=timeout_ms)
             else:
                 locator.wait_for(state=state, timeout=timeout_ms)
-            return
-        deadline = time.monotonic() + timeout_ms / 1000
+            return (0, 0, 0)
+        started = time.monotonic()
+        deadline = started + timeout_ms / 1000
         remaining = timeout_ms
         # Frequent reads for immediate feedback, then a wider window for
         # debounced and server-driven UI. Bound the total number of calls.
-        # A text update often lands just after the first selector lookup.
-        # Split the first window so a fresh read can begin before backoff.
-        early = (15, 85) if text else (100,)
-        # Playwright 1.62 backs off to 50 ms for a 250 ms budget.
-        # Keep one more window at 20 ms polls for delayed outcomes,
-        # then return to the cheaper cadence for long waits.
-        first_late = 245 if outcome else 250
-        for window in (*early, 100, 100, first_late, 250, 250, 250, 250, 250):
-            if remaining <= window:
+        plain = state == "visible" and not outcome
+        fixed = (
+            plain
+            and not isinstance(locator, outcome_snapshot.Wake)
+            and has_fixed_visibility_backoff(locator)
+        )
+        if plain and not text:
+            windows: tuple[int, ...] = _FIXED_VISIBLE_WINDOWS if fixed else _VISIBILITY_WINDOWS
+        elif not text:
+            windows = _OUTCOME_WINDOWS if outcome else _SHORT_WINDOWS
+        elif plain and (row_text or first_text):
+            # Avoid a 15 ms interruption during the first document lookup or
+            # while resolving a row. All probes draw on the same host budget.
+            prefix = _ROW_TEXT_WINDOWS if row_text else (99, 99, 102, 250)
+            windows = (
+                prefix
+                + _SHORT_WINDOWS[4:]
+                + (_FIXED_BACKOFF_WINDOWS if fixed else _LONG_VISIBILITY_WINDOWS)
+            )
+        elif plain and _EARLY_TEXT_WINDOWS is _DEFAULT_TEXT_PREFIX:
+            windows = _FIXED_TEXT_WINDOWS if fixed else _TEXT_WINDOWS
+        else:
+            # The paired text experiment can override only the early probes.
+            tail = (_FIXED_BACKOFF_WINDOWS if fixed else _LONG_VISIBILITY_WINDOWS) if plain else ()
+            short = _OUTCOME_WINDOWS if outcome else _SHORT_WINDOWS
+            windows = _EARLY_TEXT_WINDOWS + short[1:] + tail
+        probes = (0, 0, 0)
+        for window in windows:
+            if remaining <= window or (window == _LONG_VISIBILITY_MS and remaining < 2500):
                 break
             try:
                 self._wait_for_node(locator, state, window, text=text)
-                return
+                return probes
             except PlaywrightTimeoutError:
                 # Only a probe timeout is expected. All other errors
                 # (including strictness and a closed page) propagate at once.
-                remaining = math.ceil((deadline - time.monotonic()) * 1000)
+                last_timeout = time.monotonic()
+                remaining = math.ceil((deadline - last_timeout) * 1000)
                 if remaining <= 0:
                     raise
+                if plain or state == "hidden":
+                    # Reuse the deadline clock. A match returns immediately so
+                    # no metric calculation precedes the final deadline check.
+                    probes = (
+                        probes[0] + 1,
+                        probes[1] + window,
+                        round((last_timeout - started) * 1_000_000),
+                    )
         self._wait_for_node(locator, state, remaining, text=text)
+        return probes
 
     def expect_text(
         self, target: Target, text: str, timeout_ms: int | None = None, *, exact: bool = True
@@ -1784,27 +2121,64 @@ class PlaywrightCdpEngine(Engine):
         # counter shows 4" held against 48, 45 and 14 alike, and a benchmark run
         # caught it racing a transient value on its way to the right one. Pass
         # exact=False where the element genuinely carries surrounding text.
-        matcher: Any = re.compile(rf"^\s*{re.escape(text)}\s*$") if exact else text
-        with self._timed("expect_text", f"{target.describe()} {'==' if exact else '~'} {text!r}"):
+        with self._timed(
+            "expect_text", f"{target.describe()} {'==' if exact else '~'} {text!r}"
+        ) as record:
+            budget = timeout_ms or self.timeout_ms
+            deadline = time.monotonic() + budget / 1000
             try:
-                locator = self._locate(target).filter(has_text=matcher)
-                budget = timeout_ms or self.timeout_ms
-                deadline = time.monotonic() + budget / 1000
-                self._wait_for_visibility(locator, budget, text=True)
+                source = self._locate(target)
+                locator = text_candidate(source, text, exact=exact)
+                combined = text_collection(self._scope, target, locator, text, exact)
+                if combined is not None:
+                    row = (
+                        target.kind == "css"
+                        and self._scope is self._page
+                        and target.within is None
+                        and target.nth is None
+                        and outcome_snapshot.row_parts(target.value) is not None
+                        and is_scan_css(source, target.value)
+                    )
+                    # Only a scheduling hint. A prior check or action changes
+                    # the last wait, and clearing the ledger restores defaults.
+                    first = (
+                        target.kind == "testid"
+                        and self._scope is self._page
+                        and target.within is None
+                        and target.nth is None
+                        and len(self._waits) >= 2
+                        and self._waits[-1]["op"] == "wait_until_rendered(skipped)"
+                        and self._waits[-2]["op"] == "goto"
+                        and self._waits[-2]["ok"]
+                        and is_default_test_id(source, target.value)
+                    )
+                    remaining = self._remaining_read_budget(deadline, budget, "rendered text")
+                    probes = self._wait_for_visibility(
+                        combined, remaining, text=True, row_text=row, first_text=first
+                    )
+                    if budget and _late_confirmation(record, budget, deadline, time.monotonic()):
+                        raise PlaywrightTimeoutError("late rendered text")
+                    if probes is not None:
+                        record["text_probes"] = probes
+                    return
+                # Wrappers and raw frame transitions keep the two-stage read.
+                self._wait_for_visibility(
+                    locator,
+                    self._remaining_read_budget(deadline, budget, "text candidate"),
+                    text=True,
+                )
                 # A visible box can contain a hidden success message. Keep
                 # strictness above, then resolve the full locator again with
                 # both text layout and visibility under the same deadline.
                 rendered = visible_only(locator.locator(rendered_text(text, exact)))
-                remaining = math.ceil((deadline - time.monotonic()) * 1000) if budget else 0
-                if budget and remaining <= 0:
-                    raise PlaywrightTimeoutError("no time to confirm rendered text")
+                remaining = self._remaining_read_budget(deadline, budget, "rendered text")
                 # The text may be present before its layout is visible.
                 # Bound native backoff on this same strict selector too.
                 if remaining < 500 or self._tracing:
                     rendered.get_attribute("", timeout=remaining)
                 else:
                     self._wait_for_visibility(rendered, remaining, state="attached")
-                if budget and time.monotonic() > deadline:
+                if budget and _late_confirmation(record, budget, deadline, time.monotonic()):
                     raise PlaywrightTimeoutError("late rendered text")
             except PlaywrightTimeoutError as exc:
                 # A completed wait for text that never appeared is the product
@@ -1815,35 +2189,196 @@ class PlaywrightCdpEngine(Engine):
                     f"{target.describe()}, which did not appear"
                 ) from exc
 
-    def expect_visible(self, target: Target, timeout_ms: int | None = None) -> None:
-        with self._timed("expect_visible", target.describe()):
+    def expect_table(
+        self, target: Target, columns: list[int], rows: list[list[str]], timeout_ms: int
+    ) -> dict[str, Any]:
+        """Check the complete table body, including exact multiplicities, in one sample."""
+        with self._timed("expect_table", target.describe()) as record:
+            deadline = time.monotonic() + timeout_ms / 1000
+            page = self._require_page()
+            scan = table.build_scan(self._scope or page, self._locate(target), columns, rows)
             try:
-                self._wait_for_visibility(self._locate(target), timeout_ms or self.timeout_ms)
+                snapshot = table.sample(page, scan, deadline)
+            except AssertionError:
+                record["condition"] = "mismatch"
+                raise
+            if (
+                not self._valid_fingerprint(snapshot)
+                or snapshot["tag"] != "table"
+                or snapshot["text"] != ""
+            ):
+                raise RuntimeError("invalid table snapshot")
+            record["condition"] = "matched"
+            return snapshot
+
+    def observe_together(
+        self, row: Target, checks: list[RowCheck], timeout_ms: int
+    ) -> list[str | None]:
+        """One coherent sample with one result per field, in declaration order."""
+        from .row import build_scan, sample
+
+        with self._timed("observe_together", f"{len(checks)} checks") as record:
+            deadline = time.monotonic() + timeout_ms / 1000
+            page = self._require_page()
+            keys = dict.fromkeys(check.target for check in checks)
+            children = {target: self._locate(target) for target in keys}
+            positions = {target: i for i, target in enumerate(keys, 1)}
+            scan = build_scan(self._scope or page, self._locate(row), children, checks)
+            count_index = next(
+                (i for i, c in enumerate(checks) if c.method == "expect_count"), None
+            )
+            results = sample(
+                page,
+                scan,
+                [positions[c.target] for c in checks],
+                deadline,
+                counted=count_index is not None,
+                count_index=count_index,
+                record=record,
+            )
+            # A second row can be empty, leaving exactly one matching child.
+            # A field cannot prove which row it belongs to in that case.
+            if not any(results):
+                record["condition"] = "matched"
+                return results
+            record["condition"] = "ambiguous" if "ambiguous" in results else "mismatch"
+            for check, reason in zip(checks, results, strict=True):
+                if check.method == "expect_count" and reason:
+                    prefix = check.target.value + " "
+                    for i, field in enumerate(checks):
+                        if field.target.value.startswith(prefix):
+                            results[i] = reason
+            return results
+
+    def expect_unique_text(
+        self, target: Target, text: str, timeout_ms: int | None = None, *, exact: bool = True
+    ) -> None:
+        """Check rendered text and every unfiltered address in the same selector query."""
+        with self._timed(
+            "expect_text", f"unique {target.describe()} {'==' if exact else '~'} {text!r}"
+        ) as record:
+            budget = timeout_ms or self.timeout_ms
+            deadline = time.monotonic() + budget / 1000
+            try:
+                candidate = text_candidate(self._locate(target, unique_depth=0), text, exact=exact)
+                rendered = visible_only(candidate.locator(rendered_text(text, exact)))
+                # Both arms resolve synchronously in the same live frame.
+                # The first resets the guard and returns no nodes. The second
+                # walks the actual address only once, checking each scope.
+                scope = self._scope or self._require_page()
+                result = scope.locator("testence_rendered=begin").or_(rendered)
+                remaining = self._remaining_read_budget(deadline, budget, "unique text")
+                if remaining < 500 or self._tracing:
+                    result.get_attribute("", timeout=remaining)
+                    probes = (0, 0, 0)
+                else:
+                    probes = self._wait_for_visibility(result, remaining, text=True)
+                if budget and _late_confirmation(record, budget, deadline, time.monotonic()):
+                    raise PlaywrightTimeoutError("late unique text")
+                if probes is not None:
+                    record["text_probes"] = probes
+            except PlaywrightTimeoutError as exc:
+                raise AssertionError(
+                    f"expected text {text!r} {'exactly' if exact else 'within'} "
+                    f"unique {target.describe()}, which did not appear"
+                ) from exc
+
+    def expect_visible(self, target: Target, timeout_ms: int | None = None) -> None:
+        with self._timed("expect_visible", target.describe()) as record:
+            budget = timeout_ms or self.timeout_ms
+            deadline = time.monotonic() + budget / 1000
+            try:
+                locator = self._locate(target)
+                probes = self._wait_for_visibility(
+                    locator, self._remaining_read_budget(deadline, budget, "visibility")
+                )
             except PlaywrightTimeoutError as exc:
                 raise AssertionError(f"target did not become visible: {target.describe()}") from exc
+            # The driver may deliver its first match after the requested timeout.
+            if budget > 0 and _late_confirmation(record, budget, deadline, time.monotonic()):
+                raise AssertionError(
+                    f"expect_visible {target.describe()}: no confirmation within {budget} ms"
+                ) from PlaywrightTimeoutError("late visibility confirmation")
+            if probes is not None:
+                record["visibility_probes"] = probes
 
     def expect_settled(self, target: Target, timeout_ms: int | None = None) -> None:
         """Wait until the target stops moving and lies wholly inside the viewport.
 
         Settled means the same ``getBoundingClientRect`` in two consecutive animation
         frames, inside the viewport: a drawer still sliding in, or a panel mid-way
-        through its transition, measures a size it never keeps. The frames are
-        counted in the page, in one round trip; a page that paints no frames (a
-        hidden tab) fails at the deadline instead of hanging.
+        through its transition, measures a size it never keeps. Count frames in
+        the page and check delivery against the original host deadline.
         """
-        timeout = timeout_ms or self.timeout_ms
-        with self._timed("expect_settled", target.describe()):
-            started = time.monotonic()
+        self._settle_target(target, timeout_ms or self.timeout_ms)
+
+    def _settle_target(
+        self, target: Target, timeout: int, *, transfer: ExitStack | None = None
+    ) -> tuple[Locator, ElementHandle, dict[str, float]] | None:
+        with self._timed("expect_settled", target.describe()) as record:
+            deadline = time.monotonic() + timeout / 1000
             locator = self._locate(target)
+            failure = f"{target.describe()} did not settle within {timeout} ms"
+            page = self._page
+            selector = page_selector(page, locator)
+            element = None
             try:
-                locator.wait_for(state="visible", timeout=timeout)
+                remaining = self._remaining_read_budget(deadline, timeout, "visibility")
+                if selector is not None and page is not None:
+                    # Locator.wait_for discards this same visible handle.
+                    element = page.wait_for_selector(
+                        selector, state="visible", strict=True, timeout=remaining
+                    )
+                    if element is None:
+                        raise PlaywrightError("visible wait returned no element")
+                else:
+                    locator.wait_for(state="visible", timeout=remaining)
             except PlaywrightTimeoutError as exc:
-                raise AssertionError(f"target did not become visible: {target.describe()}") from exc
-            remaining = max(int(timeout - (time.monotonic() - started) * 1000), 1)
-            result = locator.evaluate(_SETTLED_JS, remaining, timeout=timeout)
-            if not result.get("ok"):
-                rect = result.get("rect") or {}
-                viewport = result.get("viewport") or {}
+                raise AssertionError(f"{failure}: target did not become visible") from exc
+            try:
+                if element is None:
+                    remaining = self._remaining_read_budget(deadline, timeout, "settled box")
+                    element = locator.element_handle(timeout=remaining)
+                    remaining = self._remaining_read_budget(deadline, timeout, "animation frames")
+                    result = element.evaluate(_SETTLED_JS, remaining)
+                else:
+                    remaining = self._remaining_read_budget(deadline, timeout, "animation frames")
+                    result = locator.evaluate_all(_SETTLED_MATCH_JS, [element, remaining])
+                received = time.monotonic()
+                if not isinstance(result, dict) or type(result.get("ok")) is not bool:
+                    raise AssertionError(f"{failure}: invalid frame confirmation")
+                if result["ok"]:
+                    frames = result.get("frames")
+                    if type(frames) is not int or frames < 2:
+                        raise AssertionError(f"{failure}: invalid frame confirmation")
+                    if timeout > 0 and _late_confirmation(record, timeout, deadline, received):
+                        raise PlaywrightTimeoutError("late settled box confirmation")
+                if transfer is not None and selector is not None and result.get("ok") is True:
+                    # Hand ownership to this one measurement. The outer stack
+                    # also handles errors while closing the timing record.
+                    sample = (locator, element, _box(result["rect"]))
+                    transfer.callback(element.dispose)
+                    element = None
+                    return sample
+            except PlaywrightTimeoutError as exc:
+                raise AssertionError(failure) from exc
+            finally:
+                # A cleanup timeout is a transport failure, not a moving box.
+                if element is not None:
+                    element.dispose()
+            if result.get("ok") is not True:
+                if result.get("reason") == "ambiguous":
+                    raise AssertionError(
+                        f"multiple elements match {target.describe()} after visibility"
+                    )
+                if result.get("reason") == "replaced":
+                    raise AssertionError(
+                        f"{target.describe()} disappeared or changed after visibility"
+                    )
+                rect = result.get("rect")
+                viewport = result.get("viewport")
+                if not isinstance(rect, dict) or not isinstance(viewport, dict):
+                    raise AssertionError(f"{failure}: invalid frame diagnostics")
                 where = (
                     f"last box x={rect.get('x')} y={rect.get('y')} "
                     f"w={rect.get('width')} h={rect.get('height')} in a "
@@ -1851,12 +2386,13 @@ class PlaywrightCdpEngine(Engine):
                 )
                 reason = {
                     "moving": "it was still moving",
+                    "hidden": "it was hidden",
                     "outside": "it was not wholly inside the viewport; scroll it into view",
-                    "frames": "the page painted no animation frames",
+                    "frames": "the page painted fewer than two animation frames",
+                    "late": "the last frame arrived too late",
                 }.get(str(result.get("reason")), str(result.get("reason")))
-                raise AssertionError(
-                    f"{target.describe()} did not settle within {timeout} ms: {reason} ({where})"
-                )
+                raise AssertionError(f"{failure}: {reason} ({where})")
+            return None
 
     # -- state assertions ---------------------------------------------------
     #
@@ -1866,12 +2402,18 @@ class PlaywrightCdpEngine(Engine):
     # environment failure (the rule expect_text and expect_visible follow).
 
     def _assert_state(
-        self, op: str, detail: str, timeout_ms: int, check: Callable[[], None]
+        self,
+        op: str,
+        detail: str,
+        timeout_ms: int,
+        check: Callable[[float], _StateProbes | tuple[int, int, int] | None],
+        *,
+        visible_field: bool = False,
     ) -> None:
-        with self._timed(op, detail):
+        with self._timed(op, detail) as record:
             deadline = time.monotonic() + timeout_ms / 1000
             try:
-                check()
+                probes = check(deadline)
             except AssertionError as exc:
                 # Playwright appends its call log; the first lines carry the verdict.
                 lines = [line for line in str(exc).splitlines() if line.strip()]
@@ -1879,15 +2421,23 @@ class PlaywrightCdpEngine(Engine):
                 raise AssertionError(f"{op} {detail}: {summary}") from exc
             # A native expectation can finish its first read on an occupied
             # renderer after the requested timeout. Only timely replies count.
-            if timeout_ms > 0 and time.monotonic() > deadline:
+            if timeout_ms > 0 and _late_confirmation(
+                record, timeout_ms, deadline, time.monotonic()
+            ):
                 raise AssertionError(f"{op} {detail}: no confirmation within {timeout_ms} ms")
+            if op == "expect_hidden" and probes is not None:
+                record["hidden_probes"] = probes
+            elif probes is not None:
+                record["field_probes" if visible_field else "state_probes"] = probes
 
     def expect_hidden(self, target: Target, timeout_ms: int | None = None) -> None:
         timeout = timeout_ms or self.timeout_ms
 
-        def check() -> None:
+        def check(deadline: float) -> tuple[int, int, int]:
             try:
-                self._wait_for_visibility(self._locate(target), timeout, "hidden")
+                locator = self._locate(target)
+                remaining = self._remaining_read_budget(deadline, timeout, "hidden")
+                return self._wait_for_visibility(locator, remaining, "hidden")
             except PlaywrightTimeoutError as exc:
                 raise AssertionError(f"target did not become hidden within {timeout} ms") from exc
             except PlaywrightError as exc:
@@ -1901,10 +2451,11 @@ class PlaywrightCdpEngine(Engine):
     def expect_value(self, target: Target, value: str, timeout_ms: int | None = None) -> None:
         timeout = timeout_ms or self.timeout_ms
 
-        def check() -> None:
+        def check(deadline: float) -> _StateProbes:
             locator = self._locate(target)
-            self._wait_for_state(
+            return self._wait_for_state(
                 timeout,
+                deadline,
                 f"value did not match within {timeout} ms",
                 lambda ms: locator.input_value(timeout=ms) == value,
                 lambda ms: pw_expect(locator).to_have_value(value, timeout=ms),
@@ -1912,10 +2463,220 @@ class PlaywrightCdpEngine(Engine):
 
         self._assert_state(
             "expect_value",
-            f"{target.describe()} == {value!r}",
+            target.describe(),
             timeout,
             check,
         )
+
+    # One snapshot per poll. A separate visibility check can refer to an earlier
+    # field and allow a hidden replacement to supply the value. Only a verdict
+    # and optionally a text-free fingerprint cross back, never the field contents.
+    _VISIBLE_VALUE = """(nodes, expected) => {
+        if (nodes.length !== 1) return nodes.length ? "ambiguous" : "missing";
+        // Script-level declarations can shadow browser constructors. Use the
+        // window's interfaces, including for fields with own geometry methods.
+        const {Element, Node, Object, HTMLInputElement, HTMLTextAreaElement,
+               HTMLSelectElement} = window;
+        const el = nodes[0];
+        const native = (node, proto, key) =>
+            Object.getOwnPropertyDescriptor(proto, key).get.call(node);
+        const visible = node => {
+            const box = Element.prototype.getBoundingClientRect.call(node);
+            return native(node, Node.prototype, "isConnected") &&
+                box.width > 0 && box.height > 0 &&
+                Element.prototype.checkVisibility.call(node, {
+                    opacityProperty:true, visibilityProperty:true
+                });
+        };
+        if (native(el, Node.prototype, "ownerDocument") !== document || !visible(el))
+            return "hidden";
+        for (let win = window; win !== win.top; win = win.parent) {
+            const frame = win.frameElement;
+            if (!frame) return "unknown frame";
+            if (!visible(frame)) return "hidden frame";
+        }
+        // A controlled component can install an own value getter. Inspect the
+        // native control state rather than a view-model's shadow property.
+        const read = (proto, key) => native(el, proto, key);
+        let proto;
+        if (el instanceof HTMLInputElement) {
+            proto = HTMLInputElement.prototype;
+            if (["radio","checkbox","file","button","image","submit","reset","hidden"]
+                    .includes(read(proto,"type"))) return "unsupported";
+        } else if (el instanceof HTMLTextAreaElement) {
+            proto = HTMLTextAreaElement.prototype;
+        } else if (el instanceof HTMLSelectElement) {
+            proto = HTMLSelectElement.prototype;
+            if (read(proto,"multiple")) return "unsupported";
+        } else return "unsupported";
+        return read(proto,"value") === expected ? "matched" : "different";
+    }"""
+
+    # evaluate_all resolves its array before invoking the callback. A still-connected
+    # input can gain a duplicate or lose its selector in between. For an exact
+    # data-testid, resolve every open root and check the value in one browser task.
+    # Neither the test ID nor the expected value is part of the script text.
+    _TEST_ID_QUERY = """([id, expected]) => {
+        const {Document, DocumentFragment, Element, Object} = window;
+        const shadow = Object.getOwnPropertyDescriptor(Element.prototype, "shadowRoot").get;
+        const roots = [document];
+        const nodes = [];
+        while (roots.length) {
+            const root = roots.pop();
+            const api = root === document ? Document.prototype : DocumentFragment.prototype;
+            for (const el of api.querySelectorAll.call(root, "[data-testid]")) {
+                if (Element.prototype.getAttribute.call(el, "data-testid") !== id) continue;
+                if (nodes.length) return "ambiguous";
+                nodes.push(el);
+            }
+            for (const el of api.querySelectorAll.call(root, "*")) {
+                const child = shadow.call(el);
+                if (child) roots.push(child);
+            }
+        }
+        return (__CHECK__)(nodes, expected);
+    }"""
+
+    # A CSS scope is a strict ancestor. A host in that scope makes the
+    # whole shadow tree eligible. Visit each root once even for nested
+    # matching containers, as Playwright deduplicates their descendants.
+    _CSS_QUERY = """([selector, scope, expected]) => {
+        const {Document, DocumentFragment, Element, Node, Object} = window;
+        const shadow = Object.getOwnPropertyDescriptor(Element.prototype, "shadowRoot").get;
+        const parent = Object.getOwnPropertyDescriptor(Node.prototype, "parentElement").get;
+        const inside = el => el && Element.prototype.closest.call(el, scope);
+        const roots = [[document, !scope]];
+        const nodes = [];
+        while (roots.length) {
+            const [root, scoped] = roots.pop();
+            const api = root === document ? Document.prototype : DocumentFragment.prototype;
+            for (const el of api.querySelectorAll.call(root, selector)) {
+                if (!scoped && !inside(parent.call(el))) continue;
+                if (nodes.length) return "ambiguous";
+                nodes.push(el);
+            }
+            for (const el of api.querySelectorAll.call(root, "*")) {
+                const child = shadow.call(el);
+                if (child) roots.push([child, scoped || !!inside(el)]);
+            }
+        }
+        return (__CHECK__)(nodes, expected);
+    }"""
+
+    def expect_visible_value(
+        self, target: Target, value: str, timeout_ms: int | None = None
+    ) -> None:
+        """Check exact value and visibility together, preserving strict locator semantics."""
+        timeout = timeout_ms or self.timeout_ms
+        sample = field_sample.get()
+        if (
+            sample is not None
+            and sample.engine is self
+            and sample.target is target
+            and not self._tracing
+            # Preserve custom diagnostics and adapters that wrap the hook.
+            and getattr(self.element_fingerprint, "__func__", None)
+            is PlaywrightCdpEngine.element_fingerprint
+        ):
+            script = self._VISIBLE_VALUE_SAMPLE
+        else:
+            sample = None
+            script = self._VISIBLE_VALUE
+
+        def check(deadline: float) -> _StateProbes:
+            locator = self._locate(target)
+            main = self._scope is self._page and target.nth is None
+            scope = target.within
+            direct = (
+                main
+                and target.kind == "testid"
+                and scope is None
+                and is_default_test_id(locator, target.value)
+            )
+            css = (
+                main
+                and target.kind == "css"
+                and (
+                    scope is None
+                    or (scope.kind == "css" and scope.nth is None and scope.within is None)
+                )
+                and is_field_css(locator, target.value, scope.value if scope else None)
+            )
+            index = pauses = 0
+            paused = 0.0
+            status = "no observation"
+            while True:
+                # evaluate_all has no timeout. Never start a new round trip
+                # after lookup or the previous browser pause consumed the budget.
+                before = time.monotonic()
+                if timeout > 0 and before >= deadline:
+                    raise AssertionError(f"visible field value not confirmed ({status})")
+                if direct:
+                    result = self._require_page().evaluate(
+                        self._VISIBLE_TEST_ID_SAMPLE if sample else self._VISIBLE_TEST_ID_VALUE,
+                        [target.value, value],
+                    )
+                elif css:
+                    result = self._require_page().evaluate(
+                        self._VISIBLE_CSS_SAMPLE if sample else self._VISIBLE_CSS_VALUE,
+                        [target.value, scope.value if scope else None, value],
+                    )
+                else:
+                    result = locator.evaluate_all(script, value)
+                if (
+                    sample is not None
+                    and isinstance(result, list)
+                    and len(result) == 2
+                    and result[0] == "matched"
+                ):
+                    sample.snapshot = self._field_fingerprint(result[1], locator, target)
+                    break
+                if result == "matched" and sample is None:
+                    break
+                if result not in (
+                    "ambiguous",
+                    "unsupported",
+                    "unknown frame",
+                    "hidden frame",
+                    "hidden",
+                    "missing",
+                    "different",
+                ):
+                    raise RuntimeError("invalid visible field observation")
+                status = result
+                if status == "ambiguous":
+                    raise AssertionError("multiple controls match the target")
+                if status == "unsupported":
+                    raise AssertionError("expected an input, textarea or single-select control")
+                if status == "unknown frame":
+                    raise RuntimeError(f"cannot verify field value ({status})")
+                now = time.monotonic()
+                remaining = (deadline - now) * 1000
+                if remaining <= 0:
+                    raise AssertionError(f"visible field value not confirmed ({status})")
+                # The read itself already yielded to Playwright's dispatcher.
+                pause = _field_pause_ms(index, (now - before) * 1000)
+                if pause > 0:
+                    self._require_page().wait_for_timeout(min(remaining, pause))
+                    pauses += 1
+                    paused += time.monotonic() - now
+                index += 1
+            return _StateProbes(index, 0, pauses, round(paused * 1e6), 0)
+
+        self._assert_state("expect_value", target.describe(), timeout, check, visible_field=True)
+
+    def _field_fingerprint(self, value: Any, locator: Locator, target: Target) -> dict[str, Any]:
+        if value is False:
+            return FingerprintFailure()
+        if value is None:
+            return {}
+        if not valid_field_fingerprint(value) or (
+            target.kind == "testid"
+            and is_default_test_id(locator, target.value)
+            and value["testid"] != target.value
+        ):
+            return FingerprintFailure(invalid=True)
+        return value
 
     def input_value(self, target: Target) -> str:
         with self._timed("input_value", target.describe()):
@@ -1934,60 +2695,98 @@ class PlaywrightCdpEngine(Engine):
             return self.visible_outcomes(outcomes)
         # A match signals either visibility or a second node, even if both
         # are hidden. Never let a transient signal clear the way for a click.
-        if not self._outcome_probe(outcomes).count():
+        bound = outcome_snapshot.Bindings(self._scope, tuple(outcomes.items()))
+        probe = self._outcome_probe(outcomes)
+        bound.validate(self._scope, outcomes)
+        count = probe.count()
+        bound.validate(self._scope, outcomes)
+        if not count:
             return []
         existing = self.visible_outcomes(outcomes)
         if not existing:
             raise AssertionError("outcome changed during the pre-action check")
         return existing
 
-    def visible_outcomes(
-        self, outcomes: dict[str, Target], *, deadline: float | None = None
-    ) -> list[str]:
+    def _outcome_scope(self, outcomes: dict[str, Target]) -> Page | FrameLocator | None:
         if (
             self._pw is not None
             and self._page is not None
-            and self._scope is self._page
+            and self._scope is not None
             and len(outcomes) > 1
-            and all(
-                t.kind == "testid" and t.within is None and t.nth is None for t in outcomes.values()
-            )
+            and all(outcome_snapshot.supports_outcome(t) for t in outcomes.values())
         ):
-            names = list(outcomes)
-            visible, duplicate = outcome_snapshot.snapshot(
-                self._require_page(),
-                [self._locate(t) for t in outcomes.values()],
-                self.timeout_ms,
-                deadline,
-            )
+            return self._scope
+        return None
+
+    def visible_outcomes(
+        self,
+        outcomes: dict[str, Target],
+        *,
+        deadline: float | None = None,
+        _query: outcome_snapshot.Query | None = None,
+    ) -> list[str]:
+        if _query is None:
+            scope = self._outcome_scope(outcomes)
+            if scope is not None:
+                _query = outcome_snapshot.prepare(scope, outcomes, self._locate, signal=False)
+        if _query is not None:
+            # A reused locator must still honor deferred rendering and stay
+            # on its declared scope, even across a synchronous callback.
+            if self._render_due:
+                self.flush_render_probe()
+            _query.validate(self._scope, outcomes)
+            visible, duplicate = outcome_snapshot.snapshot(_query, self.timeout_ms, deadline)
+            _query.validate(self._scope, outcomes)
             if duplicate is not None:
-                name = names[duplicate]
+                name, target = _query.bindings[duplicate]
                 raise AssertionError(
-                    f"outcome {name!r} is ambiguous: {self.describe_matches(outcomes[name])}"
+                    f"outcome {name!r} is ambiguous: {self.describe_matches(target)}"
                 )
-            return [names[i] for i in visible]
-        found = []
-        for name, target in outcomes.items():
+            return [_query.bindings[i][0] for i in visible]
+        # Iterate a fixed declaration even if a callback edits the caller's
+        # dict. Check scope between reads and the full binding once per scan.
+        bound = outcome_snapshot.Bindings(self._scope, tuple(outcomes.items()))
+        found: list[str] = []
+        for name, target in bound.bindings:
             try:
+                # is_visible has no effective timeout. Do not start another
+                # lookup or dispatch a read after a deferred render consumed
+                # the budget. A partial scan can veto success, never prove it.
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
+                locator = self._locate(target)
+                bound.validate_scope(self._scope)
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
                 # Strict even with one visible and one hidden match. Reading
                 # the count first would query a different instant in the DOM.
-                if self._locate(target).is_visible():
+                if locator.is_visible():
                     found.append(name)
+                bound.validate_scope(self._scope)
             except PlaywrightError as exc:
+                bound.validate(self._scope, outcomes)
                 if "strict mode violation" not in str(exc):
                     raise
                 raise AssertionError(
                     f"outcome {name!r} is ambiguous: {self.describe_matches(target)}"
                 ) from exc
-        return found
+        else:
+            bound.validate(self._scope, outcomes)
+            return found
+        bound.validate(self._scope, outcomes)
+        if len(found) > 1:
+            raise AssertionError(f"conflicting outcomes visible: {found}")
+        raise PlaywrightTimeoutError("no time left for outcome scan")
 
     def _outcome_probe(self, outcomes: dict[str, Target]) -> Locator:
         # Wake up on a visible result OR a duplicate, even two hidden ones.
         # The first match is only a signal. It never picks the winner.
         wake: Locator | None = None
-        for target in outcomes.values():
+        for target in tuple(outcomes.values()):
             locator = self._locate(target)
-            ready = locator.locator(":scope:visible").or_(locator.nth(1))
+            # Use the same native visibility predicate as the strict snapshot.
+            # Keep the second-match arm on the original, unfiltered locator.
+            ready = visible_only(locator).or_(locator.nth(1))
             wake = ready if wake is None else wake.or_(ready)
         assert wake is not None  # wait_for_outcome requires at least one target
         return wake.first
@@ -2000,7 +2799,23 @@ class PlaywrightCdpEngine(Engine):
             # recording timed-out probes for a successful action.
             if not outcomes:
                 raise ValueError("at least one outcome is required")
-            signal = None if self._tracing else self._outcome_probe(outcomes)
+            signal: Locator | outcome_snapshot.Wake | None = None
+            query = None
+            bound: outcome_snapshot.Bindings
+            scope = self._outcome_scope(outcomes)
+            if scope is not None:
+                query = outcome_snapshot.prepare(
+                    scope, outcomes, self._locate, signal=not self._tracing
+                )
+                query.validate(self._scope, outcomes)
+                bound = query
+                if query.signal is not None:
+                    signal = outcome_snapshot.Wake(query.signal)
+            else:
+                bound = outcome_snapshot.Bindings(self._scope, tuple(outcomes.items()))
+                if not self._tracing:
+                    signal = self._outcome_probe(outcomes)
+                    bound.validate(self._scope, outcomes)
             while (remaining := deadline - time.monotonic()) > 0:
                 if signal is not None:
                     # Stay inside the short windows of _wait_for_visibility
@@ -2009,21 +2824,42 @@ class PlaywrightCdpEngine(Engine):
                     try:
                         self._wait_for_visibility(signal, window, "attached", outcome=True)
                     except PlaywrightTimeoutError:
+                        bound.validate(self._scope, outcomes)
                         continue
-                    if time.monotonic() > deadline:
+                    if query is None:
+                        bound.validate(self._scope, outcomes)
+                    if time.monotonic() >= deadline:
+                        if query is not None:
+                            query.validate(self._scope, outcomes)
+                        if isinstance(signal, outcome_snapshot.Wake):
+                            signal.check(list(outcomes))
                         break
                 # A signal can disappear. Recheck every declared result
                 # strictly, including different names for the same node.
                 try:
-                    found = self.visible_outcomes(outcomes, deadline=deadline)
-                except PlaywrightTimeoutError:
+                    if query is None:
+                        found = self.visible_outcomes(outcomes, deadline=deadline)
+                    else:
+                        found = self.visible_outcomes(outcomes, deadline=deadline, _query=query)
+                except PlaywrightError as exc:
+                    bound.validate(self._scope, outcomes)
+                    if isinstance(signal, outcome_snapshot.Wake):
+                        try:
+                            signal.check(list(outcomes))
+                        except AssertionError as conflict:
+                            raise conflict from exc
+                    if not isinstance(exc, PlaywrightTimeoutError):
+                        raise
                     break
+                if isinstance(signal, outcome_snapshot.Wake):
+                    signal.check(list(outcomes))
                 if len(found) > 1:
                     raise AssertionError(f"conflicting outcomes visible: {found}")
                 if found and time.monotonic() <= deadline:
                     return found[0]
-                if signal is None and (remaining := deadline - time.monotonic()) > 0:
-                    self._require_page().wait_for_timeout(min(50, remaining * 1000))
+                if signal is None and (now := time.monotonic()) < deadline:
+                    self._poll_pause(now, 50, deadline)
+                    bound.validate(self._scope, outcomes)
             raise AssertionError(
                 f"outcome unobserved within {timeout_ms} ms; no silent rejection established"
             )
@@ -2031,21 +2867,25 @@ class PlaywrightCdpEngine(Engine):
     def expect_count(self, target: Target, count: int, timeout_ms: int | None = None) -> None:
         timeout = timeout_ms or self.timeout_ms
 
-        def check() -> None:
+        def check(deadline: float) -> None:
             locator = self._locate(target)
             # A native count may select the first of several matching frames.
             # Keep frame resolution strict even in a trace or short wait.
             native = self._scope is None and (timeout < 500 or self._tracing)
             if native or type(count) is not int or count < 0:
-                pw_expect(locator).to_have_count(count, timeout=timeout)
+                ms = self._remaining_state_budget(deadline, timeout, "count")
+                pw_expect(locator).to_have_count(count, timeout=ms)
                 return
             try:
                 if count:
                     # In one selector resolution, item N must exist and be last.
                     last = locator.nth(count - 1).and_(locator.last)
-                    self._wait_for_visibility(last, timeout, "attached")
+                    remaining = self._remaining_read_budget(deadline, timeout, "count")
+                    self._wait_for_visibility(last, remaining, "attached")
                 else:
-                    self._wait_for_visibility(locator.first, timeout, "detached")
+                    first = locator.first
+                    remaining = self._remaining_read_budget(deadline, timeout, "count")
+                    self._wait_for_visibility(first, remaining, "detached")
             except PlaywrightTimeoutError as exc:
                 raise AssertionError(f"count did not match within {timeout} ms") from exc
             except PlaywrightError as exc:
@@ -2080,14 +2920,19 @@ class PlaywrightCdpEngine(Engine):
             "expect_enabled" if enabled else "expect_disabled",
             target.describe(),
             timeout,
-            lambda: self._wait_for_enabled(self._locate(target), enabled, timeout),
+            lambda deadline: self._wait_for_enabled(
+                self._locate(target), enabled, timeout, deadline
+            ),
         )
 
-    def _wait_for_enabled(self, locator: Locator, enabled: bool, timeout_ms: int) -> None:
+    def _wait_for_enabled(
+        self, locator: Locator, enabled: bool, timeout_ms: int, deadline: float
+    ) -> _StateProbes:
         state = "enabled" if enabled else "disabled"
         # A missing target never supplies evidence that the control is disabled.
-        self._wait_for_state(
+        return self._wait_for_state(
             timeout_ms,
+            deadline,
             f"target did not become {state} within {timeout_ms} ms",
             lambda ms: (
                 locator.is_enabled(timeout=ms) if enabled else locator.is_disabled(timeout=ms)
@@ -2096,18 +2941,38 @@ class PlaywrightCdpEngine(Engine):
             locator_errors_as_assertions=False,
         )
 
+    def _remaining_state_budget(self, deadline: float, budget: int, phase: str) -> int:
+        try:
+            return self._remaining_read_budget(deadline, budget, phase)
+        except PlaywrightTimeoutError as exc:
+            raise AssertionError(f"no confirmation within {budget} ms") from exc
+
+    def _poll_pause(self, observed: float, pause_ms: float, deadline: float) -> tuple[float, float]:
+        """Return the requested ms and elapsed seconds of the Playwright call only."""
+        wait = self._require_page().wait_for_timeout
+        # Getting the page can flush a deferred render probe. Also account for
+        # suspension between the previous read and dispatching this timer.
+        start = time.monotonic()
+        delay = min((deadline - start) * 1000, pause_ms - (start - observed) * 1000)
+        if delay < 0.001:
+            return 0.0, 0.0
+        wait(delay)
+        return delay, time.monotonic() - start
+
     def _wait_for_state(
         self,
         timeout_ms: int,
+        deadline: float,
         failure: str,
         read: Callable[[int], bool],
         native: Callable[[int], None],
         *,
         locator_errors_as_assertions: bool = True,
-    ) -> None:
+    ) -> _StateProbes:
         """Check the same strict locator under one deadline, including driver time."""
-        deadline = time.monotonic() + timeout_ms / 1000
-        remaining = timeout_ms
+        mismatches = timeouts = pauses = 0
+        paused = 0.0
+        remaining = self._remaining_state_budget(deadline, timeout_ms, "state")
         if timeout_ms >= 500 and not self._tracing:
             pending = False
             for gap in _ENABLED_POLL_MS:
@@ -2116,11 +2981,13 @@ class PlaywrightCdpEngine(Engine):
                 before = time.monotonic()
                 try:
                     if read(min(remaining, 100)) and time.monotonic() <= deadline:
-                        return
+                        return _StateProbes(mismatches, timeouts, pauses, round(paused * 1e6), 0)
+                    mismatches += 1
                     pending = False
                 except PlaywrightTimeoutError:
                     # The target may still be attaching or the renderer may
                     # be blocked. Never swallow a strictness or dispatch error.
+                    timeouts += 1
                     pending = True
                 except PlaywrightError as exc:
                     # Preserve the native expectation's verdict for an invalid
@@ -2133,10 +3000,17 @@ class PlaywrightCdpEngine(Engine):
                     ):
                         raise AssertionError(str(exc)) from exc
                     raise
-                pause = min(gap, remaining) - (time.monotonic() - before) * 1000
+                now = time.monotonic()
+                if now >= deadline:
+                    raise AssertionError(failure)
+                pause = min((deadline - now) * 1000, gap - (now - before) * 1000)
                 if pause > 0:
+                    pause_start = now
                     self._require_page().wait_for_timeout(pause)
-                remaining = math.ceil((deadline - time.monotonic()) * 1000)
+                    now = time.monotonic()
+                    pauses += 1
+                    paused += now - pause_start
+                remaining = math.ceil((deadline - now) * 1000)
                 if remaining <= 0:
                     raise AssertionError(failure)
         # Preserve native diagnostics, one operation in traces and the long
@@ -2145,16 +3019,18 @@ class PlaywrightCdpEngine(Engine):
         # Preserve the specific state diagnostic for a late native answer.
         if time.monotonic() > deadline:
             raise AssertionError(failure)
+        return _StateProbes(mismatches, timeouts, pauses, round(paused * 1e6), 1)
 
     def expect_checked(
         self, target: Target, checked: bool = True, timeout_ms: int | None = None
     ) -> None:
         timeout = timeout_ms or self.timeout_ms
 
-        def check() -> None:
+        def check(deadline: float) -> _StateProbes:
             locator = self._locate(target)
-            self._wait_for_state(
+            return self._wait_for_state(
                 timeout,
+                deadline,
                 f"checked state did not match within {timeout} ms",
                 lambda ms: locator.is_checked(timeout=ms) is checked,
                 lambda ms: pw_expect(locator).to_be_checked(checked=checked, timeout=ms),
@@ -2172,10 +3048,11 @@ class PlaywrightCdpEngine(Engine):
     ) -> None:
         timeout = timeout_ms or self.timeout_ms
 
-        def check() -> None:
+        def check(deadline: float) -> _StateProbes:
             locator = self._locate(target)
-            self._wait_for_state(
+            return self._wait_for_state(
                 timeout,
+                deadline,
                 f"attribute did not match within {timeout} ms",
                 lambda ms: value is not None and locator.get_attribute(name, timeout=ms) == value,
                 lambda ms: pw_expect(locator).to_have_attribute(name, value, timeout=ms),
@@ -2214,15 +3091,17 @@ class PlaywrightCdpEngine(Engine):
             "expect_url",
             detail,
             timeout,
-            lambda: self._wait_for_url(expected, timeout),
+            lambda deadline: self._wait_for_url(expected, timeout, deadline),
         )
 
-    def _wait_for_url(self, expected: str | re.Pattern[str], timeout_ms: int) -> None:
+    def _wait_for_url(
+        self, expected: str | re.Pattern[str], timeout_ms: int, deadline: float
+    ) -> None:
         page = self._require_page()
         if timeout_ms < 500 or self._tracing:
-            pw_expect(page).to_have_url(expected, timeout=timeout_ms)
+            ms = self._remaining_state_budget(deadline, timeout_ms, "URL")
+            pw_expect(page).to_have_url(expected, timeout=ms)
             return
-        deadline = time.monotonic() + timeout_ms / 1000
 
         def budget() -> int:
             remaining = math.ceil((deadline - time.monotonic()) * 1000)
@@ -2237,12 +3116,12 @@ class PlaywrightCdpEngine(Engine):
 
         # A navigation event can wake us early. Only a fresh native expectation
         # on the top-level page can confirm a match, even for the current URL.
-        if not matches(page.url):
+        if not matches(page.url) and (event_budget := budget() - 150) > 0:
             try:
                 page.wait_for_event(
                     "framenavigated",
                     predicate=lambda frame: frame == page.main_frame and matches(frame.url),
-                    timeout=min(1500, timeout_ms - 150),
+                    timeout=min(1500, event_budget),
                 )
             except PlaywrightTimeoutError:
                 pass
@@ -2387,28 +3266,47 @@ class PlaywrightCdpEngine(Engine):
         sites in this repo did exactly that. Passing a verb as the URL fragment is
         now a loud error rather than a quiet false negative.
         """
-        if url_contains.upper() in _HTTP_VERBS:
-            raise ValueError(
-                f"wait_for_request({url_contains!r}) matches the URL, never the "
-                f'method — call wait_for_request("/api/", method='
-                f'"{url_contains.upper()}") instead'
-            )
+        budget = self.timeout_ms if timeout_ms is None else timeout_ms
+        validate_network_wait("wait_for_request", url_contains, method, budget)
+        if type(since) is not int or not 0 <= since <= len(self._net):
+            raise ValueError("invalid network capture position")
         page = self._require_page()
         wanted = method.upper() if method else None
-        deadline = time.monotonic() + (timeout_ms or self.timeout_ms) / 1000
+        deadline = time.monotonic() + budget / 1000
         with self._timed("wait_for_request", f"{method or 'ANY'} {url_contains}"):
+            start = since
             while True:
-                for record in self._net[since:]:
+                stop = len(self._net)
+                for index in range(since, stop):
+                    record = self._net[index]
                     if url_contains in record.url and (wanted is None or record.method == wanted):
                         return True
-                since = len(self._net)
+                if self.network_incomplete_since(start):
+                    raise NetworkCaptureError("network capture lost requests; absence is unknown")
+                since = stop
                 remaining = (deadline - time.monotonic()) * 1000
                 if remaining <= 0:
                     return False
                 page.wait_for_timeout(min(_POLL_MS, remaining))
 
+    @property
+    def network_body_blocker(self) -> str | None:
+        """Report a policy that rules out every nonempty body before an action."""
+        if not self.capture_network_bodies:
+            return "network_bodies"
+        if self.body_cap_bytes == 0:
+            return "body_cap_bytes"
+        if not self.admitted_body_content_types:
+            return "body_content_types"
+        return None
+
     def net_mark(self) -> int:
         return len(self._net)
+
+    def network_incomplete_since(self, since: int) -> bool:
+        # A dropped record doesn't advance the integer mark. When a mark and
+        # a loss share a position, their order is unknown. Fail closed.
+        return self._last_network_drop >= 0 and self._last_network_drop >= since
 
     def wait_for_response(
         self,
@@ -2431,39 +3329,67 @@ class PlaywrightCdpEngine(Engine):
         aborted mutation means "the server may well have applied it, ask an
         oracle", not "nothing happened".
         """
+        budget = self.timeout_ms if timeout_ms is None else timeout_ms
+        validate_network_wait("wait_for_response", url_contains, method, budget)
+        if type(since) is not int or not 0 <= since <= len(self._net):
+            raise ValueError("invalid network capture position")
         wanted = method.upper() if method else None
-        page = self._require_page()
-        deadline = time.monotonic() + (timeout_ms or self.timeout_ms) / 1000
         aborted: str | None = None
-        with self._timed("wait_for_response", f"{method or 'ANY'} {url_contains}"):
-            while True:
-                for record in self._net[since:]:
-                    if url_contains not in record.url:
-                        continue
-                    if wanted is not None and record.method != wanted:
-                        continue
-                    if predicate is not None and not predicate(record):
-                        continue
+        generation = self.network_generation
+        start = since
+        watched: list[NetRecord] = []
+
+        with self._timed("wait_for_response", f"{method or 'ANY'} {url_contains}") as timing:
+            deadline = time.monotonic() + budget / 1000
+            page = self._require_page()
+            while generation == self.network_generation:
+                stop = len(self._net)
+                # Revisit live candidates before scanning new arrivals. Freeze
+                # both limits so a callback cannot extend its own scan.
+                prior = len(watched)
+                index = 0
+                while index < prior or since < stop:
+                    if index < prior:
+                        record = watched[index]
+                        index += 1
+                    else:
+                        record = self._net[since]
+                        since += 1
+                        if url_contains not in record.url or (
+                            wanted is not None and record.method != wanted
+                        ):
+                            continue
+                        watched.append(record)
+                    if predicate is not None:
+                        if time.monotonic() > deadline:
+                            break
+                        matches = predicate(record)
+                        if generation != self.network_generation:
+                            break
+                        if not matches:
+                            continue
                     if record.status is not None:
-                        return record
+                        # The complete body and predicate must be confirmed
+                        # within budget, even on the first buffered match.
+                        if time.monotonic() <= deadline:
+                            return record
+                        break
                     if record.failure:
                         aborted = record.failure
-                # Responses update existing requests in place. Revisit pending
-                # records but count driver and predicate time against the budget.
+                if generation != self.network_generation:
+                    break
+                if self.network_incomplete_since(start):
+                    raise NetworkCaptureError("network capture lost requests; response is unknown")
                 remaining = (deadline - time.monotonic()) * 1000
                 if aborted or remaining <= 0:
                     break
                 page.wait_for_timeout(min(_POLL_MS, remaining))
-        if aborted:
-            self._waits.append(
-                {
-                    "op": "wait_for_response",
-                    "ok": False,
-                    "ms": 0.0,
-                    "detail": f"{method or 'ANY'} {url_contains} aborted: {aborted}",
-                }
-            )
-        return None
+            timing["ok"] = False
+            if aborted:
+                timing["detail"] += f" aborted: {aborted}"
+            elif generation != self.network_generation:
+                timing["detail"] += " capture reset"
+            return None
 
     def ws_mark(self) -> int:
         # Drain driver events already queued before the action. The sync driver
@@ -2483,57 +3409,166 @@ class PlaywrightCdpEngine(Engine):
         """
         if type(since) is not int or not 0 <= since <= len(self._ws):
             raise ValueError("invalid WebSocket capture position")
+        budget = self.timeout_ms if timeout_ms is None else timeout_ms
+        if type(budget) is not int or budget <= 0:
+            raise ValueError("timeout_ms must be a positive integer")
+        matcher = (
+            payload_contains
+            if isinstance(payload_contains, WsMatch)
+            else WsMatch(payload_contains=payload_contains)
+        )
         page = self._require_page()
-        deadline = time.monotonic() + (timeout_ms or self.timeout_ms) / 1000
-        with self._timed("wait_for_ws", "incoming frame"):
+        deadline_ms = time.monotonic() * 1000 + budget
+        with self._timed("wait_for_ws", "incoming frame") as timing:
             while True:
                 while since < len(self._ws):
                     frame = self._ws[since]
                     since += 1
-                    if (
-                        payload_contains.matches(frame)
-                        if isinstance(payload_contains, WsMatch)
-                        else payload_contains in frame["payload"]
-                    ):
-                        return frame
-                if isinstance(payload_contains, WsMatch) and any(
-                    self._capture_omissions.get(key, 0)
-                    for key in ("websocket_record_cap", "websocket_byte_cap")
-                ):
+                    # The dispatcher may return after the budget. A timely
+                    # capture still counts, a later callback cannot rescue it.
+                    if frame["at_ms"] > deadline_ms:
+                        break
+                    if matcher.matches(frame):
+                        return frame.copy()
+                losses = self._capture_omissions
+                if losses.get("websocket_record_cap") or losses.get("websocket_byte_cap"):
                     raise RuntimeError("WebSocket capture limit reached")
-                remaining = (deadline - time.monotonic()) * 1000
+                remaining = deadline_ms - time.monotonic() * 1000
                 if remaining <= 0:
+                    timing["ok"] = False
                     return None
                 page.wait_for_timeout(min(_POLL_MS, remaining))
 
     def wait_for_value(self, target: Target, timeout_ms: int | None = None) -> str:
         """Wait until an input carries a non-empty value — the form-control
         counterpart of ``wait_for_content`` (input values are not text nodes)."""
-        with self._timed("wait_for_value", target.describe()):
-            pw_expect(self._locate(target).first).not_to_have_value(
-                "", timeout=timeout_ms or self.timeout_ms
-            )
-            return self._locate(target).first.input_value()
+        budget = timeout_ms or self.timeout_ms
+        with self._timed("wait_for_value", target.describe()) as record:
+            deadline = time.monotonic() + budget / 1000
+            locator = self._locate(target)
+
+            def remaining() -> int:
+                return self._remaining_state_budget(deadline, budget, "input value")
+
+            try:
+                # The strict read already waits for attachment. A ready field
+                # needs no separate expectation or second DOM sample.
+                value = locator.input_value(timeout=remaining())
+                if value == "":
+                    pw_expect(locator).not_to_have_value("", timeout=remaining())
+                    # The control may have been reset or replaced while waking.
+                    value = locator.input_value(timeout=remaining())
+            except PlaywrightTimeoutError as exc:
+                raise AssertionError(f"no input value within {budget} ms") from exc
+            if value == "":
+                raise AssertionError("input value empty after waiting")
+            if budget > 0 and _late_confirmation(record, budget, deadline, time.monotonic()):
+                raise AssertionError(f"no input value within {budget} ms")
+            return value
 
     def wait_for_view(self, checks: list[dict[str, Any]], *, timeout_ms: int = 3000) -> None:
         from .view import VIEW_JS, validate_view
 
         validate_view(checks, timeout_ms)
-        with self._timed("wait_for_view", f"{len(checks)} conditions"):
+        with self._timed("wait_for_view", f"{len(checks)} conditions") as record:
+            deadline = time.monotonic() + timeout_ms / 1000
             scope = self._require_js_scope()
             try:
-                scope.wait_for_function(
+                handle = scope.wait_for_function(
                     VIEW_JS,
                     arg={
                         "checks": checks,
                         "testIdAttribute": self.test_id_attribute or "data-testid",
                     },
-                    timeout=timeout_ms,
-                ).dispose()
+                    timeout=self._remaining_read_budget(deadline, timeout_ms, "view"),
+                )
             except PlaywrightTimeoutError:
                 raise AssertionError(
                     f"{len(checks)} view conditions did not hold together within {timeout_ms} ms"
                 ) from None
+            try:
+                if _late_confirmation(record, timeout_ms, deadline, time.monotonic()):
+                    raise AssertionError(f"no view confirmation within {timeout_ms} ms")
+            finally:
+                handle.dispose()
+
+    def wait_for_kit_predicate(
+        self, expression: str, timeout_ms: int | None = None, *, negative: bool = False
+    ) -> bool:
+        """Return whether a synchronous kit predicate held. An unreadable sample raises."""
+        budget = timeout_ms or self.timeout_ms
+        with self._timed(
+            "wait_for_predicate", "kit absence" if negative else "kit condition"
+        ) as record:
+            scope = self._require_js_scope()
+            if negative:
+                return self._observe_kit_window(scope, expression, budget)
+            deadline = time.monotonic() + budget / 1000
+            try:
+                handle = scope.wait_for_function(expression, timeout=budget)
+            except PlaywrightTimeoutError:
+                # The last read can expose a destroyed context, never turn a
+                # timed-out assertion into a pass.
+                scope.evaluate(expression)
+                record["condition"] = "timeout"
+                return False
+            try:
+                late = budget > 0 and _late_confirmation(record, budget, deadline, time.monotonic())
+                record["condition"] = "late" if late else "matched"
+                return not late
+            finally:
+                handle.dispose()
+
+    @staticmethod
+    def _observe_kit_window(scope: Any, expression: str, within_ms: int) -> bool:
+        """Require a complete window in one document, including a final fresh sample."""
+        if type(within_ms) is not int or within_ms < 1:
+            raise ValueError("within_ms must be a positive integer number of milliseconds")
+        # These predicates are synchronous and read-only. Check at entry too:
+        # an already visible toast can disappear before the next driver call.
+        origin, initial = scope.evaluate(
+            f"() => [String(performance.timeOrigin), Boolean(({expression}))]"
+        )
+        if initial is True:
+            return True
+        if initial is not False or not isinstance(origin, str) or not origin:
+            raise RuntimeError("invalid initial kit observation")
+        # Playwright polls this function on animation frames. Its argument is
+        # local to the wait. No page globals, listeners or timers are installed.
+        poll = f"""state => {{
+            if (String(performance.timeOrigin) !== state.origin) return 'navigated';
+            const now = performance.now();
+            state.start ??= now;
+            if (({expression})) return 'held';
+            return now - state.start >= state.window ? 'elapsed' : false;
+        }}"""
+        started = time.monotonic()
+        try:
+            # Allow the terminal frame and the driver reply to arrive. A driver
+            # timeout, even after the whole interval, never proves absence.
+            handle = scope.wait_for_function(
+                poll, arg={"origin": origin, "window": within_ms}, timeout=within_ms + 250
+            )
+        except PlaywrightTimeoutError as exc:
+            raise RuntimeError("kit observation window did not complete") from exc
+        try:
+            outcome = handle.evaluate(
+                f"""(result, origin) => {{
+                if (String(performance.timeOrigin) !== origin) return 'navigated';
+                if (result !== 'elapsed') return result;
+                return ({expression}) ? 'held' : 'elapsed';
+            }}""",
+                origin,
+            )
+            if outcome == "navigated":
+                raise RuntimeError("the page navigated during the check")
+            if outcome == "held":
+                return True
+            if outcome != "elapsed" or time.monotonic() < started + within_ms / 1000:
+                raise RuntimeError("incomplete kit observation window")
+            return False
+        finally:
+            handle.dispose()
 
     def wait_for_predicate_js(self, expression: str, timeout_ms: int | None = None) -> bool:
         """Wait until a JS predicate holds; returns whether it did.
@@ -2546,7 +3581,7 @@ class PlaywrightCdpEngine(Engine):
             try:
                 self._require_js_scope().wait_for_function(
                     expression, timeout=timeout_ms or self.timeout_ms
-                )
+                ).dispose()
                 return True
             except Exception:  # noqa: BLE001 - readiness probes fail closed
                 return False
@@ -2554,11 +3589,24 @@ class PlaywrightCdpEngine(Engine):
     def wait_for_content(
         self, target: Target, minimum: int = 1, timeout_ms: int | None = None
     ) -> int:
-        locator = self._locate(target).filter(has_text=re.compile(r"\S"))
-        locator.nth(max(0, minimum - 1)).wait_for(
-            state="visible", timeout=(timeout_ms or self.timeout_ms)
-        )
-        return locator.count()
+        budget = timeout_ms or self.timeout_ms
+        required = max(1, minimum)
+        with self._timed("wait_for_content", target.describe()) as record:
+            deadline = time.monotonic() + budget / 1000
+            locator = self._locate(target).filter(has_text=re.compile(r"\S"))
+            locator.nth(required - 1).wait_for(
+                state="visible", timeout=self._remaining_read_budget(deadline, budget, "content")
+            )
+            # count() has no timeout argument. Check both ends of the call.
+            self._remaining_read_budget(deadline, budget, "content count")
+            count = locator.count()
+            if count < required:
+                raise AssertionError(
+                    f"expected at least {required} elements with text, read {count}"
+                )
+            if budget > 0 and _late_confirmation(record, budget, deadline, time.monotonic()):
+                raise PlaywrightTimeoutError("late content count")
+            return count
 
     def count(self, target: Target) -> int:
         return self._locate(target).count()
@@ -2573,13 +3621,38 @@ class PlaywrightCdpEngine(Engine):
         # nth(minimum-1) resolves only once that many elements exist, so this is an
         # actionability wait rather than a poll loop.
         locator.nth(minimum - 1).wait_for(state="attached", timeout=(timeout_ms or self.timeout_ms))
-        return locator.count()
+        count = locator.count()
+        if count < minimum:
+            raise AssertionError(f"expected at least {minimum} elements, read {count}")
+        return count
 
     def read_text(self, target: Target) -> str:
         return self._locate(target).inner_text()
 
     def read_all_texts(self, target: Target) -> list[str]:
         return [text.strip() for text in self._locate(target).all_inner_texts()]
+
+    def read_texts_at_least(self, target: Target, minimum: int) -> list[str]:
+        """Test the minimum on the same live list we hand back to the reader."""
+        budget = self.timeout_ms
+        deadline = time.monotonic() + budget / 1000
+        locator = self._locate(target)
+        # Like Playwright's all_inner_texts, but avoid rendering or transferring
+        # partial results while the list is still mounting.
+        values = locator.evaluate_all(
+            "(rows, min) => rows.length < min ? null : rows.map(row => row.innerText)",
+            minimum,
+        )
+        if values is None:
+            remaining = self._remaining_read_budget(deadline, budget, "list text")
+            locator.nth(minimum - 1).wait_for(state="attached", timeout=remaining)
+            self._remaining_read_budget(deadline, budget, "list text")
+            values = locator.all_inner_texts()
+        if budget > 0 and time.monotonic() > deadline:
+            raise PlaywrightTimeoutError("late list text")
+        if len(values) < minimum:
+            raise AssertionError(f"expected at least {minimum} elements, read {len(values)}")
+        return [text.strip() for text in values]
 
     def is_visible(self, target: Target) -> bool:
         """Whether the one element ``target`` matches is visible now; no waiting."""
@@ -2591,22 +3664,92 @@ class PlaywrightCdpEngine(Engine):
             return self._locate(target).get_attribute(name, timeout=self.timeout_ms)
 
     def bounding_box(self, target: Target) -> dict[str, float]:
-        locator = self._locate(target)
-        with self._timed("box", target.describe()):
-            locator.wait_for(state="visible", timeout=self.timeout_ms)
-            box = locator.bounding_box(timeout=self.timeout_ms)
-        if box is None:
-            raise AssertionError(f"{target.describe()} is not drawn: it has no box")
-        return _box(box)
+        return self._measure_box(target, settled=False)
+
+    def settled_bounding_box(self, target: Target) -> dict[str, float]:
+        """Measure the same element that passed the two-frame check."""
+        if type(self) is not PlaywrightCdpEngine:
+            # An adapter may override either half of the operation.
+            self.expect_settled(target, timeout_ms=None)
+            return self.bounding_box(target)
+        return self._measure_box(target, settled=True)
+
+    def _measure_box(self, target: Target, *, settled: bool) -> dict[str, float]:
+        budget = self.timeout_ms
+        with ExitStack() as release:
+            sample = self._settle_target(target, budget, transfer=release) if settled else None
+            element: ElementHandle | None
+            rect: dict[str, float] | None
+            with self._timed("box", target.describe()) as record, release.pop_all() as cleanup:
+                deadline = time.monotonic() + budget / 1000
+                if sample is not None:
+                    locator, element, rect = sample
+                else:
+                    locator = self._locate(target)
+                    page = self._page
+                    selector = page_selector(page, locator)
+                    remaining = self._remaining_read_budget(deadline, budget, "box visibility")
+                    if selector is not None and page is not None:
+                        element = page.wait_for_selector(
+                            selector, state="visible", strict=True, timeout=remaining
+                        )
+                        if element is None:
+                            raise PlaywrightError("visible wait returned no element")
+                        cleanup.callback(element.dispose)
+                    else:
+                        locator.wait_for(state="visible", timeout=remaining)
+                        element = None
+                    rect = None
+                remaining = self._remaining_read_budget(deadline, budget, "box")
+                if element is None:
+                    box = locator.bounding_box(timeout=remaining)
+                else:
+                    box = element.bounding_box()
+                    if box is not None:
+                        self._remaining_read_budget(deadline, budget, "box confirmation")
+                        if locator.evaluate_all(_CONFIRM_BOX_JS, [element, rect]) is not True:
+                            raise AssertionError(
+                                "target changed or lost visibility while measuring box"
+                            )
+                if box is None:
+                    raise AssertionError(f"{target.describe()} is not drawn: it has no box")
+                measured = _box(box)
+                if (
+                    not all(map(math.isfinite, measured.values()))
+                    or measured["width"] <= 0
+                    or measured["height"] <= 0
+                ):
+                    raise AssertionError("invalid or empty visible box")
+                if budget > 0 and _late_confirmation(record, budget, deadline, time.monotonic()):
+                    raise PlaywrightTimeoutError("late box confirmation")
+                return measured
 
     def bounding_boxes(self, target: Target) -> list[dict[str, float]]:
-        locator = self._locate(target)
+        return self.bounding_boxes_at_least(target, 0)
+
+    def bounding_boxes_at_least(self, target: Target, minimum: int) -> list[dict[str, float]]:
+        """Measure the same ordered matches with native page-relative coordinates."""
         boxes: list[dict[str, float]] = []
         with self._timed("boxes", target.describe()):
-            for index in range(locator.count()):
-                box = locator.nth(index).bounding_box(timeout=self.timeout_ms)
-                if box is not None:
-                    boxes.append(_box(box))
+            locator = self._locate(target)
+            if minimum:
+                locator.nth(minimum - 1).wait_for(state="attached", timeout=self.timeout_ms)
+            with ExitStack() as cleanup:
+                elements = locator.element_handles()
+                for element in elements:
+                    cleanup.callback(element.dispose)
+                if len(elements) < minimum:
+                    raise AssertionError(
+                        f"expected at least {minimum} elements, read {len(elements)}"
+                    )
+                for element in elements:
+                    # Preserve Playwright's frame offsets and border quad. A
+                    # matched element with no box still counts toward minimum.
+                    box = element.bounding_box()
+                    if box is not None:
+                        boxes.append(_box(box))
+                if elements and locator.evaluate_all(_SAME_BOX_TARGETS, elements) is not True:
+                    raise AssertionError("matched elements changed while measuring boxes")
         return boxes
 
     def evaluate(self, function: str, arg: Any = None) -> Any:
@@ -2773,25 +3916,29 @@ class PlaywrightCdpEngine(Engine):
                 page.wait_for_timeout(drain_ms)
 
     def _record_ws_frame(self, url: str, payload: Any) -> None:
-        text = payload if isinstance(payload, str) else "<binary frame>"
-        raw = text.encode("utf-8")
-        if len(raw) > _WS_FRAME_CAP_BYTES:
-            text = raw[:_WS_FRAME_CAP_BYTES].decode("utf-8", errors="ignore")
-        size = len(url.encode("utf-8")) + len(text.encode("utf-8"))
         if len(self._ws) >= _TAP_RECORD_CAP:
             reason = "websocket_record_cap"
-        elif self._capture_bytes + size > _TAP_BYTE_CAP:
-            reason = "websocket_byte_cap"
-        else:
-            self._capture_bytes += size
-            frame: dict[str, Any] = {"url": url, "at_ms": time.monotonic() * 1000, "payload": text}
-            if not isinstance(payload, str):
-                frame["binary"] = True
-            if len(raw) > _WS_FRAME_CAP_BYTES:
-                frame["truncated"] = True
-            self._ws.append(frame)
+            self._capture_omissions[reason] = self._capture_omissions.get(reason, 0) + 1
             return
-        self._capture_omissions[reason] = self._capture_omissions.get(reason, 0) + 1
+        text = payload if isinstance(payload, str) else "<binary frame>"
+        # One extra character detects overflow even for an all-ASCII prefix.
+        # Avoid allocating the full UTF-8 body of a very large text frame.
+        raw = text[: _WS_FRAME_CAP_BYTES + 1].encode("utf-8")
+        truncated = len(raw) > _WS_FRAME_CAP_BYTES
+        if truncated:
+            text = raw[:_WS_FRAME_CAP_BYTES].decode("utf-8", errors="ignore")
+        size = len(url.encode("utf-8")) + (len(text.encode("utf-8")) if truncated else len(raw))
+        if self._capture_bytes + size > _TAP_BYTE_CAP:
+            reason = "websocket_byte_cap"
+            self._capture_omissions[reason] = self._capture_omissions.get(reason, 0) + 1
+            return
+        self._capture_bytes += size
+        frame: dict[str, Any] = {"url": url, "at_ms": time.monotonic() * 1000, "payload": text}
+        if not isinstance(payload, str):
+            frame["binary"] = True
+        if truncated:
+            frame["truncated"] = True
+        self._ws.append(frame)
 
     def _native_ws_registered(self, pattern: Any) -> None:
         if self._ws_gate_observer is not None:
@@ -2857,9 +4004,10 @@ class PlaywrightCdpEngine(Engine):
     #: fingerprint and the failure-time candidate scan. They must agree: computing
     #: an attribute differently in the two places makes the same element score
     #: against itself as a stranger, which reads as "element gone".
-    _FINGERPRINT_FN = """el => {
+    _FINGERPRINT_FN = """(el, omitText = false) => {
         let implicitRole = {BUTTON: 'button', A: 'link', H1: 'heading',
-            H2: 'heading', H3: 'heading', SELECT: 'combobox', TEXTAREA: 'textbox',
+            H2: 'heading', H3: 'heading', H4: 'heading', H5: 'heading', H6: 'heading',
+            SELECT: 'combobox', TEXTAREA: 'textbox',
             LI: 'listitem'}[el.tagName] || null;
         if (el.tagName === 'INPUT') {
             // Use the DOM's normalized type: missing/invalid types are text.
@@ -2877,37 +4025,104 @@ class PlaywrightCdpEngine(Engine):
             role: el.getAttribute('role') || implicitRole,
             ariaLabel: el.getAttribute('aria-label') || null,
             testid: el.getAttribute('data-testid') || null,
-            text: (el.textContent || '').trim().slice(0, 80),
+            text: omitText ? '' : (el.textContent || '').trim().slice(0, 80),
             id: el.id || null,
             classes: [...el.classList].slice(0, 5),
         };
     }"""
     # Only the constant function above is interpolated. The locator and
     # everything read from the page remain data, never JavaScript source.
-    _FIRST_FINGERPRINT = f"elements => elements.length ? ({_FINGERPRINT_FN})(elements[0]) : null"
+    # A locator's match array can outlive the element while Playwright dispatches
+    # the evaluation. Never save a detached node or one adopted by another frame.
+    # Do not retry on a replacement: it did not participate in this observation.
+    _CURRENT_FINGERPRINT = """(el, omitText = false) => {
+        const snapshot = (__FINGERPRINT__)(el, omitText);
+        return el.isConnected && el.ownerDocument === document ? snapshot : null;
+    }""".replace("__FINGERPRINT__", _FINGERPRINT_FN)
+    # Only a successful visible-value comparison needs a diagnostic. Inspect
+    # the exact node before yielding back to the page. A failed diagnostic
+    # never triggers a second lookup that could describe a replacement.
+    # evaluate_all runs in the page world. Keep instance getters (including
+    # ones that mirror private field data) out of the diagnostic attributes.
+    _VISIBLE_VALUE_SAMPLE = """(nodes, expected) => {
+        const status = (__CHECK__)(nodes, expected);
+        if (status !== "matched") return status;
+        try {
+            const {Element, HTMLInputElement, Object} = window;
+            const el = nodes[0];
+            const read = (proto, key) =>
+                Object.getOwnPropertyDescriptor(proto, key).get.call(el);
+            const attr = key => Element.prototype.getAttribute.call(el, key);
+            const input = el instanceof HTMLInputElement;
+            const snapshot = (__FINGERPRINT__)({
+                tagName: read(Element.prototype, 'tagName'),
+                type: input ? read(HTMLInputElement.prototype, 'type') : undefined,
+                get list() { return read(HTMLInputElement.prototype, 'list'); },
+                getAttribute: attr,
+                id: attr('id'),
+                classList: read(Element.prototype, 'classList'),
+            }, true);
+            const current = el.isConnected && el.ownerDocument === document;
+            return [status, current ? snapshot : null];
+        } catch {
+            return [status, false];
+        }
+    }""".replace("__CHECK__", _VISIBLE_VALUE).replace("__FINGERPRINT__", _FINGERPRINT_FN)
+    _VISIBLE_TEST_ID_VALUE = _TEST_ID_QUERY.replace("__CHECK__", _VISIBLE_VALUE)
+    _VISIBLE_CSS_VALUE = _CSS_QUERY.replace("__CHECK__", _VISIBLE_VALUE)
+    _VISIBLE_TEST_ID_SAMPLE = _TEST_ID_QUERY.replace("__CHECK__", _VISIBLE_VALUE_SAMPLE)
+    _VISIBLE_CSS_SAMPLE = _CSS_QUERY.replace("__CHECK__", _VISIBLE_VALUE_SAMPLE)
+    _FIRST_FINGERPRINT = (
+        f"elements => elements.length ? ({_CURRENT_FINGERPRINT})(elements[0]) : null"
+    )
+    _PRIVATE_FIRST_FINGERPRINT = (
+        f"elements => elements.length ? ({_CURRENT_FINGERPRINT})(elements[0], true) : null"
+    )
     # Diagnostic snapshot only. Look for an exact match in the light DOM
     # before visiting open shadow trees in host order. Never wait for a node.
-    _TEST_ID_FINGERPRINT = """id => {
-        const simple = /^[A-Za-z0-9_-]+$/.test(id);
-        const first = root => {
-            if (simple) {
-                const node = root.querySelector('[data-testid="' + id + '"]');
+    # Use the DOM prototypes for both lookup and traversal. An instance
+    # override can redirect even a matching selector to a later duplicate.
+    _DIRECT_FINGERPRINT = """([id, css, omitText = false]) => {
+        const simple = !css && /^[A-Za-z0-9_-]+$/.test(id);
+        const {Document, DocumentFragment, Element, ShadowRoot, Object} = window;
+        const shadowOf = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot').get;
+        const first = (root, selector) => {
+            const api = root === document ? Document.prototype : DocumentFragment.prototype;
+            if (selector) {
+                const node = api.querySelector.call(root, selector);
+                if (node) return Element.prototype.matches.call(node, selector) ? node : null;
+            } else if (simple) {
+                const node = api.querySelector.call(root, '[data-testid="' + id + '"]');
                 if (node) return node;
             } else {
-                for (const node of root.querySelectorAll('[data-testid]')) {
-                    if (node.getAttribute('data-testid') === id) return node;
+                for (const node of api.querySelectorAll.call(root, '[data-testid]')) {
+                    if (Element.prototype.getAttribute.call(node, 'data-testid') === id) return node;
                 }
             }
-            for (const host of root.querySelectorAll('*')) {
-                if (!host.shadowRoot) continue;
-                const match = first(host.shadowRoot);
+            for (const host of api.querySelectorAll.call(root, '*')) {
+                const shadow = shadowOf.call(host);
+                if (!(shadow instanceof ShadowRoot)) continue;
+                // Native CSS stops at the root. Consume only the longest
+                // ancestor prefix satisfied on this host's own path. For
+                // ".a .b dd", ".a.b" on a single host cannot satisfy both.
+                let rest = selector;
+                if (selector) {
+                    for (let i = selector.lastIndexOf(' '); i > 0;
+                            i = selector.lastIndexOf(' ', i - 1)) {
+                        if (Element.prototype.closest.call(host, selector.slice(0, i))) {
+                            rest = selector.slice(i + 1);
+                            break;
+                        }
+                    }
+                }
+                const match = first(shadow, rest);
                 if (match) return match;
             }
             return null;
         };
-        const element = first(document);
-        return element && (__FINGERPRINT__)(element);
-    }""".replace("__FINGERPRINT__", _FINGERPRINT_FN)
+        const element = first(document, css);
+        return element && (__FINGERPRINT__)(element, omitText);
+    }""".replace("__FINGERPRINT__", _CURRENT_FINGERPRINT)
 
     def describe_matches(self, target: Target) -> str:
         """What the target resolves to right now, for a failure message.
@@ -2919,24 +4134,32 @@ class PlaywrightCdpEngine(Engine):
         address — a combobox whose label is "Show" is ``role=combobox name="Show"``
         even where ``label="Show"`` finds nothing.
         """
-        # A matched element that is not visible has no inner text, and inner_text
-        # waits for one; the short timeout keeps a failure from waiting twice.
-        locator = self._locate(target)
-        count = locator.count()
+        # Resolve once. Repeating nth lookups can report text from a replacement
+        # and wait for an index that disappeared after the initial count.
+        try:
+            count, samples = outcome_snapshot.describe(
+                self._scope or self._require_page(), self._locate(target)
+            )
+        except (PlaywrightError, ValueError, TypeError):
+            # A missing frame or an interrupted preview cannot override a
+            # strictness violation already observed by visible_outcomes.
+            return "match details unavailable"
         if count == 1:
-            try:
-                text = " ".join(locator.inner_text(timeout=500).split())
-            except Exception:  # noqa: BLE001 - diagnostic only
+            kind, text = samples[0]
+            if kind == "hidden":
+                return "1 element matches, no visible box"
+            if text is None:
                 return "1 element matches"
-            return f"1 element matches, showing {_clip(text)!r}"
+            label = "showing" if kind == "plain" else "innerText"
+            return f"1 element matches, {label} {_text_preview(text)}"
         if count > 1:
-            texts = []
-            for index in range(min(count, 3)):
-                try:
-                    texts.append(" ".join(locator.nth(index).inner_text(timeout=500).split()))
-                except Exception:  # noqa: BLE001 - diagnostic only
-                    texts.append("?")
-            shown = ", ".join(f"nth={index}: {_clip(text)!r}" for index, text in enumerate(texts))
+            texts = [
+                "no visible box"
+                if kind == "hidden"
+                else repr(_clip(" ".join(t.split()) if t is not None else "?"))
+                for kind, t in samples
+            ]
+            shown = ", ".join(f"nth={index}: {text}" for index, text in enumerate(texts))
             more = ", ..." if count > 3 else ""
             return (
                 f"{count} elements match ({shown}{more}); narrow with within=Target(...) "
@@ -2974,54 +4197,79 @@ class PlaywrightCdpEngine(Engine):
             hints
         )
 
-    @staticmethod
-    def _valid_fingerprint(value: Any) -> bool:
-        # A page can interfere with Playwright's main-world evaluation.
-        # Malformed output must not overwrite a known-good diagnostic.
-        return (
-            isinstance(value, dict)
-            and value.keys() == {"tag", "text", "classes", "id", "testid", "role", "ariaLabel"}
-            and isinstance(value["tag"], str)
-            and isinstance(value["text"], str)
-            and isinstance(value["classes"], list)
-            and all(isinstance(item, str) for item in value["classes"])
-            and all(
-                value[k] is None or isinstance(value[k], str)
-                for k in ("id", "testid", "role", "ariaLabel")
-            )
-        )
+    _valid_fingerprint = staticmethod(valid_fingerprint)
 
     def element_fingerprint(self, target: Target) -> dict[str, Any]:
         """Multi-attribute fingerprint captured on green runs; heal-diff fuel.
 
         Returns ``{}`` when the element is absent — an expected outcome after a step
         that waited for something to disappear, not an error worth waiting for.
-        ``evaluate_all`` snapshots the current match set without auto-waiting and
-        avoids the old count-then-evaluate pair of browser round-trips.
+        Semantic queries and supported CSS locators can emit an isolated
+        result even for an absent match. Frames, tracing and explicit positions
+        keep the non-waiting ``evaluate_all`` path.
         """
         try:
             locator = self._locate(target)
-            if (
-                target.kind == "testid"
-                and target.within is None
-                and target.nth is None
-                and self._scope is self._page
-                and not self._tracing
-                and is_default_test_id(locator, target.value)
+            main = self._scope is self._page and not self._tracing
+            direct = main and target.within is None and target.nth is None
+            omit_text = private_target.get() is target
+            first = self._PRIVATE_FIRST_FINGERPRINT if omit_text else self._FIRST_FINGERPRINT
+            if direct and target.kind == "testid" and is_default_test_id(locator, target.value):
+                fingerprint = self._require_page().evaluate(
+                    self._DIRECT_FINGERPRINT,
+                    [target.value, None, True] if omit_text else [target.value, None],
+                )
+                if fingerprint is not None and (
+                    not isinstance(fingerprint, dict) or fingerprint.get("testid") != target.value
+                ):
+                    return FingerprintIssue("invalid")
+            elif direct and target.kind == "css" and is_simple_css(locator, target.value):
+                fingerprint = self._require_page().evaluate(
+                    self._DIRECT_FINGERPRINT,
+                    [None, target.value, True] if omit_text else [None, target.value],
+                )
+            elif direct and target.kind == "css" and is_scan_css(locator, target.value):
+                fingerprint = outcome_snapshot.fingerprint(
+                    self._require_page(), locator, target.value, omit_text=omit_text
+                )
+            elif (
+                main
+                and (target.within is not None or target.kind != "testid")
+                and (outcome_snapshot.supports(target) or is_scoped_role(locator, target))
             ):
-                fingerprint = self._require_page().evaluate(self._TEST_ID_FINGERPRINT, target.value)
-                if not isinstance(fingerprint, dict) or fingerprint.get("testid") != target.value:
-                    return {}
+                fingerprint = outcome_snapshot.fingerprint(
+                    self._require_page(), locator, omit_text=omit_text
+                )
+            elif main and target.within is not None:
+                page = self._require_page()
+                scoped = outcome_snapshot.scoped_row(page, locator, target, self._locate)
+                if (
+                    scoped is None
+                    and omit_text
+                    and outcome_snapshot.private_field_scope(page, locator, target)
+                ):
+                    scoped = locator
+                fingerprint = (
+                    outcome_snapshot.fingerprint(page, scoped, omit_text=omit_text)
+                    if scoped is not None
+                    else locator.evaluate_all(first)
+                )
             else:
-                fingerprint = locator.evaluate_all(self._FIRST_FINGERPRINT)
-            return fingerprint if self._valid_fingerprint(fingerprint) else {}
+                fingerprint = locator.evaluate_all(first)
+            if fingerprint is None:
+                return {}
+            return (
+                fingerprint if self._valid_fingerprint(fingerprint) else FingerprintIssue("invalid")
+            )
+        except PlaywrightTimeoutError:
+            return FingerprintIssue("timeout")
         except Exception:  # noqa: BLE001 - browser evidence is best-effort
-            return {}
+            return FingerprintIssue("read-error")
 
     def candidate_elements(self) -> list[dict[str, Any]]:
         script = """fpOf => {
             const sel = 'button, a, input, select, textarea, [role], [aria-label],'
-                      + ' [data-testid], h1, h2, h3, li, label';
+                      + ' [data-testid], h1, h2, h3, h4, h5, h6, li, label';
             const squash = text => (text || '').replace(/\\s+/g, ' ').trim();
             // The accessible name as a role locator matches it, in accname order:
             // aria-labelledby, aria-label, a <label> of a field, the content of a
@@ -3042,9 +4290,15 @@ class PlaywrightCdpEngine(Engine):
             };
             // Only what is on screen can be the element a step moved to; hidden
             // templates and closed menus no longer crowd it out of a fixed window.
-            const shown = [...document.querySelectorAll(sel)]
-                .filter(el => el.getClientRects().length > 0);
-            return shown.slice(0, 2000).map(el => {
+            const shown = [];
+            for (const el of document.querySelectorAll(sel)) {
+                if (!el.getClientRects().length) continue;
+                // A truncated ranking could omit the best match or its twin.
+                // Stop before computing names and serializing a partial page.
+                if (shown.length === 2000) return "limit";
+                shown.push(el);
+            }
+            return shown.map(el => {
                 const fp = fpOf(el);
                 const name = label(el);
                 let target;
@@ -3060,7 +4314,7 @@ class PlaywrightCdpEngine(Engine):
                     target = {kind: 'css', value: '#' + CSS.escape(fp.id), name: null};
                 }
                 else if (fp.role && name) target = {kind: 'role', value: fp.role, name};
-                else if (fp.id) target = {kind: 'css', value: '#' + fp.id, name: null};
+                else if (fp.id) target = {kind: 'css', value: '#' + CSS.escape(fp.id), name: null};
                 else if (name) target = {kind: 'text', value: name, name: null};
                 else return null;
                 return {target, fingerprint: fp};
@@ -3068,17 +4322,19 @@ class PlaywrightCdpEngine(Engine):
         }"""
         try:
             rows = self._require_page().evaluate(f"() => ({script})({self._FINGERPRINT_FN})")
+            if rows == "limit":
+                return CandidateScanFailure("limit")
             # Do not silently drop a malformed row and turn an ambiguous
             # suggestion into a unique one.
             if not isinstance(rows, list) or len(rows) > 2000:
-                return []
+                return CandidateScanFailure()
             for row in rows:
                 if (
                     not isinstance(row, dict)
                     or row.keys() != {"target", "fingerprint"}
                     or not self._valid_fingerprint(row["fingerprint"])
                 ):
-                    return []
+                    return CandidateScanFailure()
                 target = row["target"]
                 if (
                     not isinstance(target, dict)
@@ -3087,26 +4343,36 @@ class PlaywrightCdpEngine(Engine):
                     or not isinstance(target["value"], str)
                     or (target["name"] is not None and not isinstance(target["name"], str))
                 ):
-                    return []
+                    return CandidateScanFailure()
             return rows
         except Exception:  # noqa: BLE001 - browser evidence is best-effort
-            return []
+            return CandidateScanFailure("error")
 
     # -- evidence taps -----------------------------------------------------------
 
     def network_log(self) -> list[NetRecord]:
         return list(self._net)
 
+    def network_log_since(self, start: int) -> list[NetRecord]:
+        """Same records as network_log()[start:], without copying the prefix."""
+        return self._net[start:]
+
+    def network_limit_hits(self) -> int:
+        """Count record and byte limit hits since reset, including discarded bodies."""
+        omitted = self._capture_omissions
+        return omitted.get("network_record_cap", 0) + omitted.get("network_byte_cap", 0)
+
     def console_log(self) -> list[dict[str, Any]]:
         return list(self._console)
 
     def ws_log(self) -> list[dict[str, Any]]:
-        return list(self._ws)
+        return [frame.copy() for frame in self._ws]
 
     def wait_ledger(self) -> list[dict[str, Any]]:
         return list(self._waits)
 
     def reset_taps(self) -> None:
+        self.network_generation += 1
         self._mocked.clear()
         self._net.clear()
         self._pending.clear()
@@ -3115,6 +4381,7 @@ class PlaywrightCdpEngine(Engine):
         self._waits.clear()
         self._capture_omissions.clear()
         self._capture_bytes = 0
+        self._last_network_drop = -1
 
     # -- triage hand-off -----------------------------------------------------------
 
