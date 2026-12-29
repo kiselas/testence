@@ -7,7 +7,7 @@ import json
 import math
 from collections import Counter, defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from operator import itemgetter
 from statistics import median
 from typing import Any, NamedTuple
@@ -85,6 +85,43 @@ class _Collection(NamedTuple):
     nodeids: tuple[str, ...] | None
 
 
+# A lower bound only for exact, paired Playwright dispatches. Custom
+# engines and untyped wrappers need not record the same timer names.
+_PLAYWRIGHT = "testence.engine.playwright_cdp.PlaywrightCdpEngine"
+_TIMERS: dict[str, tuple[str, tuple[str, ...]]] = {
+    name: (f"testence.dsl.steps.Actions.{name}", (name,))
+    for name in (
+        "click",
+        "click_with",
+        "upload",
+        "fill",
+        "select",
+        "expect_text",
+        "expect_visible",
+        "expect_hidden",
+        "expect_value",
+        "expect_table",
+    )
+}
+_TIMERS["expect_together"] = ("testence.dsl.steps.Actions.expect_together", ("observe_together",))
+for _button in ("expect_enabled", "expect_disabled"):
+    _TIMERS[_button] = (
+        f"testence.dsl.steps.Actions.{_button}",
+        ("expect_visible", _button, "is_visible"),
+    )
+
+
+def _timer_names(signature: tuple[str, ...]) -> tuple[str, ...]:
+    """Derive requirements once per validated signature, never per method alone."""
+    method, _, producer, engine, detail, status = signature
+    if engine != _PLAYWRIGHT or status != "ok":
+        return ()
+    spec = _TIMERS.get(method)
+    if spec is None or spec[0] != producer:
+        return ()
+    return ("select_label",) if method == "select" and detail == "label" else spec[1]
+
+
 @dataclass(slots=True)
 class _Attempt:
     scope: tuple[Any, ...]
@@ -93,6 +130,26 @@ class _Attempt:
     contexts: dict[str, int]
     envelope: tuple[Any, ...]
     waits_seen: bool = False
+    expected: dict[str, int] = field(default_factory=dict)
+
+    def reconcile_timers(self, groups: Event, gaps: Counter[str]) -> None:
+        # Only validated partitions can confirm an engine return. A successful
+        # grouped read can still describe a mismatch, so require a match too.
+        for name, required in self.expected.items():
+            group = groups.get(name)
+            confirmed = 0
+            if group:
+                if name in ("observe_together", "expect_table"):
+                    parts, result = group.get("conditions"), "matched"
+                else:
+                    parts, result = group.get("outcomes"), "ok"
+                if parts and (part := parts.get(result)):
+                    confirmed = part["n"]
+            if confirmed < required:
+                gaps[name] += required - confirmed
+        # Later steps cannot be covered by an earlier aggregate, even when
+        # that aggregate includes extra calls from helpers.
+        self.expected.clear()
 
     def owns(self, event: Event) -> bool:
         try:
@@ -264,11 +321,12 @@ def describe_shards(
     declarations = []
     observations = []
     operations: list[tuple[Any, ...]] = []
-    paired: dict[tuple[str, ...], list[tuple[Any, ...]]] = defaultdict(list)
+    paired: dict[tuple[str, ...], tuple[list[tuple[Any, ...]], tuple[str, ...]]] = {}
     cache: OperationCache = {}
     nesting: dict[tuple[str, ...], list[tuple[int, int]]] = defaultdict(list)
     polling: list[tuple[str, ...]] = []
     network = NetworkWorkload()
+    timer_gaps: Counter[str] = Counter()
     per_worker: dict[str, Polling] = defaultdict(Polling)
     checks: Counter[tuple[str, ...]] = Counter()
     ordinals: dict[tuple[str, ...], int] = {}
@@ -359,7 +417,7 @@ def describe_shards(
                         or op.keys() != {"method", "dispatch"}
                         or not isinstance(op["method"], str)
                         or not op["method"].strip()
-                        or op["method"] in ("select", "expect_together")
+                        or op["method"] in ("select", "upload", "expect_together")
                         or op["method"].startswith("clock_")
                         or not valid_dispatch(status, op["dispatch"])
                     ):
@@ -381,7 +439,19 @@ def describe_shards(
                 # Random IDs change across runs. Compare reuse in step completion order.
                 contexts = current.contexts
                 context = contexts.setdefault(token, len(contexts))
-            paired[signature].append((*owner, ordinal, target, context))
+            group = paired.get(signature)
+            if group is None:
+                group = paired[signature] = ([], _timer_names(signature))
+            positions, names = group
+            positions.append(owner + (ordinal, target, context))
+            if names:
+                # Strictness was checked on both edges above. Fast actions
+                # have their own timers and already block the comparison.
+                if "non_strict_step" in issues and (start.get("weakenings") or e.get("weakenings")):
+                    continue
+                expected = current.expected
+                for name in names:
+                    expected[name] = expected.get(name, 0) + 1
         elif kind in {"test.waits", "net", "network.mocked", "websocket.gated", "assertion"} or (
             kind == "oracle" and "observation" in e
         ):
@@ -432,6 +502,8 @@ def describe_shards(
                     continue
                 current.waits_seen = True
                 _wait_operations(owner, e, outcomes, operations, issues)
+                if current.expected:
+                    current.reconcile_timers({} if outcomes.invalid else e["by_op"], timer_gaps)
             else:
                 network.observe(e, owner)
         elif kind in ("test.start", "test.end"):
@@ -507,6 +579,8 @@ def describe_shards(
             current = active.pop(worker, None)
             if current is None or current.steps or current.scope != _step_scope(e):
                 issues.add("invalid_operations")
+            elif current.expected:
+                timer_gaps.update(current.expected)
             if e.get("synthetic"):
                 issues.add("missing_attempt")
                 continue
@@ -530,6 +604,8 @@ def describe_shards(
                 issues.add("unbound_test")
     if active:
         issues.add("invalid_operations")
+    if timer_gaps:
+        issues.add("unconfirmed_engine_timings")
     stamp = ""
     try:
         stamp = binding_digest(started_cases)
@@ -558,7 +634,7 @@ def describe_shards(
             issues.add("collection_mismatch")
     # Encode long producer and engine names once per distinct signature.
     # Ordered variant positions include intervening API and untyped steps.
-    for signature, positions in paired.items():
+    for signature, (positions, _) in paired.items():
         positions.sort()
         operations.append(("", "", "", "paired", *signature, positions))
     return {
@@ -584,6 +660,7 @@ def describe_shards(
         "browser_writes": network.writes,
         "network_waits": network.waits,
         "network_interventions": network.interventions,
+        **({"engine_timing_gaps": dict(sorted(timer_gaps.items()))} if timer_gaps else {}),
         "issues": sorted(issues | network.issues),
     }
 
@@ -646,6 +723,10 @@ def render_comparison(report: dict[str, Any]) -> list[str]:
         ):
             if reasons:
                 lines.append(f"    {side}  {', '.join(reasons)}")
+        for side, workload in (("before", left), ("after", right)):
+            if gaps := workload.get("engine_timing_gaps"):
+                detail = ", ".join(f"{name} x{n}" for name, n in gaps.items())
+                lines.append(f"    {side}  unconfirmed engine timings: {detail}")
     else:
         lines.append(
             f"  Wall change {report['wall_change_pct']:+.2f}% for matching recorded checks. "

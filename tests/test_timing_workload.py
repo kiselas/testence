@@ -28,7 +28,11 @@ def write_run(root, name, ms=1000, *, count=2, fault="", polls=None, waits=None)
                 continue
             variant = str(i) if fault != "variant" else str(1 - i)
             identity = dict(
-                project_id="local", case_id="save", variant_id=variant, attempt_id="one"
+                project_id="local",
+                case_id="save",
+                variant_id=variant,
+                attempt_id="one",
+                nodeid=test,
             )
             check = "a.replaced" if fault == "check" else "a.state"
             writer.bind_test(
@@ -314,6 +318,14 @@ def damaged_work(raw, events):
     )
     assert report["wall_change_pct"] is None and not report["differences"]
     assert "private" not in json.dumps(report)
+
+
+def test_missing_api_node_cannot_inherit_the_current_attempt(operation_rows):
+    raw, original = operation_rows
+    events = [e.copy() for e in original]
+    request = next(e for e in events if e["kind"] == "api.request")
+    del request["nodeid"]
+    damaged_work(raw, events)
 
 
 @pytest.mark.parametrize("kind", ["step.start", "step.end", "api.request"])

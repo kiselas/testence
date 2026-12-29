@@ -140,11 +140,13 @@ The counter can change before the rows and the list can return to placeholders.
 frame. It resolves every selector again on each animation frame.
 
 ```python
-ex.wait_for_view([
-    {"testid": "total", "text": "2"},
-    {"css": "tbody tr.skeleton", "count": 0},
-    {"css": "tbody td:first-child", "texts": ["Alpha", "Beta"]},
-])
+ex.wait_for_view(
+    [
+        {"testid": "total", "text": "2"},
+        {"css": "tbody tr.skeleton", "count": 0},
+        {"css": "tbody td:first-child", "texts": ["Alpha", "Beta"]},
+    ]
+)
 ```
 
 Supply 1–16 checks, each with a standard `css` selector or `testid`
@@ -270,6 +272,7 @@ waits for readiness, yields its PID and stops it on exit.
 import pytest
 from testence.services import paired_services
 
+
 @pytest.fixture(scope="module")
 def servers():
     with paired_services(backend(18066), backend(18067)) as (first, second):
@@ -384,10 +387,25 @@ See `invalid_wait_owner`, `invalid_assertion_owner`, `invalid_oracle_owner`
 and `invalid_network_owner` for the event family to inspect.
 
 The pytest fixture combines secondary engine and browserless API waits into
-one `test.waits` record. An attempt can have none. A second summary for
+one `test.waits` record. An attempt without timed work can have none. A second summary for
 the same attempt raises `duplicate_wait_summary` even for disjoint groups.
 Any ownership issue or duplicate withholds the wall percentage. Recompute
 both comparisons from the original journals to apply these checks.
+
+For `unconfirmed_engine_timings`, inspect `engine_timing_gaps` on each side.
+It counts the minimum number of successful Playwright calls that the
+attempt's summary could not confirm. For example, a value selection needs
+`select`, a label selection needs `select_label`, and a bound enabled
+check needs `expect_visible`, `expect_enabled` and `is_visible`.
+Both selecting files and clearing the picker need an `upload` timer.
+The `has_paths` flag must be boolean and agree on both edges. A selection
+and a clear are different workloads.
+Grouped reads need a recorded match. A failed, unclassified or missing
+measurement cannot confirm success. The percentage is withheld even when
+both runs have the same omissions. Only strict, paired, successful steps
+with known Testence and Playwright metadata contribute requirements.
+Extra calls from helpers in the same attempt may mask an omission.
+The counters cannot establish UI correctness or change any verdict.
 
 The `nesting` digest compares recorded step and API call depths within
 each variant, reconstructed from step boundaries. Moving a call into

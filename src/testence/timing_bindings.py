@@ -86,7 +86,14 @@ def operation_signature(
     # metadata instead of treating it as if it did not affect the workload.
     size = 2 + bool(producer) + bool(engine) + ("browser_context" in closing)
     detail = ""
-    if method == "select":
+    if method == "upload":
+        # A picker clear and a selection are distinct workloads. Equality of
+        # the two dicts alone would let 0/1 stand in for false/true.
+        if type(opening.get("has_paths")) is not bool or type(closing.get("has_paths")) is not bool:
+            raise ValueError("Invalid upload mode")
+        detail = "select" if closing["has_paths"] else "clear"
+        size += 1
+    elif method == "select":
         mode = selection_mode(closing)
         if mode not in ("label", "value"):
             raise ValueError("Missing selection mode")
@@ -107,7 +114,12 @@ def operation_signature(
     if len(closing) != size:
         raise ValueError("Unexpected operation metadata")
     result = method, dispatch, producer, engine, detail, status
-    if status == "ok" and "browser_context" not in closing and len(cache) < 64:
+    if (
+        status == "ok"
+        and method != "upload"
+        and "browser_context" not in closing
+        and len(cache) < 64
+    ):
         # Clocks always carry a context and are never cached. Copy the
         # boundaries so a caller reusing a mutable event cannot alter them.
         cache[method] = (opening.copy(), closing.copy(), result)

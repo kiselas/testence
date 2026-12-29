@@ -60,6 +60,7 @@ def attempt(reason="mismatch", ms=30, seq=9, worker="controller"):
         dict(kind="test.start", assertions=fields, **common),
         dict(
             kind="step.start",
+            weakenings=[],
             step="s2",
             target="css='html'",
             operation=dict(**op, dispatch="not_called"),
@@ -68,6 +69,7 @@ def attempt(reason="mismatch", ms=30, seq=9, worker="controller"):
         *assertions,
         dict(
             kind="step.end",
+            weakenings=[],
             step="s2",
             seq=seq,
             status="fail",
