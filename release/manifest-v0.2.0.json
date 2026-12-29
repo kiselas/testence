@@ -1,0 +1,661 @@
+{
+  "schema": "testence/release-manifest/2",
+  "release_profile": "stable-core",
+  "core_ci": {
+    "path": "release/evidence/v0.2.0/core-ci.json",
+    "bytes": 4773,
+    "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+    "profile": "rc",
+    "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+  },
+  "target_version": "0.2.0",
+  "candidate": {
+    "base_sha": "4648f3b69467e81883a9445e0303308575abca6f",
+    "rc_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329",
+    "version": "0.2.0",
+    "tag": "v0.2.0",
+    "dirty_worktree": false
+  },
+  "environment": {
+    "python": [
+      "3.10",
+      "3.12"
+    ],
+    "platforms": [
+      "ubuntu-latest",
+      "windows-latest",
+      "macos-latest"
+    ],
+    "tools": {
+      "pytest": "9.1.1 locked matrix, 8.0.0 minimum",
+      "playwright": "1.62.0 locked and minimum matrices",
+      "pip-audit": "2.10.1 on 15 Windows runtime pins plus 3 additional Python 3.10 pins and 13 hosted runtime dependencies"
+    }
+  },
+  "inputs": {
+    "dependency_inventory": {
+      "path": "release-artifacts/dependency-inventory.json",
+      "bytes": 2972,
+      "sha256": "94e0707ccd68fd488b835bcdfb16b185e98df5269eed01eb5b228badbc4a9268"
+    },
+    "corpus_registry": {
+      "path": "corpus/r1-correctness-v2.json",
+      "bytes": 15091,
+      "sha256": "dbf091eb94301fed6fa7926b81d8a1aa071611a4b90e48a16bafa9dd7238f9a0"
+    },
+    "corpus_digest": "sha256:8b25b39d09d26c639a77e2b3aa568df18c9ab09daac64f180940ba6f46dac4de"
+  },
+  "artifacts": [
+    {
+      "path": "dist/reproducible-build.json",
+      "bytes": 843,
+      "sha256": "8d269dbdb27901db4e6ab5bd90f4795485b91beaf504686320007fbf2418469b"
+    },
+    {
+      "path": "dist/testence-0.2.0-py3-none-any.whl",
+      "bytes": 752438,
+      "sha256": "7c5618461181a6985987489c0fea327c1a6ef7095c88180043b4c36a981f294b"
+    },
+    {
+      "path": "dist/testence-0.2.0.tar.gz",
+      "bytes": 1381759,
+      "sha256": "75e530a19aab5b6b9e2b7b4f9d431bfce4a24360aebf7233bc0ff31b926d734b"
+    },
+    {
+      "path": "release-artifacts/checksums.sha256",
+      "bytes": 186,
+      "sha256": "bfb3af1655798460e829c2c31b4d3c67ffeedf333f79292e7e6ecdb53d17ffc0"
+    },
+    {
+      "path": "release-artifacts/dependency-inventory.json",
+      "bytes": 2972,
+      "sha256": "94e0707ccd68fd488b835bcdfb16b185e98df5269eed01eb5b228badbc4a9268"
+    },
+    {
+      "path": "release-artifacts/installed-wheel-smoke.json",
+      "bytes": 1520,
+      "sha256": "5874d14da2debef38e10973edc9b26127bfd4caf192b2e9faec76adc20f5ad04"
+    },
+    {
+      "path": "release-artifacts/provenance.json",
+      "bytes": 2313,
+      "sha256": "9ad1509e6482d1aaeae0b113ef2d5964791476797561f45d3b0f575101684d9c"
+    },
+    {
+      "path": "release-artifacts/sbom.json",
+      "bytes": 10207,
+      "sha256": "c9778fbec8483d5498907910198a3f5e8a131a96cdd24025b50198a64e1699cb"
+    },
+    {
+      "path": "release-artifacts/sdist-rebuild.json",
+      "bytes": 731,
+      "sha256": "15baa288ee593a7a2607bc59b4deb70f67aef781777c92e2654be565f3adbee3"
+    }
+  ],
+  "requirements": [
+    {
+      "id": "R01",
+      "name": "lifecycle",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R02",
+      "name": "identity",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R03",
+      "name": "completeness",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R04",
+      "name": "claims",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R05",
+      "name": "oracle",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R06",
+      "name": "auth",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R07",
+      "name": "redaction and paths",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R08",
+      "name": "evidence budgets",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R09",
+      "name": "verdict and repair",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R10",
+      "name": "isolation",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R11",
+      "name": "browser primitives",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R12",
+      "name": "web surface",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R13",
+      "name": "Allure",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "incomplete",
+      "receipts": [],
+      "missing": [
+        "Allure still requires evidence for full R1 outside stable core."
+      ]
+    },
+    {
+      "id": "R14",
+      "name": "TestOps",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "incomplete",
+      "receipts": [],
+      "missing": [
+        "TestOps still requires evidence for full R1 outside stable core."
+      ]
+    },
+    {
+      "id": "R15",
+      "name": "CI and export",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R16",
+      "name": "agents",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R17",
+      "name": "multi-project quality",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "incomplete",
+      "receipts": [],
+      "missing": [
+        "multi-project quality still requires evidence for full R1 outside stable core."
+      ]
+    },
+    {
+      "id": "R18",
+      "name": "correctness corpus",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R19",
+      "name": "performance",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R20",
+      "name": "supply chain",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R21",
+      "name": "quality pack integrity",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R22",
+      "name": "documentation",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "R23",
+      "name": "adoption",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "incomplete",
+      "receipts": [],
+      "missing": [
+        "adoption still requires evidence for full R1 outside stable core."
+      ]
+    },
+    {
+      "id": "R24",
+      "name": "OSS release",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    }
+  ],
+  "gates": [
+    {
+      "id": "G1",
+      "name": "Truth",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "G2",
+      "name": "Safety",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "G3",
+      "name": "Web reliability",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "G4",
+      "name": "Integrations",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "incomplete",
+      "receipts": [],
+      "missing": [
+        "Integrations still requires evidence for full R1 outside stable core."
+      ]
+    },
+    {
+      "id": "G5",
+      "name": "Agent workflow",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "G6",
+      "name": "Measured quality",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    },
+    {
+      "id": "G7",
+      "name": "Adoption",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "incomplete",
+      "receipts": [],
+      "missing": [
+        "Adoption still requires evidence for full R1 outside stable core."
+      ]
+    },
+    {
+      "id": "G8",
+      "name": "Distribution",
+      "required_profiles": [
+        "rc"
+      ],
+      "status": "passed",
+      "receipts": [
+        {
+          "path": "release/evidence/v0.2.0/core-ci.json",
+          "bytes": 4773,
+          "sha256": "893c3e2aac05c3f0a9ae2af699d97174b7322fa2d6394a79066e8bc760f1fa29",
+          "profile": "rc",
+          "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+        }
+      ],
+      "missing": []
+    }
+  ],
+  "exemptions": [],
+  "limitations": [
+    "Stable core covers isolated pytest replay on Playwright Chromium, local evidence, reviewed UI checks and CI assurance. Allure and TestOps remain experimental.",
+    "Local measurements used synthetic scenarios. Twelve pairs on four workers showed no consistent full-cycle speedup. Production performance and adoption are unverified.",
+    "Pin Playwright 1.62.0 for the verified configuration. On 1.66.1 the installed wheel passed smoke but did not identify its driver PID, limiting deadline enforcement for blocked calls.",
+    "Publish through the protected pypi environment and verify both public hashes and a clean installation afterwards."
+  ],
+  "machine_readiness": true,
+  "owner_decision": {
+    "status": "go",
+    "owner": "kiselas",
+    "reason": "Owner authorized the stable-core release. All required hosted jobs passed. Reproducible builds match and both distribution attestations verified.",
+    "payload_digest": "sha256:7ca383876003129563297a86229baf66b60d892c606a9bac55e986c95f1c3467",
+    "receipt": {
+      "path": "release/evidence/v0.2.0/owner-go.json",
+      "bytes": 2001,
+      "sha256": "9d2118aa0f2f65355e984ffe49687c6d215b798a1f88dda202dd53ae86e56264",
+      "profile": "external",
+      "candidate_sha": "20bf10c324e4a294ab1b26e906d04426fb53b329"
+    }
+  },
+  "rollback": "Keep the immutable tag and provenance. If the release is unusable, yank 0.2.0, restore the pinned 0.1.0 wheel and reviewed plans, and issue a new patch."
+}
