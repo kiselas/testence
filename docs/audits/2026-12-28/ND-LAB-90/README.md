@@ -1,5 +1,9 @@
 # ND-LAB-90 · Save cycle against 0.1.0 and first-frame delays
 
+**29 December follow-up.** See [ND-LAB-91](../../2026-12-29/ND-LAB-91/README.md)
+for the integrated regression, replacement build and 12 paired comparisons.
+The latest candidate showed no consistent full-cycle speedup.
+
 28 December 2026. Windows 11 10.0.26300, CPython 3.13.11, pytest 9.1.1,
 xdist 3.8.0, Playwright 1.62.0, chromium-headless-shell, reused browser per
 worker, fresh contexts, `-n4` and `TESTENCE_DEBUG_PORT=0`. See

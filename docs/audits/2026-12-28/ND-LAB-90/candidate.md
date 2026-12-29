@@ -1,5 +1,9 @@
 # Testence 0.2.0 · local release preparation
 
+**29 December follow-up.** See [ND-LAB-91](../../2026-12-29/ND-LAB-91/README.md)
+for the integrated regression, replacement build and 12 paired comparisons.
+The latest candidate showed no consistent full-cycle speedup.
+
 28 December 2026. **Hold publication.** This is an engineering candidate
 under the [stable-core rules](../../../../release/README.md).
 There is no hosted receipt, signed provenance, candidate-bound decision,
