@@ -1,6 +1,7 @@
 """Private ownership starts at a disk read or the redaction boundary."""
 
 from copy import deepcopy
+from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -76,7 +77,11 @@ def test_export_consumers_match_the_defensive_projection(tmp_path, names, html):
     with (
         patch.object(metrics, "load_run", return_value=raw),
         patch("testence.export.load", return_value=SimpleNamespace(export=capture)),
-        patch("testence.evidence.sanitize.redact_events", return_value=clean),
+        # On Python 3.10 dotted patch lookup resolves the package's
+        # sanitize function before it reaches the same-named submodule.
+        patch.object(
+            import_module("testence.evidence.sanitize"), "redact_events", return_value=clean
+        ),
     ):
         export_many(path, names, tmp_path / "out", html=html)
     assert models == [expected] * len(names)
