@@ -3,7 +3,7 @@
 See [PyPI](https://pypi.org/project/testence/) for published versions and
 [upgrading](upgrading.md) for migration notes.
 
-## 0.2.0 — release candidate
+## 0.2.0 — 2026-12-29
 
 - UI evidence now requires explicit actionability flags and a zero child
   count. Missing checks, mismatched attempts and test-client writes inside
