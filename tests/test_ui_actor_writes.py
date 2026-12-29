@@ -85,6 +85,7 @@ def test_api_confirmation_cannot_pass_as_a_second_device(tmp_path):
         def send(self, body, content_type, status=200):
             self.send_response(status)
             self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body.encode())))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body.encode())
@@ -116,7 +117,11 @@ def test_api_confirmation_cannot_pass_as_a_second_device(tmp_path):
                 self.send_error(404)
 
         def do_POST(self):
+            # Closing the connection with an unread POST body can reset it on macOS.
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
             _, source, variant, actor = self.path.split("/")
+            if source == "api":
+                assert json.loads(body) == {}
             if actor == "setup":
                 records[variant] = []
             else:

@@ -83,6 +83,7 @@ def project(tmp_path_factory):
                 self.wfile.write(json.dumps(records.get(self.path)).encode())
 
         def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
             records[self.path] = {"id": 7}
             self.send_response(201)
             self.end_headers()

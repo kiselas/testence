@@ -35,8 +35,15 @@ def test_save(ex,testence_api,variant):
     if variant=="double-click":
         ex.click(save)
         assert ex.settle()
+    mark = ex.engine.net_mark()
     ex.click(save)
     if variant=="other-result":
+        # A previous networkidle event cannot prove this POST has finished.
+        # Do not let navigation abort the original response.
+        response = ex.engine.wait_for_response(
+            "/api/save/"+variant, method="POST", since=mark, timeout_ms=1500
+        )
+        assert response is not None and response.status == 201
         assert ex.settle()
         ex.goto("/receipt")
     ex.expect_text(message,"Saved",claim_id="visible",assertion_id="a.visible")

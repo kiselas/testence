@@ -232,6 +232,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send(json.dumps(dict(stored=value)))
 
     def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
         if self.path.startswith("/api/save/"):
             with self.server.lock:
                 key = self.path.split("/")[-1]
@@ -364,6 +365,9 @@ def run(
     if check_integrity:
         data["form_checks"] = len(variants)
     write(out / "result.json", data)
+    for case in run.tests:
+        if case.assurance_reasons:
+            print(case.nodeid, case.assurance_reasons, file=sys.stderr, flush=True)
     print(json.dumps(data), flush=True)
     return data
 

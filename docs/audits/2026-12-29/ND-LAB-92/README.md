@@ -50,3 +50,31 @@ uv pip install --python "$out/floor62/Scripts/python.exe" "jsonschema==4.23.0" "
 
 Next verify all jobs of [PR 108](https://github.com/kiselas/testence/pull/108)
 and the clean main commit. Only the latter supplies release distributions.
+
+## macOS follow-up
+
+The [second PR run](https://github.com/kiselas/testence/actions/runs/52486701438)
+at `c0437a1df470707ccf0abdfa6f7d1abbee42febc` passed the six Linux
+and Windows suites and the locked Python 3.10 macOS suite. GitHub could
+not allocate a runner for the macOS visual job. Two failures remained.
+
+- Python 3.12 saw a connection reset during `test_pair[no-right]` setup.
+  Three synthetic handlers could close a connection with an unread POST
+  body. Consume the body before replying, check the two-device API payload
+  and frame the response. The macOS reset itself requires hosted verification.
+- At the floor, `other-result` was unverified despite a successful pytest
+  run. On Windows, wait for the page to settle before the final click in
+  that variant, then delay its HTTP 201 by 350 ms in `Screen.send`. This
+  reproduces an identical result. Navigation could cancel the POST response
+  after the server had saved the mutation. Check that response from the
+  original click before leaving. Keep the visible result, independent GET,
+  write counts and rejection of the unexpected step `s4`.
+- Local comparison under the same lock and browser settings used
+  `& "$out/floor62/Scripts/python.exe" "$out/navigation-race.py" before`
+  and `after`, with the original test from `git show c0437a1:bench/transition_proof.py`
+  and the updated version. See `nav-before.log` and `nav-after.log`.
+  Both runs had four attempts, five browser writes, four fresh reads and
+  quality exit 10. Only the original lost proof of the response.
+- `$env:PYTHONPATH="$PWD/src"` and
+  `& "$out/floor62/Scripts/python.exe" -m pytest -q -p no:cacheprovider --basetemp="$out/tmp-macproof" --tb=short -rfEs tests/test_ui_actor_writes.py tests/test_ui_transitions.py tests/test_ui_policy.py tests/test_persistence.py tests/test_persistence_form.py`
+  gave 355 passes in 85.10 s (`macproof.log`).
