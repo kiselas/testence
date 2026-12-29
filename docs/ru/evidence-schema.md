@@ -152,7 +152,7 @@ events одной попытки также создают явную проек
 | `v` | string | версия схемы, `"testence/2"` |
 | `project_id` | string | namespace репозитория, не зависящий от checkout path |
 | `run_id` | string | ID запуска `r-YYYYMMDD-HHMMSS-xxxxxx`, общий для workers |
-| `run` | string | deprecated compatibility alias для `run_id` |
+| `run` | string | Устаревшее имя поля. При его отсутствии читатель подставляет `run_id`. При расхождении значений прогон считается неполным. |
 | `worker` | string | ID процесса/shard либо `controller` |
 | `event_id` | string | уникальный `<worker>:<seq>` внутри run |
 | `seq` | int | монотонный **внутри процесса**, начинается с 1 |

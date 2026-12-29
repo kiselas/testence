@@ -232,8 +232,7 @@ for (const { first, end, steps, starts, pack, contract, oracle } of byTest.value
     <details class="test" ${failed ? "open" : ""}>
       <summary><span class="chip ${chip}">${esc(status.toUpperCase())}</span>
         ${end?.rerun === true ? '<span class="chip skip">RERUN</span>' : ""}
-        <span class="chip ${assurance === "verified" ? "pass" : (assurance === "violated" ? "fail" : "skip")}">
-          ${esc(assurance.toUpperCase())}</span>
+        <span class="chip ${assurance === "verified" ? "pass" : (assurance === "violated" ? "fail" : "skip")}">${esc(assurance.toUpperCase())}</span>
         <span class="tname">${esc(end?.nodeid ?? first.nodeid ?? first.test)}</span>
         <span class="tdur">${seconds(end?.duration_ms)}</span>
       </summary>

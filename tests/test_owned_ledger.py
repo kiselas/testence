@@ -22,8 +22,24 @@ from tests.test_timing_workload import write_run
         ("truncated", "incomplete_shards"),
     ],
 )
-def test_owned_read_matches_public_projection_and_retains_failures(tmp_path, fault, issue):
+def test_owned_read_matches_public_projection_and_retains_failures(
+    tmp_path, fault, issue, monkeypatch
+):
+    from datetime import datetime, timezone
+
+    from testence.evidence import reader
+
     path = write_run(tmp_path, "owned", fault=fault)
+    # Each independent read stamps synthetic ledger.damage at the time of
+    # discovery. Hold that clock constant for a byte-for-byte comparison.
+    observed = datetime.now(timezone.utc)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return observed.astimezone(tz)
+
+    monkeypatch.setattr(reader, "datetime", Clock)
     raw = metrics.read_raw_run(path)
     original = deepcopy(raw)
     logical, ends = reconcile_with_ends(raw)

@@ -109,7 +109,7 @@ def test_mix_of_recorded_unconfirmed_and_legacy_capture(tmp_path):
         [
             _record(),
             _record(False, 0.2, "failed"),
-            captured(),
+            dict(captured(), pack="private/legacy/pack"),
             {"failure_capture": {"status": "not_requested"}},
             {"failure_capture": {"status": "no_engine"}},
         ],

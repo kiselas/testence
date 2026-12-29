@@ -12,6 +12,9 @@ See [PyPI](https://pypi.org/project/testence/) for published versions and
 - Reviewed actions can include file selection and native dropdowns. Use
   `expect_table` for a single visible table snapshot. The deletion helpers
   bind a mutation to a prior observation and an independent fresh read.
+- Outcome waits reject changes to the declared alternatives or page scope
+  during observation. A conflict between journal run IDs marks the run
+  incomplete. Missing required engine measurements block timing comparisons.
 - Browser reuse avoids an idle page in the built-in worker. Field and table
   diagnostics can use the assertion's own sample. Each new observation
   still reads the page. A loopback HTTP prerequisite can set a separate

@@ -36,6 +36,7 @@ class IntegrityIssue:
 class _ShardProof:
     worker: str
     wrong_owner: bool = False
+    conflicting_alias: bool = False
     distributed: bool = False
     gap: bool | None = None
     start: bool = False
@@ -131,6 +132,12 @@ def _read_shard(
             event = _adapt_parsed_event(document)
         except (TypeError, ValueError, OverflowError) as exc:
             raise LedgerIntegrityError(f"{path.name}: event {index}: {exc}") from exc
+        # Both adapters just populated any missing alias. Compare it while
+        # the envelope is hot, before scanning the combined run.
+        if event["run"] != event["run_id"]:
+            proof.conflicting_alias = True
+        if event is not document:
+            parsed[index - 1] = event
         # A later file can be the first to declare xdist. Capture the facts
         # now and decide which diagnostics apply once all files are known.
         if check_addresses:
@@ -165,7 +172,7 @@ def _read_shard(
                 )
             elif kind == "worker.crash":
                 proof.record_crash(event)
-        events.append(event)
+    events.extend(parsed)
     if check_addresses:
         proof.gap = gap
     elif proof.distributed:
@@ -628,6 +635,9 @@ def _read_ledgers(
         check_merge=chronological and len(paths) > 1,
         unique_addresses=_unique_addresses(snapshots),
     )
+    if len(ids.runs) == 1 and any(s.proof.conflicting_alias for s in snapshots.values()):
+        # Mixed run IDs already have a run-wide diagnostic. Never echo the alias.
+        issues.append(IntegrityIssue("run_alias_mismatch", "run alias does not match run_id"))
     issues.extend(event_issues)
     issues.extend(_manifest_issues(root, snapshots, ids))
     # Metadata is a concurrent-change guard only. It never replaces a digest.

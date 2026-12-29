@@ -115,7 +115,10 @@ class VariantCollection:
             return
         try:
             with Path(worker[_RECEIPT]).open("xb") as file:
-                if self.ready:
+                # A worker can report a failed CollectReport and clear
+                # session.items without raising from modifyitems. Its empty
+                # collection is an abort, never a competing inventory.
+                if self.ready and not session.testsfailed:
                     file.write(json.dumps(_rows(session.items), separators=(",", ":")).encode())
                 else:
                     file.write(_ABORTED)

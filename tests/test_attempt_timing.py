@@ -139,6 +139,7 @@ def shards():
                 )
             if kind == "test.end":
                 event.update(**captured(ms=30 + i))
+                event["pack"] = f"private/gw{i}/pack"
             yield event
     yield {"kind": "run.end", "duration_ms": 100, "worker": "controller"}
 
@@ -148,6 +149,17 @@ def test_attempts_overlap_across_workers():
     assert report["wall_ms"] == 100 and report["attempt_timing"]["ms"] == 160
     assert report["attempt_timing"]["failure_capture"]["ms"] == 61
     assert [w["attempt_timing"]["failure_capture"]["ms"] for w in report["workers"]] == [30, 31]
+    assert "private" not in json.dumps(report)
+
+
+def test_shared_pack_cannot_supply_a_capture_duration():
+    events = list(shards())
+    for event in events:
+        if event["kind"] == "test.end":
+            event["pack"] = "private/shared/pack"
+    report = aggregate(events)
+    capture = report["attempt_timing"]["failure_capture"]
+    assert capture["invalid"] == 2 and capture["ms"] is None
     assert "private" not in json.dumps(report)
 
 

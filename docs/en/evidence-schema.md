@@ -150,7 +150,7 @@ evidence or recovery use `read_run_ledgers` as before.
 | `v` | string | schema version, `"testence/2"` |
 | `project_id` | string | repo-owned namespace, independent of checkout path |
 | `run_id` | string | run id (`r-YYYYMMDD-HHMMSS-xxxxxx`), shared by all workers |
-| `run` | string | compatibility alias for `run_id`; deprecated for new consumers |
+| `run` | string | Deprecated alias. Readers fill it from `run_id` when absent. A conflicting value makes the run incomplete. |
 | `worker` | string | process/shard identity, or `controller` |
 | `event_id` | string | unique `<worker>:<seq>` identity within the run |
 | `seq` | int | monotonic **per process**, starts at 1 |

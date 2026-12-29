@@ -38,11 +38,20 @@ def test_archived_shared_packs_are_unavailable_even_to_the_last_attempt(tmp_path
     for events in (normalized, reconcile_events(normalized)):
         assert events[-1]["run_status"] == "incomplete"
         assert [i["code"] for i in events[-1]["integrity_errors"]] == ["shared_pack"]
-        rows = [
-            e
-            for e in events
-            if e["kind"] in ("pack", "test.end") and e.get("variant_id") in ("order-1", "order-2")
+        # A pack-only writer still emits a test.end without a path. Account
+        # for both attempt ends separately from the rows owning a reference.
+        affected = [e for e in events if e.get("variant_id") in ("order-1", "order-2")]
+        assert [e["variant_id"] for e in affected if e["kind"] == "test.end"] == [
+            "order-1",
+            "order-2",
         ]
+        if reference == "pack":
+            assert all("pack" not in e for e in affected if e["kind"] == "test.end")
+        kinds = {"pack", "test.end"} if reference == "both" else {reference}
+        rows = [e for e in affected if e["kind"] in kinds]
+        assert {(e["variant_id"], e["kind"]) for e in rows} == {
+            (variant, kind) for variant in ("order-1", "order-2") for kind in kinds
+        }
         assert len(rows) == (4 if reference == "both" else 2)
         assert all(
             e["pack_unavailable"] == "shared_pack" and "dir" not in e and "pack" not in e

@@ -152,11 +152,14 @@ class FingerprintStore:
         if not fingerprint:
             return
         recorded = sanitize_text(target, secrets=self._redact_values, policy=self._policy)
+        # Resolve the persistent key last. A live supplier can publish new
+        # secrets while protecting the observation.
+        masked = sanitize(fingerprint, secrets=self._redact_values, policy=self._policy)
         key = self._key(test_id, intent)
         self._data[key] = {
             "target": recorded,
             **({"target_masked": True} if target != recorded else {}),
-            "fingerprint": sanitize(fingerprint, secrets=self._redact_values, policy=self._policy),
+            "fingerprint": masked,
         }
         if self.worker:
             self._owned.add(key)
