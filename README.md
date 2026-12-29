@@ -22,6 +22,7 @@
 <p align="center">
   <a href="https://github.com/kiselas/testence/blob/main/docs/en/README.md">English docs</a> ·
   <a href="https://github.com/kiselas/testence/blob/main/docs/ru/README.md">Документация на русском</a> ·
+  <a href="https://kisel-it.ru/guides/test-app-with-ai">Гайд на русском</a> ·
   <a href="https://github.com/kiselas/testence/blob/main/docs/en/agent-skills.md">Agent Skills</a> ·
   <a href="https://github.com/kiselas/testence/blob/main/docs/en/mcp.md">MCP server</a> ·
   <a href="https://github.com/kiselas/testence/blob/main/docs/en/demo-spec.md">Demo contract</a> ·
@@ -345,6 +346,11 @@ masks and PII redaction are configured per project
 Review an evidence pack before sharing it outside your team. See
 [SECURITY.md](https://github.com/kiselas/testence/blob/main/SECURITY.md) and
 [CONTRIBUTING.md](https://github.com/kiselas/testence/blob/main/CONTRIBUTING.md).
+
+## Author
+
+Made by the author of [Кисель в Айти](https://kisel-it.ru), a site in Russian with guides
+and free practice on AI agents, code and automation.
 
 ## License
 
