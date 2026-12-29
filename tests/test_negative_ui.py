@@ -212,7 +212,12 @@ def grouped(root, *, failed, change=""):
             producer="testence.dsl.steps.Actions.expect_together",
         )
         writer.emit(
-            "step.start", test, step="row", target=row, operation=dict(op, dispatch="not_called")
+            "step.start",
+            test,
+            step="row",
+            target=row,
+            weakenings=[],
+            operation=dict(op, dispatch="not_called"),
         )
         for spec in specs:
             bad = failed and spec["id"] == "result"

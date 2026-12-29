@@ -226,7 +226,7 @@ def test_ui_action_must_belong_to_attempt(tmp_path, monkeypatch, boundary, field
     [
         ("normal", "dispatch", "ui_actions_changed"),
         ("normal", "repeated", "ui_actions_changed"),
-        ("normal", "during", "ui_action_position_changed"),
+        ("normal", "late", "ui_action_position_changed"),
         ("select-label", "select-value", "ui_actions_changed"),
         ("normal", "modified", "ui_actions_changed"),
         ("modified", "modified-target", "ui_actions_changed"),
@@ -242,6 +242,19 @@ def test_action_shape_and_position(tmp_path, monkeypatch, start, change, reason)
     report = compare_all(a, b)
     assert report["changed"] and report["assertions"]["counts"] == {reason: 1}
     assert "private" not in json.dumps(report)
+
+
+def test_action_inside_a_check_rejects_the_whole_comparison(tmp_path, monkeypatch):
+    from testence.comparison import ComparisonError
+    from testence.metrics import load_run
+
+    before = replay(tmp_path, monkeypatch, "before", {"green": "normal"})
+    after = replay(tmp_path, monkeypatch, "after", {"green": "during"})
+    (end,) = [e for e in load_run(after) if e["kind"] == "test.end"]
+    assert end["assurance"] == "unverified"
+    assert any("nested step inside UI check" in s for s in end["assurance_reasons"])
+    with pytest.raises(ComparisonError, match="requires verified passes"):
+        compare_all(before, after)
 
 
 def grouped(tmp_path, monkeypatch, name, *, move=False):

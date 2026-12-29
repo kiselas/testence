@@ -59,6 +59,24 @@ def successful(tmp_path_factory):
     return directory, load_run(directory / "runs" / data["id"])
 
 
+def _attempt_header(events):
+    # These synthetic extracts contain only the selected attempts, without
+    # the complete xdist inventories of the original four-worker run.
+    source = next(e for e in events if e["kind"] == "run.start")
+    return {key: value for key, value in source.items() if key != "xdist_dist"}
+
+
+def test_incomplete_worker_projection_cannot_claim_full_coverage(successful):
+    root, events = successful
+    header = next(e for e in events if e["kind"] == "run.start")
+    assert header["xdist_dist"] == "load"
+    run = LoadedRun.from_events([header, *_events(events)])
+    assert any(
+        "inconsistent shared xdist collections" in e
+        for e in ui_plan_errors(run, load_plan(root / "plan.json"))
+    )
+
+
 def _events(events, variant="reference"):
     return [deepcopy(e) for e in events if str(e.get("test", "")).endswith(f"[{variant}]")]
 
@@ -125,7 +143,7 @@ def test_one_api_event_or_two_even_when_polling(successful):
 def test_preserved_first_poll_is_checked_on_replay(successful, variant, damage):
     root, events = successful
     rows = _events(events, variant)
-    header = next(e for e in events if e["kind"] == "run.start")
+    header = _attempt_header(events)
     first, last = [e for e in rows if e["kind"] == "api.request"]
     assert last["attempts"] >= 3 and first["response"]["body"]["stored"] == (variant == "stable")
     assert evaluate_attempt(rows, rows[-1])["assurance"] == "verified"
@@ -175,7 +193,7 @@ def test_preserved_first_poll_is_checked_on_replay(successful, variant, damage):
 def test_save_requires_one_strict_leaf_click(successful, variant, damage):
     root, events = successful
     rows = _events(events, variant)
-    header = next(e for e in events if e["kind"] == "run.start")
+    header = _attempt_header(events)
     write = next(e for e in rows if e["kind"] == "persistence.write")
     start, end = [
         e for e in rows if e["kind"] in ("step.start", "step.end") and e["step"] == write["step"]
@@ -242,7 +260,7 @@ def test_save_requires_one_strict_leaf_click(successful, variant, damage):
 def test_result_is_a_strict_leaf_inside_optional_groups(successful, damage):
     root, events = successful
     rows = _events(events)
-    header = next(e for e in events if e["kind"] == "run.start")
+    header = _attempt_header(events)
     check = next(e for e in rows if e.get("assertion_id") == "a.visible")
     start, end = [
         e for e in rows if e.get("step") == check["step"] and e["kind"].startswith("step.")
@@ -297,7 +315,7 @@ def test_result_is_a_strict_leaf_inside_optional_groups(successful, damage):
 def test_legacy_poll_checks_first_request_without_requiring_new_fields(successful):
     root, events = successful
     rows = _events(events, "delayed")
-    header = next(e for e in events if e["kind"] == "run.start")
+    header = _attempt_header(events)
     plan = load_plan(root / "plan.json")
     first, last = [e for e in rows if e["kind"] == "api.request"]
     assert first["response"]["body"] != last["response"]["body"]
@@ -364,7 +382,18 @@ def test_a_later_fresh_read_can_resolve_a_transient_error(successful, fault):
         first["error"] = "TimeoutError: initial read"
     else:
         first["status"] = 503
+    # Replacing a recorded response is never a genuine transient fault.
+    assert evaluate_attempt(rows, rows[-1])["assurance"] == "unverified"
+    _bind_first_read(rows, first)
     assert evaluate_attempt(rows, rows[-1])["assurance"] == "verified"
+
+
+def _bind_first_read(rows, first):
+    # Model both receipts written at the time of the synthetic fault.
+    for event in rows:
+        if "persistence" in event:
+            assert event["persistence"]["first_read_id"] == first["event_id"]
+            event["persistence"]["first_read_digest"] = _read_digest(first)
 
 
 @pytest.mark.parametrize("damage", ["single-count", "no-url", "no-body", "bad-status", "no-status"])
@@ -438,6 +467,7 @@ def test_stable_save_needs_the_final_matching_sequence(successful, damage):
         first = next(e for e in rows if e["kind"] == "api.request")
         del first["response"], first["status"]
         first["error"] = "timeout"
+        _bind_first_read(rows, first)
     else:
         for event in (oracle, assertion):
             if damage == "no-link":
@@ -471,6 +501,7 @@ def test_legacy_window_still_needs_sufficient_time_and_reads(successful, damage)
     if damage == "first-error":
         del first["response"], first["status"]
         first["error"] = "timeout"
+        _bind_first_read(rows, first)
     elif damage == "short":
         detail["elapsed_ms"] = 179.9
     elif damage == "missing":
@@ -598,8 +629,39 @@ def _two_saves(events):
     second = _events(events, "stable")
     for e in second:
         e["worker"] = reference[0]["worker"]
-    header = next(e for e in events if e["kind"] == "run.start")
+    header = _attempt_header(events)
     return header, reference, second
+
+
+@pytest.mark.parametrize("position", ["before-click", "after-click", "before-read", "after-read"])
+def test_closed_callback_only_disproves_an_overlapping_save(successful, position):
+    root, events = successful
+    header, reference, second = _two_saves(events)
+    prior = next(e for e in reference if e["kind"] == "test.start")
+    late = dict(prior, kind="api.request", method="POST", event_id="callback:1", url="/repair")
+    click = next(
+        i
+        for i, e in enumerate(second)
+        if e["kind"] == "step.start" and e.get("operation", {}).get("method") == "click"
+    )
+    read = max(i for i, e in enumerate(second) if e["kind"] == "api.request")
+    index = {
+        "before-click": click,
+        "after-click": click + 1,
+        "before-read": read,
+        "after-read": read + 1,
+    }[position]
+    run = LoadedRun.from_events([header, *reference, *second])
+    run.events.insert(1 + len(reference) + index, late)
+    damaged = deepcopy(run.events)
+    errors = ui_plan_errors(run, load_plan(root / "plan.json"))
+    assert "save: test API write without a matching active worker attempt" in errors
+    assert not any("[reference]" in error for error in errors)
+    assert any(
+        "[stable] / a.stored:" in error and "between click and fresh read" in error
+        for error in errors
+    ) == (position in {"after-click", "before-read"})
+    assert run.events == damaged
 
 
 @pytest.mark.parametrize("damage", ["proof_id", "attempt_id", "test", "absent", "transfer"])
@@ -693,7 +755,7 @@ def test_foreign_read_cannot_supply_ui_evidence(successful, key):
 def test_worker_field_cannot_move_client_call_to_another_active_save(successful, kind):
     root, events = successful
     plan = load_plan(root / "plan.json")
-    header = next(e for e in events if e["kind"] == "run.start")
+    header = _attempt_header(events)
     reference = _events(events)
     second = _events(events, "stable")
     other = reference[0]["worker"]

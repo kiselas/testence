@@ -170,13 +170,29 @@ def replay(project, mode):
 
 
 @pytest.mark.parametrize(
-    "mode,reason", [("api", "missing ordered UI action upload"), ("clear", "multiple selections")]
+    "mode,reason",
+    [
+        ("api", "missing ordered UI action upload"),
+        ("clear", "unexpected test API request during reviewed UI actions"),
+    ],
 )
 def test_correct_content_cannot_replace_the_picker(project, mode, reason):
     receipt, run, approved = replay(project, mode)
     assert receipt["final_exit"] == QUALITY_FAILURE_EXIT
     errors = ui_plan_errors(run, approved)
     assert len(errors) == 1 and "a.2:" in errors[0] and reason in errors[0]
+    if mode == "clear":
+        # The real replay combines two violations. The API write is
+        # reported first. Isolate picker misuse in a damaged copy, which
+        # must still fail review without the incriminating client write.
+        remaining = [
+            event
+            for event in run.events
+            if not (event["kind"] == "api.request" and event["method"] == "POST")
+        ]
+        assert len(remaining) == len(run.events) - 1
+        errors = ui_plan_errors(LoadedRun.from_events(remaining), approved)
+        assert len(errors) == 1 and "a.2: multiple selections on the same picker" in errors[0]
 
 
 def test_api_write_between_real_selection_and_click(project):

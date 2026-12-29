@@ -715,6 +715,7 @@ def _plan_issues(
     owners = RequestOwners()
     misbound_writes: set[str] = set()
     late: set[str] = set()
+    late_after: dict[str, set[int]] = defaultdict(set)
     orphan_writes: set[tuple[str, ...]] = set()
     collections: list[dict[str, Any]] = []
     for event in run.events:
@@ -751,6 +752,11 @@ def _plan_issues(
                     for e in by_proof.get(proof_id, ())
                 ):
                     late.add(proof_id)
+                    if owner:
+                        # Keep the old callback out of the next attempt's
+                        # evidence. Its position can still disprove isolation
+                        # between a browser click and a persistence check.
+                        late_after[owner].add(len(by_proof[owner]) - 1)
                     continue
                 if owner:
                     misbound_writes.add(owner)
@@ -779,6 +785,7 @@ def _plan_issues(
             bool(collections),
             misbound_writes,
             late,
+            late_after,
             eligible=eligible,
         )
         for plan in plans
@@ -820,6 +827,7 @@ def _review_plan(
     collected: bool,
     misbound_writes: set[str],
     late: set[str],
+    late_after: Mapping[str, set[int]],
     *,
     eligible: set[tuple[AttemptKey, str]] | None = None,
 ) -> list[_Issue]:
@@ -912,7 +920,7 @@ def _review_plan(
             if eligible is not None:
                 # A negative may stop on the intended mismatch. Later, unrelated
                 # assertions need not run, but every prerequisite must hold.
-                if bound_attempt and not action_writes:
+                if bound_attempt and not action_writes and test.proof_id not in late_after:
                     key = attempt_coordinates(start) or test.nodeid
                     failures = _control_failures(
                         specs, rules, declared, seen, steps, events, timeline
@@ -927,7 +935,10 @@ def _review_plan(
                     for aid, declaration in complete.items():
                         if declared.get(aid, {}).get("persistence") != declaration:
                             errors.append((test, f" / {aid}: missing or changed persistence rule"))
-                    for aid, reason in persistence_errors(events, complete, steps).items():
+                    failures_by_id = persistence_errors(
+                        events, complete, steps, late_after=late_after.get(test.proof_id)
+                    )
+                    for aid, reason in failures_by_id.items():
                         errors.append((test, f" / {aid}: unverified persistence: {reason}"))
             # Retain chronology for later action windows, never as proof.
             boundaries = steps | interrupted if interrupted else steps

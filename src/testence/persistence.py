@@ -692,6 +692,8 @@ def persistence_errors(
     events: list[dict[str, Any]],
     rules: dict[str, dict[str, Any]],
     steps: dict[str, dict[str, Any]],
+    *,
+    late_after: set[int] | None = None,
 ) -> dict[str, str]:
     """Resolve links inside a single attempt. Never infer a read from proximity."""
     from .engine import BUILTIN_ENGINE_TYPES
@@ -720,7 +722,12 @@ def persistence_errors(
             break
         # The caller already grouped this proof. A mismatched field cannot
         # make an intervening test-client write safe to ignore.
-        if kind == "api.request" and e.get("method") not in UI_READ_METHODS:
+        # A late callback from a closed attempt can occur just after this
+        # row on the same worker. Include only its position. The protected
+        # interval includes the click and excludes the read or UI anchor.
+        if (late_after and pos in late_after) or (
+            kind == "api.request" and e.get("method") not in UI_READ_METHODS
+        ):
             client_writes.append(pos)
         # Remember every intervening step, even one with incomplete identity.
         # Notes and network observations can legitimately occur inside a click.

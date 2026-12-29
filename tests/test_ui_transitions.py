@@ -72,8 +72,9 @@ def test_client_write_after_transition_anchor_invalidates_only_that_variant(vali
     root, events = valid
     plan = load_plan(root / "plan.json")
     run = LoadedRun.from_events(deepcopy(events))
-    # Replace the second variant's setup read, before its reviewed click.
-    second = run.tests[1]
+    # Workers can finish in either order. Mutate the setup read, never
+    # the reference variant's independent final read.
+    (second,) = (t for t in run.tests if "setup-read" in t.nodeid)
     request = next(
         e for e in run.events if e.get("proof_id") == second.proof_id and e["kind"] == "api.request"
     )
@@ -441,9 +442,13 @@ def test_lock(ex):
             {**original["actual"], "enabled": not flag},
         ):
             observation["actual"] = actual
-            assert any(
-                aid in error and "enabled state" in error for error in ui_plan_errors(run, plan)
+            # A status without a target is rejected before the state check.
+            reason = (
+                "missing or conflicting UI observation"
+                if "target" not in actual
+                else "missing matching enabled state"
             )
+            assert any(f"{aid}: {reason}" in error for error in ui_plan_errors(run, plan))
             attempt = [e for e in run.events if e.get("test")]
             terminal = next(e for e in attempt if e["kind"] == "test.end")
             assert evaluate_attempt(attempt, terminal)["assurance"] == "unverified"

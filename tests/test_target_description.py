@@ -14,7 +14,10 @@ from testence.engine import Target
         (Target("text", "План", exact=True), "text='План'"),
         (Target("placeholder", "  Имя\t\n"), r"placeholder='  Имя\t\n'"),
         (Target("label", r"A\B", exact=False), r"label='A\\B' substring"),
-        (Target("role", "button", name=""), "role='button'"),
+        # Reviewed UI rules distinguish an unrestricted name from an empty
+        # accessible name before applying nth (docs/en/ui-quality.md).
+        (Target("role", "button"), "role='button'"),
+        (Target("role", "button", name=""), "role='button' name=''"),
         (
             Target("role", "button", name="Открыть", nth=0, exact=False),
             "role='button' name='Открыть' nth=0 substring",
