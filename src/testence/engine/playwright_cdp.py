@@ -222,10 +222,26 @@ def _driver_pid(playwright: Any) -> int | None:
     then runs without a deadline, as it did before.
     """
     try:
-        pid = playwright._impl_obj._connection._transport._proc.pid
+        connection = playwright._impl_obj._connection
+        if connection is None:
+            return None
+        transport = getattr(connection, "_transport", None)
+        if transport is None:
+            # In Playwright 1.66 the sync manager owns the client and its
+            # pipe. start() binds stop to that manager. Prove both identities
+            # before adopting a process that a deadline can later kill.
+            manager = playwright.stop.__self__
+            client = manager._client
+            if manager._playwright is not playwright or client._connection is not connection:
+                return None
+            transport = client._transport
+        process = transport._proc
+        if getattr(process, "returncode", None) is not None:
+            return None
+        pid = process.pid
     except AttributeError:
         return None
-    return pid if isinstance(pid, int) and pid > 0 else None
+    return pid if type(pid) is int and pid > 0 and pid != os.getpid() else None
 
 
 def _free_tcp_port() -> int:

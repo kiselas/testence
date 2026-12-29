@@ -3,6 +3,12 @@
 See [PyPI](https://pypi.org/project/testence/) for published versions and
 [upgrading](upgrading.md) for migration notes.
 
+## Unreleased
+
+- Per-test and shutdown deadlines can stop a stuck driver on Playwright
+  1.66.1 again. Testence checks that the driver belongs to the current
+  session. An attached browser remains under its launcher's control.
+
 ## 0.2.0 — 2026-12-29
 
 - Testence now requires Playwright 1.62 or later. Playwright 1.49.0 could
