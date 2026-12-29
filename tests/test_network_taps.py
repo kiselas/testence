@@ -115,6 +115,22 @@ def test_capture_once_and_publish_status_only_after_the_body(method, status):
     assert not engine._capture_omissions
 
 
+@pytest.mark.parametrize(("status", "body"), [(204, b""), (204, b"{}"), (200, b"")])
+def test_delete_without_a_body_handle_keeps_the_real_status(status, body):
+    engine, callbacks = taps(capture_network_bodies=True)
+    req = Message(method="DELETE", body=b"")
+    res = Message(request=req, status=status, body=body)
+    callbacks["request"](req)
+    callbacks["response"](res)
+    (record,) = engine.network_log()
+    assert record.method == "DELETE" and record.status == status
+    if status == 204 and not body:
+        assert res.reads["text"] == 0 and record.response_body is None
+    else:
+        assert res.reads["text"] == 1 and record.response_body == body.decode()
+    assert "response_body_error" not in engine._capture_omissions
+
+
 @pytest.mark.parametrize("bad", ["request", "response", "both"])
 def test_invalid_utf8_never_loses_the_exchange_or_exposes_error_text(bad):
     engine, callbacks = taps(capture_network_bodies=True)

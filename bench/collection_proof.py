@@ -52,7 +52,7 @@ def test_revoke(ex,testence_api,variant,grant):
         # A fresh list GET, but it checks only an already revoked neighbour.
         ex.click(button)
         ex.expect_text(status,"Revoked",assertion_id="a.visible",claim_id="visible")
-        ex.verify_state("pass",lambda: testence_api.get_fresh(path),
+        ex.verify_state("grant",lambda: testence_api.get_fresh(path),
             ExpectedState("any",lambda rows:any(r["revoked"] for r in rows)),**binding)
         return
     expected=ExpectedState.fields("revoked",{"revoked":True},entity_id=grant,
@@ -63,7 +63,7 @@ def test_revoke(ex,testence_api,variant,grant):
         expected=ExpectedState("fake",lambda row:next(flags),entity_id=grant)
     try:
         delete_and_verify_collection_update(
-            ex,button,name="pass",request=RequestExpectation(f"{path}/{grant}","DELETE"),
+            ex,button,name="grant",request=RequestExpectation(f"{path}/{grant}","DELETE"),
             api=testence_api,read_path=path,
             before=ExpectedState.fields("active",{"revoked":False},entity_id=grant),
             expected=expected,deadline_ms=2000 if variant=="stable" else 0,poll_ms=40,**binding)

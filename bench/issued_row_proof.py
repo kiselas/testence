@@ -57,7 +57,7 @@ def test_issue_and_revoke(ex,testence_api,variant):
         assertion_id="a.issued",claim_id="stored")
     grant=issued.actual[0]["id"]
     delete_and_verify_collection_update(
-        ex,Target("role","button",name="Revoke"),name="pass",
+        ex,Target("role","button",name="Revoke"),name="grant",
         request=RequestExpectation(f"{path}/{grant}","DELETE"),api=testence_api,read_path=path,
         before=ExpectedState.fields("active",{"revoked":False},entity_id=grant),
         expected=ExpectedState.fields("revoked",{"revoked":True},entity_id=grant),

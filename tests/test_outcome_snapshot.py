@@ -328,6 +328,113 @@ def test_do_not_relabel_results_after_a_callback(ex, monkeypatch, when, change):
         ex.engine.wait_for_outcome(outcomes, 2000)
 
 
+@pytest.mark.parametrize("poll", [False, True])
+@pytest.mark.parametrize("conflict", [False, True])
+@pytest.mark.parametrize("interrupt", [0, 1, 2])
+def test_positional_outcome_stops_after_the_last_in_budget_read(
+    ex, monkeypatch, poll, conflict, interrupt
+):
+    from contextlib import nullcontext
+
+    from testence.engine import playwright_cdp
+
+    page = ex.engine._require_page()
+    states = {**OUTCOMES, "saved": Target("testid", "saved", nth=0)}
+    page.evaluate(
+        "names => { window.response = names; }", ["saved", "error"] if conflict else ["saved"]
+    )
+    original = Locator.is_visible
+    reads: list[bool] = []
+    real_time = playwright_cdp.time
+    offset = 0.0
+
+    def observe(self, **kw):
+        nonlocal offset
+        value = original(self, **kw)
+        reads.append(value)
+        if len(reads) == interrupt:
+            offset = 3.0
+        return value
+
+    unknown = interrupt == 1 or (interrupt == 2 and not conflict)
+    error = "outcome unobserved" if unknown else "conflicting outcomes"
+    failed = bool(interrupt or conflict)
+    with pytest.raises(StepFailed, match=error) if failed else nullcontext():
+        with ex.expect_outcome(states, expected="saved", timeout_ms=2000) as result:
+            ex.click(Target("role", "button", name="Save"))
+            # Only the host clock moves. The click, signal and visibility
+            # checks use the browser. Force the polling path independently
+            # of recording a trace so the same fixture can cover both.
+            monkeypatch.setattr(ex.engine, "_tracing", poll)
+            clock = SimpleNamespace(**vars(real_time))
+            clock.monotonic = lambda: real_time.monotonic() + offset
+            monkeypatch.setattr(playwright_cdp, "time", clock)
+            monkeypatch.setattr(Locator, "is_visible", observe)
+    assert result.name == (None if failed else "saved")
+    assert reads == [True, conflict, False][: interrupt or 3]
+    assert page.evaluate("hits") == 1
+
+
+@pytest.mark.parametrize("poll", [True, False])
+@pytest.mark.parametrize("before", [True, False])
+def test_separate_outcomes_cannot_hide_a_visible_error_in_another_frame(
+    ex, monkeypatch, poll, before
+):
+    page = ex.engine._require_page()
+    page.evaluate("""() => {
+        document.body.appendChild(document.createElement("iframe"));
+        window.response = ["saved", "error"];
+    }""")
+    if before:
+        page.evaluate("show(['error'])")
+    states = {**OUTCOMES, "saved": Target("testid", "saved", nth=0)}
+    monkeypatch.setattr(ex.engine, "_tracing", poll)
+    original = Locator.is_visible
+    seen: list[bool] = []
+
+    def switch(self, **kw):
+        value = original(self, **kw)
+        seen.append(value)
+        if len(seen) == 1:
+            monkeypatch.setattr(ex.engine, "_scope", page.frame_locator("iframe"))
+        return value
+
+    if before:
+        monkeypatch.setattr(Locator, "is_visible", switch)
+    with pytest.raises(StepFailed, match="outcome scope or declaration changed"):
+        with ex.expect_outcome(states, expected="saved"):
+            ex.click(Target("role", "button", name="Save"))
+            if not before:
+                monkeypatch.setattr(Locator, "is_visible", switch)
+    assert seen == [not before]
+    assert page.evaluate("hits") == int(not before)
+    assert page.evaluate("!document.querySelector('[data-testid=error]').hidden")
+
+
+@pytest.mark.parametrize("poll", [True, False])
+def test_separate_reads_keep_the_live_frame_after_replacement(ex, monkeypatch, poll):
+    page = ex.engine._require_page()
+    page.set_content('<iframe data-testid="checkout"></iframe>')
+    page.frames[1].set_content('<span data-testid="rejected">Old</span>')
+    states = {**OUTCOMES, "saved": Target("testid", "saved", nth=0)}
+    original = Locator.is_visible
+    seen: list[bool] = []
+
+    def replace(self, **kw):
+        value = original(self, **kw)
+        seen.append(value)
+        if len(seen) == 1:
+            page.locator("iframe").evaluate("el => el.replaceWith(el.cloneNode())")
+            page.frames[1].set_content('<span data-testid="error">New</span>')
+        return value
+
+    with ex.engine.frame(Target("testid", "checkout")):
+        monkeypatch.setattr(ex.engine, "_tracing", poll)
+        monkeypatch.setattr(Locator, "is_visible", replace)
+        assert ex.engine.wait_for_outcome(states, 2000) == "error"
+        assert seen == [False, True, False]
+
+
 def test_traced_poll_reuses_only_selectors_after_empty_read(ex, monkeypatch):
     from testence.engine import outcome_snapshot
 
@@ -414,6 +521,7 @@ def test_observed_conflict_survives_interrupted_confirmation(ex, monkeypatch, re
     page.evaluate("show(['saved', 'error'])")
     clock = SimpleNamespace(now=0.0)
     monkeypatch.setattr(playwright_cdp, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(playwright_cdp.outcome_snapshot, "time", playwright_cdp.time)
     attribute = Locator.get_attribute
     reads = []
     error = PlaywrightTimeoutError("timeout") if reason == "timeout" else PlaywrightError("closed")
@@ -642,7 +750,7 @@ def test_trace_nested_frame_keeps_semantic_scope_without_dom_changes(
         page.set_content('<iframe title="outer"></iframe>')
         page.frames[1].set_content('<iframe title="inner"></iframe><p>Saved</p>')
         doc = page.frames[2]
-        doc.set_content("""<section aria-label="Order">
+        doc.set_content("""<section class="order" aria-label="Order">
             <label>Order number<input placeholder="ID"></label>
             <p>Saved</p>
         </section><div>Rejected</div>""")
@@ -657,8 +765,8 @@ def test_trace_nested_frame_keeps_semantic_scope_without_dom_changes(
             "rejected": Target("text", "Rejected", within=panel),
         }
         if css:
-            outcomes["saved"] = Target("css", "p")
-            outcomes["rejected"] = Target("css", "div")
+            outcomes["saved"] = Target("css", ".order p")
+            outcomes["rejected"] = Target("css", ".order div")
         with engine.frame(Target("css", "iframe")), engine.frame(Target("css", "iframe")):
             assert engine.wait_for_outcome(outcomes, 2000) == "saved"
             aliases = {

@@ -185,17 +185,27 @@ class Wake:
 
 
 @dataclass(frozen=True, slots=True)
-class Query:
-    """Live selectors for one wait. No elements, flags or confirmation results."""
+class Bindings:
+    """Keep declarations stable while the DOM under the same scope may change."""
 
-    scope: Page | FrameLocator
+    scope: Page | FrameLocator | None
     bindings: tuple[tuple[str, Target], ...]
-    confirmation: Locator
-    signal: Locator | None
+
+    def validate_scope(self, scope: Page | FrameLocator | None) -> None:
+        if scope is not self.scope:
+            raise AssertionError("outcome scope or declaration changed during observation")
 
     def validate(self, scope: Page | FrameLocator | None, outcomes: dict[str, Target]) -> None:
         if scope is not self.scope or tuple(outcomes.items()) != self.bindings:
             raise AssertionError("outcome scope or declaration changed during observation")
+
+
+@dataclass(frozen=True, slots=True)
+class Query(Bindings):
+    """Live selectors for one wait. No elements, flags or confirmation results."""
+
+    confirmation: Locator
+    signal: Locator | None
 
 
 def prepare(
@@ -228,21 +238,35 @@ def snapshot(query: Query, timeout_ms: int, deadline: float | None) -> tuple[lis
 def _decode(flags: str | None, size: int) -> tuple[list[int], int | None]:
     if flags is None:
         raise AssertionError("missing outcome snapshot")
-    entries = flags.split(",") if flags else []
-    visible = []
-    duplicate = None
-    expected = []
-    markers = set(entries)
-    for i in range(size):
-        if f"d{i}" in markers:
-            expected.append(f"d{i}")
-            if duplicate is None:
-                duplicate = i
-        if f"v{i}" in markers:
-            expected.append(f"v{i}")
-            visible.append(i)
-    if entries != expected:
+    if not isinstance(flags, str):
         raise AssertionError("invalid outcome snapshot")
+    if not flags:
+        return [], None
+    # Each arm emits at most one marker, in d0,v0,d1,v1,... order.
+    # Check that sparse sequence directly, without formatting two strings
+    # for every declared alternative on every wake and confirmation.
+    visible: list[int] = []
+    duplicate = None
+    previous = -1
+    for token in flags.split(",", 2 * size):
+        digits = token[1:]
+        if (
+            not digits.isdecimal()
+            or not digits.isascii()
+            or token[0] not in ("d", "v")
+            or (len(digits) > 1 and (digits[0] == "0" or len(digits) > len(str(size))))
+        ):
+            raise AssertionError("invalid outcome snapshot")
+        index = int(digits)
+        shown = token[0] == "v"
+        position = 2 * index + shown
+        if index >= size or position <= previous:
+            raise AssertionError("invalid outcome snapshot")
+        previous = position
+        if shown:
+            visible.append(index)
+        elif duplicate is None:
+            duplicate = index
     return visible, duplicate
 
 

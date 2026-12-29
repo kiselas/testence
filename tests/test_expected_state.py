@@ -619,7 +619,7 @@ def test_ambiguous_candidate_cannot_prove_or_hide_a_save(binding, valid, ambiguo
 
     assert not request.matches(bad)
     assert actions.clicks == 1 and not reads
-    oracle, assertion = [event for _, event in actions.writer.events]
+    oracle, assertion = [call.kwargs for call in actions.writer.emit.call_args_list]
     assert oracle["operation"]["matching_requests"] == int(with_valid)
     assert oracle["operation"]["ambiguous_requests"] == 1
     assert oracle["observation"]["attempts"] == 0
@@ -746,8 +746,8 @@ def test_ambiguous_creation_cannot_choose_its_own_oracle_target(body):
 
     assert actions.clicks == 1
     assert not bindings and not reads
-    assert [kind for kind, _ in actions.writer.events] == ["oracle", "assertion"]
-    oracle, assertion = [event for _, event in actions.writer.events]
+    assert [call.args[0] for call in actions.writer.emit.call_args_list] == ["oracle", "assertion"]
+    oracle, assertion = [call.kwargs for call in actions.writer.emit.call_args_list]
     assert not oracle["ok"] and oracle["observation"]["attempts"] == 0
     assert assertion["claim_id"] == "widget" and assertion["assertion_id"] == "persisted"
     assert assertion["oracle_kind"] == "api" and assertion["outcome"] == "inconclusive"

@@ -267,15 +267,20 @@ def _check_recording(consumer, video, *, custom):
             assert ("worker", phase) not in parts
         assert parts["test", phase]["nested_in"] == "context.configure"
     for phase in ("context.create", "context.configure"):
-        assert ("worker", phase) not in parts
+        if custom:
+            assert parts["worker", phase]["n"] == 1
+        else:
+            assert ("worker", phase) not in parts
         assert parts["test", phase]["n"] == len(ALL_CASES)
     events = [
-        json.loads(s) for s in (Path(result["run_dir"]) / "run.jsonl").read_text().splitlines()
+        json.loads(line)
+        for line in (Path(result["run_dir"]) / "run.jsonl").read_bytes().splitlines()
     ]
+    _check_worker_phases(events, workers=1, tests=12, custom=custom)
     for phase in ("browser.launch", "browser.process_close", "driver.start", "driver.stop"):
         (entry,) = [e for e in events if e.get("lifecycle_phase") == phase]
         assert entry["ok"] and not entry.get("test")
-    closed = [e for e in events if e.get("lifecycle_phase") == "context.close"]
+    closed = [e for e in events if e.get("lifecycle_phase") == "context.close" and e.get("test")]
     assert len(closed) == len(ALL_CASES)
     assert {e["test"] for e in closed} == ALL_CASES
     assert all(e["ok"] for e in closed)
@@ -284,11 +289,6 @@ def _check_recording(consumer, video, *, custom):
     assert parts["test", "trace.stop"]["nested_in"] == "recording"
     assert parts["test", "navigation.first"]["n"] == len(ALL_CASES)
     assert parts["test", "navigation.first"]["nested_in"] == "goto"
-    events = [
-        json.loads(line)
-        for line in (Path(result["run_dir"]) / "run.jsonl").read_bytes().splitlines()
-    ]
-    _check_worker_phases(events, workers=1, tests=12, custom=custom)
     ends = [e for e in events if e["kind"] == "test.end"]
     assert len(ends) == 12 and {e["test"] for e in ends} == ALL_CASES
     recorded = []

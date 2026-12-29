@@ -297,15 +297,24 @@ def test_late_answer_is_not_a_pass(observed, monkeypatch):
     page.set_content("<input class=retention value=14>")
     cls = type(page.locator("input"))
 
-    def late(*args):
-        page.wait_for_timeout(125)
-        return "matched"
+    reads = []
 
-    monkeypatch.setattr(cls, "evaluate_all", late)
-    monkeypatch.setattr(page, "evaluate", late)
+    def delayed(read):
+        def late(*args, **kwargs):
+            result = read(*args, **kwargs)
+            reads.append(result)
+            page.wait_for_timeout(125)
+            return result
+
+        return late
+
+    monkeypatch.setattr(cls, "evaluate_all", delayed(cls.evaluate_all))
+    monkeypatch.setattr(page, "evaluate", delayed(page.evaluate))
     monkeypatch.setattr(ex.engine, "timeout_ms", 80)
     with pytest.raises(StepFailed):
         ex.expect_value(FIELD, "14", **BIND)
+    assert len(reads) == 1
+    assert (reads[0][0] if isinstance(reads[0], list) else reads[0]) == "matched"
     assert events[1]["outcome"] == "failed"
 
 

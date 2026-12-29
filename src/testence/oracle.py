@@ -1297,7 +1297,7 @@ def _verify_mutation(
     elif not deletion and (created := _creation_value(response)) in (None, "", [], {}):
         observation = OracleObservation(
             "inconclusive",
-            "matching mutation returned empty, ambiguous or non-JSON content",
+            "matching mutation returned empty or non-JSON content, or ambiguous JSON",
             operation,
             0,
             0.0,

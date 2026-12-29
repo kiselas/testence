@@ -1210,7 +1210,7 @@ class PlaywrightCdpEngine(Engine):
             self._pending[request] = rec
             self._net.append(rec)
 
-        def capture_response(response: Any, rec: NetRecord) -> None:
+        def capture_response(response: Any, rec: NetRecord, status: int) -> None:
             if not self.capture_network_bodies:
                 omit("response_body_policy")
                 return
@@ -1223,6 +1223,11 @@ class PlaywrightCdpEngine(Engine):
                     or not admitted(str(headers.get("content-type", "")))
                 ):
                     omit("response_body_policy")
+                    return
+                # Chromium has no body handle for a 204. A DELETE explicitly
+                # declaring zero bytes needs no body read. Keep other statuses
+                # and any declared content on the ordinary capture path.
+                if rec.method == "DELETE" and status == 204 and size == 0:
                     return
                 captured = response.text()
                 size = body_size(captured)
@@ -1247,7 +1252,7 @@ class PlaywrightCdpEngine(Engine):
             # response can carry the entity id wait_for_response needs.
             status = response.status
             if status >= 400 or rec.method != "GET":
-                capture_response(response, rec)
+                capture_response(response, rec, status)
             # Status LAST, deliberately: wait_for_response keys on it, so setting it
             # before the body is captured hands the caller a record whose body is
             # still empty — a race that showed up as "the create response has no id".
@@ -2690,7 +2695,12 @@ class PlaywrightCdpEngine(Engine):
             return self.visible_outcomes(outcomes)
         # A match signals either visibility or a second node, even if both
         # are hidden. Never let a transient signal clear the way for a click.
-        if not self._outcome_probe(outcomes).count():
+        bound = outcome_snapshot.Bindings(self._scope, tuple(outcomes.items()))
+        probe = self._outcome_probe(outcomes)
+        bound.validate(self._scope, outcomes)
+        count = probe.count()
+        bound.validate(self._scope, outcomes)
+        if not count:
             return []
         existing = self.visible_outcomes(outcomes)
         if not existing:
@@ -2725,35 +2735,54 @@ class PlaywrightCdpEngine(Engine):
             if self._render_due:
                 self.flush_render_probe()
             _query.validate(self._scope, outcomes)
-            names = list(outcomes)
             visible, duplicate = outcome_snapshot.snapshot(_query, self.timeout_ms, deadline)
             _query.validate(self._scope, outcomes)
             if duplicate is not None:
-                name = names[duplicate]
+                name, target = _query.bindings[duplicate]
                 raise AssertionError(
-                    f"outcome {name!r} is ambiguous: {self.describe_matches(outcomes[name])}"
+                    f"outcome {name!r} is ambiguous: {self.describe_matches(target)}"
                 )
-            return [names[i] for i in visible]
-        found = []
-        for name, target in outcomes.items():
+            return [_query.bindings[i][0] for i in visible]
+        # Iterate a fixed declaration even if a callback edits the caller's
+        # dict. Check scope between reads and the full binding once per scan.
+        bound = outcome_snapshot.Bindings(self._scope, tuple(outcomes.items()))
+        found: list[str] = []
+        for name, target in bound.bindings:
             try:
+                # is_visible has no effective timeout. Do not start another
+                # lookup or dispatch a read after a deferred render consumed
+                # the budget. A partial scan can veto success, never prove it.
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
+                locator = self._locate(target)
+                bound.validate_scope(self._scope)
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
                 # Strict even with one visible and one hidden match. Reading
                 # the count first would query a different instant in the DOM.
-                if self._locate(target).is_visible():
+                if locator.is_visible():
                     found.append(name)
+                bound.validate_scope(self._scope)
             except PlaywrightError as exc:
+                bound.validate(self._scope, outcomes)
                 if "strict mode violation" not in str(exc):
                     raise
                 raise AssertionError(
                     f"outcome {name!r} is ambiguous: {self.describe_matches(target)}"
                 ) from exc
-        return found
+        else:
+            bound.validate(self._scope, outcomes)
+            return found
+        bound.validate(self._scope, outcomes)
+        if len(found) > 1:
+            raise AssertionError(f"conflicting outcomes visible: {found}")
+        raise PlaywrightTimeoutError("no time left for outcome scan")
 
     def _outcome_probe(self, outcomes: dict[str, Target]) -> Locator:
         # Wake up on a visible result OR a duplicate, even two hidden ones.
         # The first match is only a signal. It never picks the winner.
         wake: Locator | None = None
-        for target in outcomes.values():
+        for target in tuple(outcomes.values()):
             locator = self._locate(target)
             # Use the same native visibility predicate as the strict snapshot.
             # Keep the second-match arm on the original, unfiltered locator.
@@ -2772,16 +2801,21 @@ class PlaywrightCdpEngine(Engine):
                 raise ValueError("at least one outcome is required")
             signal: Locator | outcome_snapshot.Wake | None = None
             query = None
+            bound: outcome_snapshot.Bindings
             scope = self._outcome_scope(outcomes)
             if scope is not None:
                 query = outcome_snapshot.prepare(
                     scope, outcomes, self._locate, signal=not self._tracing
                 )
                 query.validate(self._scope, outcomes)
+                bound = query
                 if query.signal is not None:
                     signal = outcome_snapshot.Wake(query.signal)
-            elif not self._tracing:
-                signal = self._outcome_probe(outcomes)
+            else:
+                bound = outcome_snapshot.Bindings(self._scope, tuple(outcomes.items()))
+                if not self._tracing:
+                    signal = self._outcome_probe(outcomes)
+                    bound.validate(self._scope, outcomes)
             while (remaining := deadline - time.monotonic()) > 0:
                 if signal is not None:
                     # Stay inside the short windows of _wait_for_visibility
@@ -2790,10 +2824,11 @@ class PlaywrightCdpEngine(Engine):
                     try:
                         self._wait_for_visibility(signal, window, "attached", outcome=True)
                     except PlaywrightTimeoutError:
-                        if query is not None:
-                            query.validate(self._scope, outcomes)
+                        bound.validate(self._scope, outcomes)
                         continue
-                    if time.monotonic() > deadline:
+                    if query is None:
+                        bound.validate(self._scope, outcomes)
+                    if time.monotonic() >= deadline:
                         if query is not None:
                             query.validate(self._scope, outcomes)
                         if isinstance(signal, outcome_snapshot.Wake):
@@ -2807,8 +2842,7 @@ class PlaywrightCdpEngine(Engine):
                     else:
                         found = self.visible_outcomes(outcomes, deadline=deadline, _query=query)
                 except PlaywrightError as exc:
-                    if query is not None:
-                        query.validate(self._scope, outcomes)
+                    bound.validate(self._scope, outcomes)
                     if isinstance(signal, outcome_snapshot.Wake):
                         try:
                             signal.check(list(outcomes))
@@ -2823,8 +2857,9 @@ class PlaywrightCdpEngine(Engine):
                     raise AssertionError(f"conflicting outcomes visible: {found}")
                 if found and time.monotonic() <= deadline:
                     return found[0]
-                if signal is None and (remaining := deadline - time.monotonic()) > 0:
-                    self._require_page().wait_for_timeout(min(50, remaining * 1000))
+                if signal is None and (now := time.monotonic()) < deadline:
+                    self._poll_pause(now, 50, deadline)
+                    bound.validate(self._scope, outcomes)
             raise AssertionError(
                 f"outcome unobserved within {timeout_ms} ms; no silent rejection established"
             )
@@ -2911,6 +2946,18 @@ class PlaywrightCdpEngine(Engine):
             return self._remaining_read_budget(deadline, budget, phase)
         except PlaywrightTimeoutError as exc:
             raise AssertionError(f"no confirmation within {budget} ms") from exc
+
+    def _poll_pause(self, observed: float, pause_ms: float, deadline: float) -> tuple[float, float]:
+        """Return the requested ms and elapsed seconds of the Playwright call only."""
+        wait = self._require_page().wait_for_timeout
+        # Getting the page can flush a deferred render probe. Also account for
+        # suspension between the previous read and dispatching this timer.
+        start = time.monotonic()
+        delay = min((deadline - start) * 1000, pause_ms - (start - observed) * 1000)
+        if delay < 0.001:
+            return 0.0, 0.0
+        wait(delay)
+        return delay, time.monotonic() - start
 
     def _wait_for_state(
         self,

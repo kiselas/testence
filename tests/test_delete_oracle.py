@@ -167,6 +167,8 @@ def test_invalid_contract_never_reads_or_clicks(monkeypatch, options):
         ([deletion(url=BASE + PATH + "?preview=true")], OracleFailed),
         ([deletion(url="https://other.test" + PATH)], OracleFailed),
         ([deletion(status=200)], OracleFailed),
+        ([deletion(response_body="{}")], OracleFailed),
+        ([deletion(response_body="<body unavailable>")], OracleFailed),
         ([deletion(status=404)], OracleFailed),
         ([deletion(status=None, failure="aborted")], OracleInconclusive),
     ],

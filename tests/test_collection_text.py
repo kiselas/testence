@@ -201,13 +201,17 @@ def test_collection_setup_exhaustion_never_dispatches_zero_timeout(engine, monke
     engine._require_page().set_content("<output>Saved</output>")
     clock = SimpleNamespace(now=0)
     monkeypatch.setattr(playwright_cdp, "time", SimpleNamespace(monotonic=lambda: clock.now / 1000))
-    original = Locator.or_
+    # Both the compiled page selector and the public Locator.or_ path
+    # must charge setup time before issuing the first wait.
+    original = playwright_cdp.text_collection
 
-    def setup(locator, other):
+    def setup(*args, **kwargs):
+        combined = original(*args, **kwargs)
+        assert combined is not None
         clock.now = 250
-        return original(locator, other)
+        return combined
 
-    monkeypatch.setattr(Locator, "or_", setup)
+    monkeypatch.setattr(playwright_cdp, "text_collection", setup)
     monkeypatch.setattr(Locator, "wait_for", lambda *a, **kw: pytest.fail("late dispatch"))
     with pytest.raises(AssertionError, match="expected text") as exc:
         engine.expect_text(FIELD, "Saved", timeout_ms=250)

@@ -162,6 +162,22 @@ def test_xdist_clicks_and_reads_are_independent(proof):
         assert evaluate_attempt(selected, selected[-1])["assurance"] == "verified"
 
 
+def test_masked_oracle_cannot_confirm_a_collection_row(proof):
+    from testence.evidence.sanitize import REDACTED, sanitize
+
+    _, _, events = proof
+    attempt = _events(events)
+    oracle = next(e for e in attempt if e["kind"] == "oracle" and e.get("persistence"))
+    assert oracle["name"] == "grant" and isinstance(oracle["actual"], dict)
+    # A sensitive field name masks both values. The unmasked assertion
+    # and a successful HTTP exchange alone cannot supply the lost proof.
+    oracle.update(sanitize({**oracle, "name": "pass"}))
+    assert oracle["expected"] == oracle["actual"] == REDACTED
+    state = evaluate_attempt(attempt, attempt[-1])
+    assert state["assurance"] == "unverified"
+    assert "unverified persistence a.stored: missing matching oracle" in state["assurance_reasons"]
+
+
 @pytest.mark.parametrize(
     "damage",
     [
