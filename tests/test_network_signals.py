@@ -169,3 +169,71 @@ def test_capture_error_is_not_a_clean_report_or_a_replacement_failure(broken):
         "limit_hits": None,
         "issues": None,
     }
+
+
+@pytest.mark.parametrize("with_mark", [True, False])
+def test_one_clock_tick_preserves_request_order_and_step_boundaries(
+    tmp_path, monkeypatch, with_mark
+):
+    from testence import signals
+
+    monkeypatch.setattr(signals, "time", SimpleNamespace(monotonic=lambda: 1.0))
+    log = []
+    snapshots = []
+
+    def add(status):
+        row = request(status)
+        row.started_ms = 1000
+        log.append(row)
+        return row
+
+    def snapshot():
+        snapshots.append(len(log))
+        return list(log)
+
+    engine = SimpleNamespace(network_log=snapshot)
+    if with_mark:
+        engine.net_mark = lambda: len(log)
+    watch = NetworkSignals({URL: "batch"})
+    add(400)
+    with EvidenceWriter(tmp_path) as writer:
+        ex = Actions(engine, writer, "case")
+        with watch.watch("guest", engine):
+            add(401)
+            with watch.step(ex, "first"):
+                late = add(None)
+            add(403)
+            with watch.step(ex, "empty"):
+                pass
+            with watch.step(ex, "last"):
+                late.status = 402
+                add(404)
+            add(405)
+    role = watch.report()["roles"]["guest"]
+    assert role["observed"] == 5
+    assert [(r["status"], r["step"]) for r in role["issues"]] == [
+        (401, None),
+        (402, "guest.first"),
+        (403, None),
+        (404, "guest.last"),
+        (405, None),
+    ]
+    if with_mark:
+        assert snapshots == [6]
+
+
+@pytest.mark.parametrize("bad", [None, False, -1])
+def test_broken_step_position_keeps_original_failure(tmp_path, bad):
+    marks = iter([0, 0, bad])
+    engine = SimpleNamespace(network_log=lambda: [], net_mark=lambda: next(marks))
+    watch = NetworkSignals({})
+    with EvidenceWriter(tmp_path) as writer:
+        ex = Actions(engine, writer, "case")
+        with (
+            pytest.raises(Exception, match="visible defect"),
+            watch.watch("guest", engine),
+            watch.step(ex, "submit"),
+        ):
+            raise ValueError("visible defect")
+    role = watch.report()["roles"]["guest"]
+    assert role["capture_error"] and role["issues"] is None

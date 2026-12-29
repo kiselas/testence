@@ -24,18 +24,36 @@ def _label(value: str) -> str:
     return value
 
 
-def _now() -> float:
-    return time.monotonic() * 1000
+# Older Windows clocks can return one tick across several short steps.
+# Use the append position to break ties without rereading browser traffic.
+_Boundary = tuple[float, int]
 
 
 @dataclass
 class _Session:
     role: str
     engine: Engine
-    since: float = field(default_factory=_now)
-    spans: list[tuple[float, float, str]] = field(default_factory=list)
+    since: _Boundary = field(init=False)
+    spans: list[tuple[_Boundary, _Boundary, str]] = field(default_factory=list)
     names: set[str] = field(default_factory=set)
     active: bool = False
+    invalid: bool = False
+
+    def __post_init__(self) -> None:
+        self.since = self.boundary()
+
+    def boundary(self) -> _Boundary:
+        try:
+            mark = getattr(self.engine, "net_mark", None)
+            offset = mark() if callable(mark) else len(self.engine.network_log())
+            if type(offset) is not int or offset < 0:
+                raise ValueError("invalid network position")
+            return time.monotonic() * 1000, offset
+        except Exception:
+            # Even a failed boundary read must not interrupt the UI action
+            # or replace its exception on exit.
+            self.invalid = True
+            return 0.0, 0
 
 
 class NetworkSignals:
@@ -107,23 +125,26 @@ class NetworkSignals:
         with ex.step(name):
             session.names.add(name)
             session.active = True
-            start = _now()
+            start = session.boundary()
             try:
                 yield
             finally:
                 session.active = False
-                session.spans.append((start, _now(), name))
+                session.spans.append((start, session.boundary(), name))
 
     def _snapshot(self, session: _Session) -> dict[str, Any]:
         rows = []
         observed = 0
-        for request in session.engine.network_log():
-            if request.started_ms < session.since:
+        if session.invalid:
+            raise ValueError("network position unavailable")
+        for offset, request in enumerate(session.engine.network_log()):
+            position = (request.started_ms, offset)
+            if position < session.since:
                 continue
             observed += 1
             if request.failure is None and request.status is not None and request.status < 400:
                 continue
-            rows.append(self._issue(session, request))
+            rows.append(self._issue(session, request, position))
         limit_hits = getattr(session.engine, "network_limit_hits", None)
         hits = limit_hits() if callable(limit_hits) else None
         if hits is not None and (type(hits) is not int or hits < 0):
@@ -134,12 +155,12 @@ class NetworkSignals:
             "issues": rows,
         }
 
-    def _issue(self, session: _Session, request: NetRecord) -> dict[str, Any]:
-        index = bisect_right(session.spans, request.started_ms, key=lambda span: span[0]) - 1
+    def _issue(self, session: _Session, request: NetRecord, position: _Boundary) -> dict[str, Any]:
+        index = bisect_right(session.spans, position, key=lambda span: span[0]) - 1
         step = None
         if index >= 0:
             _, end, name = session.spans[index]
-            if request.started_ms < end:
+            if position < end:
                 step = name
         if (request.status is not None and type(request.status) is not int) or type(
             request.mocked

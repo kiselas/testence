@@ -511,7 +511,10 @@ The engine's API filter still applies. Unknown routes and starts outside a step
 have null labels. Step names describe when Playwright reported a request start.
 Background work can overlap a step. Keep expected HTTP errors visible as well.
 
-Each watch reads the buffer once on exit. Never reset taps during a watch.
+Playwright reads the buffer once on exit. For equal timestamps, the position
+in the log decides which requests belong to the watch and each step.
+Adapters without `net_mark` also read the log length at each boundary.
+Never reset taps during a watch.
 A pending request can still finish later. Positive `limit_hits` include discarded
 bodies since the last reset. Null means the engine cannot supply this count.
 On snapshot failure, `capture_error` is true and `issues` is null. A clean
