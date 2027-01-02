@@ -18,6 +18,8 @@
   <a href="https://github.com/kiselas/testence/blob/main/LICENSE"><img alt="Apache 2.0" src="https://img.shields.io/badge/License-Apache--2.0-6C63FF"></a>
   <img alt="Stable pytest and Chromium core" src="https://img.shields.io/badge/core-stable-15803D">
 </p>
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-kiselas-testence-d8589bbd/badge.svg)](https://www.tensorblock.co/mcp/servers/github-kiselas-testence-d8589bbd)
+
 
 <p align="center">
   <a href="https://github.com/kiselas/testence/blob/main/docs/en/README.md">English docs</a> ·
